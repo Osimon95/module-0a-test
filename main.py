@@ -15590,7 +15590,9 @@ def unit_13_manage_position(
                 tp1_filled += confirmed
 
                 done1 = (
-                    tp1_filled >= q1
+                    q1 > 0
+                    and tp1_filled > 0
+                    and tp1_filled >= q1
                 )
 
             elif action == "TP2":
@@ -15598,7 +15600,9 @@ def unit_13_manage_position(
                 tp2_filled += confirmed
 
                 done2 = (
-                    tp2_filled >= q2
+                    q2 > 0
+                    and tp2_filled > 0
+                    and tp2_filled >= q2
                 )
 
             pending[action] = (
