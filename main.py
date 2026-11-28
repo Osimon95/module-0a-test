@@ -19518,15 +19518,16 @@ def unit_14_stage_dispatch(
     # POST TP1 / TP2 HANDOVER
     # --------------------------------------------------------
 
-    if (
-        tp.get("tp1_completed")
-        or tp.get("tp2_completed")
-    ):
+        tp_handover = unit_14_v4_tp_handover(
+        tp
+    )
+
+    if tp_handover["tp1_completed"]:
 
         return {
             "status": (
                 "POST_TP2"
-                if tp.get("tp2_completed")
+                if tp_handover["tp2_completed"]
                 else "POST_TP1"
             ),
 
@@ -19538,7 +19539,6 @@ def unit_14_stage_dispatch(
 
             "exchange_write": False,
         }
-
     step = D(quantity_step)
 
     minimum = D(minimum_quantity)
