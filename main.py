@@ -15480,14 +15480,16 @@ def unit_13_manage_position(
 
     tp2_filled = filled["TP2"]
 
-    done1 = (
-        q1 == 0
-        or tp1_filled >= q1
+        done1 = (
+        q1 > 0
+        and tp1_filled > 0
+        and tp1_filled >= q1
     )
 
     done2 = (
-        q2 == 0
-        or tp2_filled >= q2
+        q2 > 0
+        and tp2_filled > 0
+        and tp2_filled >= q2
     )
 
 
