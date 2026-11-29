@@ -19769,8 +19769,6 @@ def unit_14_stage_dispatch(
         Decimal("0"),
         hedge_total - filled("R1-C"),
     )
-        step,
-    )
 
     r2_complete = (
         complete("R2")
