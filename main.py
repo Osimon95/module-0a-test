@@ -28168,7 +28168,7 @@ def unit_8_entry_margin_control(
 
             reason = "ASYMMETRICAL_ENTRY_QUANTITY"
 
-                        suggested_margin = scan_ceil(
+            suggested_margin = scan_ceil(
                 requested,
                 Decimal("0.01"),
             )
