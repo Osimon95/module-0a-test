@@ -19765,11 +19765,10 @@ def unit_14_stage_dispatch(
     # R2 — FURTHER FAVORABLE ATR
     # --------------------------------------------------------
 
-    r2_qty = unit_14_v3_floor(
-        max(
-            Decimal(0),
-            hedge_total - filled("R1-C"),
-        ),
+    r2_qty = max(
+        Decimal("0"),
+        hedge_total - filled("R1-C"),
+    )
         step,
     )
 
