@@ -19687,13 +19687,10 @@ def unit_14_stage_dispatch(
     # H2 — SECOND ADVERSE ATR
     # --------------------------------------------------------
 
-    h2_qty = unit_14_v3_floor(
-        max(
-            Decimal(0),
-            base_qty - filled("H1-C"),
-        ),
-        step,
-    )
+        h2_qty = max(
+        Decimal("0"),
+        base_qty - filled("H1-C"),
+        )
 
     recovery_started = (
         started("R1")
