@@ -28140,6 +28140,44 @@ def unit_8_entry_margin_control(
         # QUEUE VALID CONFIGURATION IF POSITION EXISTS
         # ====================================================
 
+                elif any(
+            (
+                scan_floor(
+                    requested
+                    * scan_positive_decimal(
+                        account[key],
+                        key,
+                    )
+                    / (
+                        sizing["price"]
+                        * sizing["contract_multiplier"]
+                    ),
+                    sizing["quantity_step"],
+                )
+                % (
+                    sizing["quantity_step"]
+                    * Decimal("2")
+                )
+            ) != Decimal("0")
+
+            for key in (
+                "long_leverage",
+                "short_leverage",
+            )
+        ):
+
+            status = "REJECTED"
+
+            reason = "ASYMMETRICAL_ENTRY_QUANTITY"
+
+            message = (
+                f"{coin} entry rejected, "
+                f"${scan_config_amount(requested)} "
+                "does not produce symmetrical "
+                "exchange-compatible quantities. "
+                "Previous accepted entry retained."
+            )
+
         elif not position_state["flat"]:
 
             status = "QUEUED"
