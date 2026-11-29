@@ -19657,10 +19657,7 @@ def unit_14_stage_dispatch(
     # H1 — FIRST ADVERSE ATR
     # --------------------------------------------------------
 
-    h1_qty = unit_14_v3_floor(
-        base_qty / Decimal(2),
-        step,
-    )
+        h1_qty = base_qty / Decimal("2")
 
     if not complete("H1"):
 
