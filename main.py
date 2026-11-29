@@ -19725,9 +19725,9 @@ def unit_14_stage_dispatch(
     # R1 — RECOVERY TO ORIGINAL ENTRY
     # --------------------------------------------------------
 
-    r1_qty = unit_14_v3_floor(
-        hedge_total / Decimal(2),
-        step,
+    r1_qty = min(
+        base_qty / Decimal("2"),
+        hedge_total,
     )
 
     if r1_qty < minimum:
