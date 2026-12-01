@@ -19911,7 +19911,7 @@ def unit_14_stage_dispatch(
         # EXISTING BACKUP HANDOVER
         # ----------------------------------------------------
 
-        if (
+    if (
             adverse >= Decimal("1")
             and not started("R2")
         ):
