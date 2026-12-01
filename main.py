@@ -14191,7 +14191,7 @@ def unit_13_v4_signed_request(
         },
     )
 
-    try:
+        try:
 
         with urllib.request.urlopen(
             request,
@@ -14203,7 +14203,7 @@ def unit_13_v4_signed_request(
                 errors="replace"
             )
 
-        except urllib.error.HTTPError as exc:
+    except urllib.error.HTTPError as exc:
 
         detail = exc.read().decode(
             "utf-8",
