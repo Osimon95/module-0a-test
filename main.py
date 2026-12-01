@@ -19782,6 +19782,13 @@ def unit_14_stage_dispatch(
     # H1 — FIRST HEDGE CONVERSION
     # --------------------------------------------------------
 
+    h1_qty = unit_14_v3_floor(
+        base_qty / Decimal("2"),
+        step,
+    )
+
+    h2_qty = base_qty - h1_qty
+
     if not complete("H1"):
 
         if (
