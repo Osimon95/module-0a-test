@@ -18413,7 +18413,7 @@ def unit_14_execute_action(
             is_close,
         )
 
-        except Exception as exc:
+    except Exception as exc:
 
         print(
             "UNIT 14 ORDER SUBMISSION ERROR",
