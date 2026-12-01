@@ -18390,98 +18390,94 @@ def unit_14_execute_action(
     target_quantity=None,
 ):
 
+    import uuid
+
     D = unit_14_v3_D
 
     quantity = D(quantity)
 
-    if quantity <= 0:
-
-        return {
-            "action": action,
-            "status": "NO_EXECUTABLE_QUANTITY",
-            "attempted": False,
-            "complete": False,
-            "exchange_write": False,
-        }
-
-    history = unit_14_v3_history(
-        symbol
-    )
-
-    previous = unit_14_stage_reconcile_order(
-        cycle_id,
-        action,
-        history,
-    )
-
-    if previous["complete"]:
-
-        return {
-            **previous,
-            "status": "FILLED",
-            "attempted": False,
-            "exchange_write": False,
-        }
-
-    if previous.get("pending"):
-
-        return {
-            **previous,
-            "status": "AWAITING_RECONCILIATION",
-            "attempted": False,
-            "exchange_write": False,
-        }
-
-    if is_close:
-
-        position = unit_14_v3_position(
-            side
-        )
-
-        if position is None:
-
-            return {
-                "action": action,
-                "status": "POSITION_NOT_PRESENT",
-                "attempted": False,
-                "complete": False,
-                "exchange_write": False,
-            }
-
-        quantity = min(
-            quantity,
-            D(position["size"])
-        )
-
-    claim = unit_14_stage_claim(
-        cycle_id,
-        action,
-        quantity,
-        target_quantity,
-    )
-
-    if not claim["claimed"]:
-
-        return {
-            "action": action,
-            "status": claim["state"],
-            "attempted": False,
-            "complete": False,
-            "exchange_write": False,
-        }
-
-    client_id = claim["client_id"]
-
-    quantity = D(
-        claim["quantity"]
+    client_id = (
+        "U14-"
+        + action
+        + "-"
+        + uuid.uuid4().hex[:18]
     )
 
     print(
-        "UNIT 14 ORDER SUBMISSION",
-        "ACTION =", action,
-        "SIDE =", side,
-        "QUANTITY =", quantity,
-        "CLIENT ID =", client_id,
+        "UNIT 14 DIRECT ORDER TEST",
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 ACTION =", action,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 SYMBOL =", symbol,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 SIDE =", side,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 QUANTITY =", quantity,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 IS CLOSE =", is_close,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 CLIENT ID =", client_id,
+        flush=True,
+    )
+
+    table = unit_14_order_table(action)
+
+    db = unit_14_stage_db()
+
+    try:
+
+        db.execute(f"""
+            INSERT INTO {table} (
+                client_id,
+                cycle_id,
+                action,
+                quantity,
+                state
+            )
+            VALUES (?, ?, ?, ?, 'SUBMITTING')
+        """, (
+            client_id,
+            cycle_id,
+            action,
+            str(quantity),
+        ))
+
+        db.commit()
+
+    finally:
+
+        db.close()
+
+    exchange_id = None
+
+    confirmed_filled = D(0)
+
+    reply = None
+
+    error = None
+
+    state = "ACK_UNKNOWN"
+
+    print(
+        "UNIT 14 DIRECT SUBMISSION START",
         flush=True,
     )
 
@@ -18495,129 +18491,124 @@ def unit_14_execute_action(
             is_close,
         )
 
-    except Exception as exc:
-
         print(
-            "UNIT 14 ORDER SUBMISSION ERROR",
-            "ACTION =", action,
-            "CLIENT ID =", client_id,
-            "QUANTITY =", quantity,
-            "ERROR TYPE =", type(exc).__name__,
-            "ERROR DETAIL =", str(exc),
+            "UNIT 14 DIRECT WEEX RESPONSE =",
+            repr(reply),
             flush=True,
         )
 
-        unit_14_stage_update(
-            client_id,
-            "ACK_UNKNOWN",
+        if isinstance(reply, dict):
+
+            data = reply.get("data")
+
+            order = (
+                data
+                if isinstance(data, dict)
+                else reply
+            )
+
+            exchange_id = (
+                order.get("orderId")
+                or order.get("order_id")
+            )
+
+            order_status = str(
+                order.get("status") or ""
+            ).upper()
+
+            for field in (
+                "executedQty",
+                "filledQty",
+                "executedQuantity",
+                "dealSize",
+            ):
+
+                value = order.get(field)
+
+                if value not in (None, ""):
+
+                    confirmed_filled = max(
+                        confirmed_filled,
+                        D(value),
+                    )
+
+            if (
+                reply.get("success") is False
+                or order_status == "REJECTED"
+            ):
+
+                state = "TERMINAL_UNFILLED"
+
+            elif (
+                confirmed_filled >= quantity
+                and quantity > 0
+                and exchange_id
+            ):
+
+                state = "FILLED"
+
+            elif exchange_id:
+
+                state = "SUBMITTED"
+
+    except Exception as exc:
+
+        error = str(exc)
+
+        print(
+            "UNIT 14 DIRECT SUBMISSION ERROR TYPE =",
+            type(exc).__name__,
+            flush=True,
         )
 
-        return {
-            "action": action,
-            "status": "ACK_UNKNOWN",
-            "client_id": client_id,
-            "attempted": True,
-            "complete": False,
-            "exchange_write": False,
-            "error": str(exc),
-        }
-
-    print(
-        "UNIT 14 EXCHANGE RESPONSE =",
-        reply,
-        flush=True,
-    )
-
-    exchange_id = None
-
-    explicit_failure = False
-
-    if isinstance(reply, dict):
-
-        data = reply.get("data")
-
-        order = (
-            data
-            if isinstance(data, dict)
-            else reply
+        print(
+            "UNIT 14 DIRECT SUBMISSION ERROR =",
+            error,
+            flush=True,
         )
-
-        exchange_id = (
-            order.get("orderId")
-            or order.get("order_id")
-        )
-
-        explicit_failure = (
-            reply.get("success") is False
-            or str(
-                order.get("status")
-                or ""
-            ).upper() == "REJECTED"
-        )
-
-    if exchange_id:
-
-        state = "SUBMITTED"
-
-    elif explicit_failure:
-
-        state = "TERMINAL_UNFILLED"
-
-    else:
-
-        state = "ACK_UNKNOWN"
 
     unit_14_stage_update(
         client_id,
         state,
         exchange_id,
+        confirmed_filled,
     )
 
-    try:
-
-        reconciled = (
-            unit_14_stage_reconcile_order(
-                cycle_id,
-                action,
-                unit_14_v3_history(symbol),
-            )
-        )
-
-    except Exception as exc:
-
-        return {
-            "action": action,
-            "status": state,
-            "client_id": client_id,
-            "exchange_order_id": exchange_id,
-            "attempted": True,
-            "complete": False,
-            "exchange_write": bool(exchange_id),
-            "error": str(exc),
-        }
-
-    reconciled.update({
-        "status": reconciled["state"],
-        "attempted": True,
-        "exchange_write": bool(
-            exchange_id
-            or D(
-                reconciled["confirmed_filled"]
-            ) > 0
-        ),
-    })
-
     print(
-        "UNIT 14 ACTION =", action,
-        "STATE =", reconciled["state"],
-        "CONFIRMED FILL =",
-        reconciled["confirmed_filled"],
+        "UNIT 14 DIRECT ORDER RESULT =", state,
         flush=True,
     )
 
-    return reconciled
+    print(
+        "UNIT 14 EXCHANGE ORDER ID =", exchange_id,
+        flush=True,
+    )
 
+    print(
+        "UNIT 14 CONFIRMED FILLED =",
+        confirmed_filled,
+        flush=True,
+    )
 
+    return {
+        "action": action,
+        "status": state,
+        "state": state,
+        "client_id": client_id,
+        "exchange_order_id": exchange_id,
+        "quantity": quantity,
+        "confirmed_filled": confirmed_filled,
+        "attempted": True,
+        "complete": state == "FILLED",
+        "pending": state in (
+            "SUBMITTED",
+            "ACK_UNKNOWN",
+        ),
+        "exchange_write": bool(exchange_id),
+        "response": reply,
+        "error": error,
+    }
+    
 # ============================================================
 # INDEPENDENT CYCLE TERMINATION
 # HISTORICAL RECORDS ARE NOT DELETED
