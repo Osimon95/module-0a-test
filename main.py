@@ -18921,11 +18921,172 @@ def unit_14_stage_execute_pair(
         open_action,
     )
 
+    # ========================================================
+    # REPAIR NON-EXECUTABLE LEGACY H2 TARGET
+    # PRESERVE ALL EXISTING ORDER HISTORY
+    # ========================================================
+
     target = (
         close_target
         or open_target
         or quantity
     )
+
+    invalid_target = any(
+        value is not None
+        and (
+            value < minimum
+            or value % step != 0
+        )
+        for value in (
+            close_target,
+            open_target,
+        )
+    )
+
+    if stage == "H2" and invalid_target:
+
+        repaired = False
+
+        db = unit_14_stage_db()
+
+        try:
+
+            db.execute("BEGIN IMMEDIATE")
+
+            repair_allowed = True
+
+            for action in (
+                close_action,
+                open_action,
+            ):
+
+                table = unit_14_order_table(
+                    action
+                )
+
+                rows = db.execute(
+                    f"""
+                    SELECT
+                        state,
+                        confirmed_filled
+                    FROM {table}
+                    WHERE cycle_id = ?
+                    AND action = ?
+                    """,
+                    (
+                        cycle_id,
+                        action,
+                    ),
+                ).fetchall()
+
+                for state, confirmed in rows:
+
+                    if (
+                        not unit_14_terminal_status(
+                            state
+                        )
+                        or D(confirmed or "0") > 0
+                        or str(state).upper() == "FILLED"
+                    ):
+
+                        repair_allowed = False
+
+            if repair_allowed:
+
+                for action in (
+                    close_action,
+                    open_action,
+                ):
+
+                    db.execute(
+                        """
+                        INSERT INTO
+                        unit14_stage_targets (
+                            cycle_id,
+                            action,
+                            target_quantity
+                        )
+                        VALUES (?, ?, ?)
+
+                        ON CONFLICT (
+                            cycle_id,
+                            action
+                        )
+                        DO UPDATE SET
+                            target_quantity =
+                                excluded.target_quantity
+                        """,
+                        (
+                            cycle_id,
+                            action,
+                            str(quantity),
+                        ),
+                    )
+
+                repaired = True
+
+            db.execute("COMMIT")
+
+        except Exception:
+
+            if db.in_transaction:
+
+                db.execute("ROLLBACK")
+
+            raise
+
+        finally:
+
+            db.close()
+
+        if repaired:
+
+            print(
+                "UNIT 14 H2 LEGACY TARGET =",
+                target,
+                flush=True,
+            )
+
+            target = quantity
+
+            print(
+                "UNIT 14 H2 CORRECTED TARGET =",
+                target,
+                flush=True,
+            )
+
+            print(
+                "UNIT 14 H2 TARGET REPAIR = SUCCESS",
+                flush=True,
+            )
+
+        else:
+
+            print(
+                "UNIT 14 H2 TARGET REPAIR = "
+                "EXISTING ORDER RECONCILIATION REQUIRED",
+                flush=True,
+            )
+
+            return {
+                "status":
+                    "H2_TARGET_RECONCILIATION_REQUIRED",
+
+                "stage": stage,
+
+                "cycle_id": cycle_id,
+
+                "complete": False,
+
+                "handled": True,
+
+                "exchange_write": False,
+
+                "close_record": close_record,
+
+                "open_record": open_record,
+            }
 
     close_filled = D(
         close_record.get(
