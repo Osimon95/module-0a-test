@@ -18413,7 +18413,17 @@ def unit_14_execute_action(
             is_close,
         )
 
-    except Exception as exc:
+        except Exception as exc:
+
+        print(
+            "UNIT 14 ORDER SUBMISSION ERROR",
+            "ACTION =", action,
+            "CLIENT ID =", client_id,
+            "QUANTITY =", quantity,
+            "ERROR TYPE =", type(exc).__name__,
+            "ERROR DETAIL =", str(exc),
+            flush=True,
+        )
 
         unit_14_stage_update(
             client_id,
