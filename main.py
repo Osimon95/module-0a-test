@@ -18982,6 +18982,24 @@ def unit_14_stage_execute_pair(
 
                 for state, confirmed in rows:
 
+                    print(
+                        "UNIT 14 H2 ORDER ACTION =",
+                        action,
+                        flush=True,
+                    )
+
+                    print(
+                        "UNIT 14 H2 ORDER STATE =",
+                        state,
+                        flush=True,
+                    )
+
+                    print(
+                        "UNIT 14 H2 ORDER FILLED =",
+                        confirmed,
+                        flush=True,
+                    )
+
                     if (
                         not unit_14_terminal_status(
                             state
