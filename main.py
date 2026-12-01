@@ -14308,15 +14308,34 @@ def unit_13_v4_positions():
 
 def unit_13_v4_history(symbol):
 
-    return unit_13_v4_signed_request(
-        "GET",
-        UNIT13_V4_HISTORY,
-        {
-            "symbol": symbol,
-            "limit": 500,
-            "page": 0,
-        }
-    )
+    records = []
+    limit = 500
+
+    for page in range(10):
+
+        response = unit_13_v4_signed_request(
+            "GET",
+            UNIT13_V4_HISTORY,
+            {
+                "symbol": symbol,
+                "limit": limit,
+                "page": page,
+            }
+        )
+
+        if not isinstance(response, list):
+
+            raise RuntimeError(
+                "UNIT 13 INVALID HISTORY RESPONSE"
+            )
+
+        records.extend(response)
+
+        if len(response) < limit:
+
+            break
+
+    return records
 
 
 # ============================================================
