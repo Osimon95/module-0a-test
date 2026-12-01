@@ -19664,7 +19664,7 @@ def unit_14_stage_dispatch(
     if not complete("H1"):
 
         if (
-            adverse >= Decimal("1.667")
+            adverse >= Decimal("2")
             or started("H1")
         ):
 
@@ -19705,7 +19705,7 @@ def unit_14_stage_dispatch(
             started("H2")
             or (
                 not recovery_started
-                and adverse >= Decimal(3)
+                and adverse >= Decimal(4)
             )
         ):
 
@@ -19742,7 +19742,7 @@ def unit_14_stage_dispatch(
     if not complete("R1"):
 
         if (
-            adverse <= Decimal(-1.5)
+            adverse <= Decimal(-2)
             or started("R1")
         ):
 
@@ -19784,7 +19784,7 @@ def unit_14_stage_dispatch(
     if not r2_complete:
 
         if (
-            adverse <= Decimal(-3)
+            adverse <= Decimal(-4)
             or started("R2")
         ):
 
