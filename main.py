@@ -17993,7 +17993,7 @@ def unit_14_reconcile_attempt(
         symbol,
     )
 
-        if not matches:
+    if not matches:
 
         state = str(
             record.get("state") or ""
