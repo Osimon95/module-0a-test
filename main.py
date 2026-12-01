@@ -19687,17 +19687,11 @@ def unit_14_stage_dispatch(
 
         return outcome
 
-    
-    # --------------------------------------------------------
-    # H1 — FIRST ADVERSE ATR
-    # --------------------------------------------------------
+    # ========================================================
+    # COMMON HEDGE AND RECOVERY QUANTITIES
+    # ========================================================
 
-        h1_qty = unit_14_v3_floor(
-        base_qty / Decimal("2"),
-        step,
-    )
-
-        h1_qty = unit_14_v3_floor(
+    h1_qty = unit_14_v3_floor(
         base_qty / Decimal("2"),
         step,
     )
@@ -19783,16 +19777,9 @@ def unit_14_stage_dispatch(
             "exchange_write": False,
         }
 
-    # --------------------------------------------------------
+    # ========================================================
     # H1 — FIRST HEDGE CONVERSION
-    # --------------------------------------------------------
-
-    h1_qty = unit_14_v3_floor(
-        base_qty / Decimal("2"),
-        step,
-    )
-
-    h2_qty = base_qty - h1_qty
+    # ========================================================
 
     if not complete("H1"):
 
@@ -19810,9 +19797,9 @@ def unit_14_stage_dispatch(
             "H1_MONITORING"
         )
 
-    # --------------------------------------------------------
+    # ========================================================
     # H2 — SECOND HEDGE CONVERSION
-    # --------------------------------------------------------
+    # ========================================================
 
     recovery_started = (
         started("R1")
@@ -19834,9 +19821,9 @@ def unit_14_stage_dispatch(
                 h2_qty,
             )
 
-    # --------------------------------------------------------
+    # ========================================================
     # R1 — FIRST RECOVERY
-    # --------------------------------------------------------
+    # ========================================================
 
     if not complete("R1"):
 
@@ -19854,9 +19841,9 @@ def unit_14_stage_dispatch(
             "R1_MONITORING"
         )
 
-    # --------------------------------------------------------
+    # ========================================================
     # R2 — SECOND RECOVERY
-    # --------------------------------------------------------
+    # ========================================================
 
     r2_complete = (
         complete("R2")
@@ -19879,6 +19866,47 @@ def unit_14_stage_dispatch(
                 r2_qty,
             )
 
+        if (
+            adverse >= Decimal("1")
+            and not started("R2")
+        ):
+
+            position = (
+                unit_14_v3_position(side)
+            )
+
+            if position is not None:
+
+                return unit_14_execute_backup(
+                    config,
+                    cycle_id,
+                    position,
+                    mark,
+                )
+
+        return monitoring(
+            "R2_MONITORING"
+        )
+
+    # ========================================================
+    # COMPLETED RECOVERY
+    # ========================================================
+
+    return {
+        "status": "RECOVERY_COMPLETE",
+
+        "cycle_id": cycle_id,
+
+        "handled": False,
+
+        "recovery_complete": True,
+
+        "fresh_hedge_cycle_required": True,
+
+        "adverse_atr": str(adverse),
+
+        "exchange_write": False,
+    }
         # ----------------------------------------------------
         # EXISTING BACKUP HANDOVER
         # ----------------------------------------------------
