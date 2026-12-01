@@ -17993,7 +17993,27 @@ def unit_14_reconcile_attempt(
         symbol,
     )
 
-    if not matches:
+        if not matches:
+
+        state = str(
+            record.get("state") or ""
+        ).upper()
+
+        if state in (
+            "ACK_UNKNOWN",
+            "SUBMITTING",
+        ):
+
+            print(
+                "UNIT 14 UNRESOLVED ORDER",
+                "ACTION =", record.get("action"),
+                "CLIENT ID =", record.get("client_id"),
+                "EXCHANGE ID =", record.get("exchange_order_id"),
+                "QUANTITY =", record.get("quantity"),
+                "STATE =", state,
+                "CREATED =", record.get("created_at"),
+                flush=True,
+            )
 
         return record
 
