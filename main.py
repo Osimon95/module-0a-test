@@ -14203,22 +14203,57 @@ def unit_13_v4_signed_request(
                 errors="replace"
             )
 
-    except urllib.error.HTTPError as exc:
+        except urllib.error.HTTPError as exc:
 
         detail = exc.read().decode(
             "utf-8",
             errors="replace"
         )
 
+        http_status = int(exc.code)
+
+        print(
+            "UNIT 13/14 WEEX HTTP STATUS =",
+            http_status,
+            flush=True,
+        )
+
+        print(
+            "UNIT 13/14 WEEX HTTP RESPONSE =",
+            detail,
+            flush=True,
+        )
+
+        try:
+
+            error_data = json.loads(detail)
+
+        except ValueError:
+
+            error_data = None
+
+        if (
+            method == "POST"
+            and http_status in (400, 401, 403, 422)
+            and isinstance(error_data, dict)
+            and (
+                error_data.get("success") is False
+                or str(
+                    error_data.get("status") or ""
+                ).upper() == "REJECTED"
+            )
+        ):
+
+            return error_data
+
         raise RuntimeError(
-            "UNIT 13 WEEX HTTP "
-            + str(exc.code)
+            "UNIT 13/14 WEEX HTTP "
+            + str(http_status)
             + ": "
             + detail
         ) from exc
 
     return json.loads(raw)
-
 
 # ============================================================
 # ACTIVE SYMBOL HANDOVER
