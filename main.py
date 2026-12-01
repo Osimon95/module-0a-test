@@ -18137,7 +18137,7 @@ def unit_14_reconcile_attempt(
 
     filled = max(confirmed_values)
 
-        terminal = {
+    terminal = {
         "CANCELED",
         "CANCELLED",
         "REJECTED",
