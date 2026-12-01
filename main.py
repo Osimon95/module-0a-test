@@ -18679,11 +18679,10 @@ def unit_14_ensure_e0_cycle(position):
 
     entry = (
         D(position["openValue"])
-        / D(
-            position.get("cumOpenSize")
-            or size
-        )
+        / size
     )
+
+    atr = unit_14_current_atr()
 
     unit_14_stage_create_cycle(
         cycle_id,
@@ -18691,11 +18690,45 @@ def unit_14_ensure_e0_cycle(position):
         side,
         size,
         entry,
-        unit_14_current_atr(),
+        atr,
+    )
+
+    print(
+        "UNIT 14 EXISTING POSITION ADOPTED",
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 ADOPTED SYMBOL =",
+        symbol,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 ORIGINAL SIDE =",
+        side,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 ORIGINAL QUANTITY =",
+        size,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 ORIGINAL ENTRY =",
+        entry,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 FROZEN ATR =",
+        atr,
+        flush=True,
     )
 
     return cycle_id
-
 
 # ============================================================
 # STAGE ACTION IDENTIFICATION
