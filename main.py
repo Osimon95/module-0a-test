@@ -18115,20 +18115,27 @@ def unit_14_reconcile_attempt(
         record["confirmed_filled"]
     )
 
-    filled = max(
-        [previous] + [
-            D(
-                order.get(
-                    "executedQty",
-                    order.get(
-                        "filledQty",
-                        "0"
-                    )
-                ) or 0
+        confirmed_values = [previous]
+
+    for order in matches:
+
+        for field in (
+            "executedQty",
+            "filledQty",
+            "executedQuantity",
+            "dealSize",
+        ):
+
+            value = order.get(field)
+
+            if value is None or value == "":
+                continue
+
+            confirmed_values.append(
+                D(value)
             )
-            for order in matches
-        ]
-    )
+
+    filled = max(confirmed_values)
 
     terminal = {
         "CANCELED",
