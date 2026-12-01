@@ -15075,10 +15075,28 @@ def unit_13_execute_tp(
 
         status = "REJECTED"
 
-    else:
+    elif (
+        isinstance(reply, dict)
+        and reply.get("success") is False
+    ):
 
         status = "ACK_UNKNOWN"
 
+        print(
+            "UNIT 13 TP EXCHANGE ERROR CODE =",
+            reply.get("errorCode"),
+            flush=True
+        )
+
+        print(
+            "UNIT 13 TP EXCHANGE ERROR MESSAGE =",
+            reply.get("errorMessage"),
+            flush=True
+        )
+
+    else:
+
+        status = "ACK_UNKNOWN"
     unit_13_update_order(
         client_id,
         status,
