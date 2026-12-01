@@ -19654,16 +19654,17 @@ def unit_14_stage_dispatch(
 
         return outcome
 
+    
     # --------------------------------------------------------
     # H1 — FIRST ADVERSE ATR
     # --------------------------------------------------------
 
-        h1_qty = base_qty / Decimal("2")
+    h1_qty = base_qty / Decimal("2")
 
     if not complete("H1"):
 
         if (
-            adverse >= Decimal(1.5)
+            adverse >= Decimal("1.667")
             or started("H1")
         ):
 
