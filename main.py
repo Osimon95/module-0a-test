@@ -21307,6 +21307,27 @@ def fresh_reconstruction_unit_14(
 
         except Exception as exc:
 
+            print(
+                "UNIT 14 STAGE ERROR SIDE =",
+                side,
+                flush=True,
+            )
+
+            print(
+                "UNIT 14 STAGE ERROR CYCLE =",
+                cycle_id,
+                flush=True,
+            )
+
+            print(
+                "UNIT 14 STAGE ERROR DETAIL =",
+                repr(exc),
+                flush=True,
+            )
+
+            import traceback
+            traceback.print_exc()
+
             outcomes.append({
                 "position_side": side,
                 "cycle_id": cycle_id,
