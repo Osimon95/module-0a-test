@@ -21378,8 +21378,8 @@ def fresh_reconstruction_unit_14(
                         original_position=
                             position,
 
-                        unit_13_result=
-                            handover,
+                            unit_13_result=
+                            unit_13_result,
 
                         quantity_step=
                             precision["step"],
