@@ -18115,7 +18115,7 @@ def unit_14_reconcile_attempt(
         record["confirmed_filled"]
     )
 
-        confirmed_values = [previous]
+    confirmed_values = [previous]
 
     for order in matches:
 
