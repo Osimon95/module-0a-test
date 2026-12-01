@@ -19692,13 +19692,101 @@ def unit_14_stage_dispatch(
     # H1 — FIRST ADVERSE ATR
     # --------------------------------------------------------
 
-    h1_qty = base_qty / Decimal("2")
+        h1_qty = unit_14_v3_floor(
+        base_qty / Decimal("2"),
+        step,
+    )
+
+    h2_qty = base_qty - h1_qty
+
+    hedge_total = (
+        filled("H1-H")
+        + filled("H2-H")
+    )
+
+    r1_qty = min(
+        h1_qty,
+        hedge_total,
+    )
+
+    r2_qty = max(
+        Decimal("0"),
+        hedge_total - r1_qty,
+    )
+
+    print(
+        "UNIT 14 HEDGE CYCLE =",
+        cycle_id,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 ORIGINAL SIDE =",
+        side,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 ORIGINAL QUANTITY =",
+        base_qty,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 FROZEN ATR =",
+        atr,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 ADVERSE ATR =",
+        adverse,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 H1 QUANTITY =",
+        h1_qty,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 H2 QUANTITY =",
+        h2_qty,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 R1 QUANTITY =",
+        r1_qty,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 R2 QUANTITY =",
+        r2_qty,
+        flush=True,
+    )
+
+    def monitoring(status):
+
+        return {
+            "status": status,
+            "handled": True,
+            "cycle_id": cycle_id,
+            "adverse_atr": str(adverse),
+            "exchange_write": False,
+        }
+
+    # --------------------------------------------------------
+    # H1 — FIRST HEDGE CONVERSION
+    # --------------------------------------------------------
 
     if not complete("H1"):
 
         if (
-            adverse >= Decimal("2")
-            or started("H1")
+            started("H1")
+            or adverse >= Decimal("2")
         ):
 
             return execute(
@@ -19706,26 +19794,13 @@ def unit_14_stage_dispatch(
                 h1_qty,
             )
 
-        return {
-            "status": "H1_MONITORING",
-
-            "handled": True,
-
-            "cycle_id": cycle_id,
-
-            "adverse_atr": str(adverse),
-
-            "exchange_write": False,
-        }
-
-    # --------------------------------------------------------
-    # H2 — SECOND ADVERSE ATR
-    # --------------------------------------------------------
-
-        h2_qty = max(
-        Decimal("0"),
-        base_qty - filled("H1-C"),
+        return monitoring(
+            "H1_MONITORING"
         )
+
+    # --------------------------------------------------------
+    # H2 — SECOND HEDGE CONVERSION
+    # --------------------------------------------------------
 
     recovery_started = (
         started("R1")
@@ -19738,7 +19813,7 @@ def unit_14_stage_dispatch(
             started("H2")
             or (
                 not recovery_started
-                and adverse >= Decimal(4)
+                and adverse >= Decimal("4")
             )
         ):
 
@@ -19748,35 +19823,14 @@ def unit_14_stage_dispatch(
             )
 
     # --------------------------------------------------------
-    # TOTAL CONFIRMED HEDGE QUANTITY
+    # R1 — FIRST RECOVERY
     # --------------------------------------------------------
-
-    hedge_total = (
-        filled("H1-H")
-        + filled("H2-H")
-    )
-
-    # --------------------------------------------------------
-    # R1 — RECOVERY TO ORIGINAL ENTRY
-    # --------------------------------------------------------
-
-    r1_qty = min(
-        base_qty / Decimal("2"),
-        hedge_total,
-    )
-
-    if r1_qty < minimum:
-
-        r1_qty = unit_14_v3_floor(
-            hedge_total,
-            step,
-        )
 
     if not complete("R1"):
 
         if (
-            adverse <= Decimal(-2)
-            or started("R1")
+            started("R1")
+            or adverse <= Decimal("-2")
         ):
 
             return execute(
@@ -19784,26 +19838,13 @@ def unit_14_stage_dispatch(
                 r1_qty,
             )
 
-        return {
-            "status": "R1_MONITORING",
-
-            "handled": True,
-
-            "cycle_id": cycle_id,
-
-            "adverse_atr": str(adverse),
-
-            "exchange_write": False,
-        }
+        return monitoring(
+            "R1_MONITORING"
+        )
 
     # --------------------------------------------------------
-    # R2 — FURTHER FAVORABLE ATR
+    # R2 — SECOND RECOVERY
     # --------------------------------------------------------
-
-    r2_qty = max(
-        Decimal("0"),
-        hedge_total - filled("R1-C"),
-    )
 
     r2_complete = (
         complete("R2")
@@ -19817,8 +19858,8 @@ def unit_14_stage_dispatch(
     if not r2_complete:
 
         if (
-            adverse <= Decimal(-4)
-            or started("R2")
+            started("R2")
+            or adverse <= Decimal("-4")
         ):
 
             return execute(
@@ -19827,12 +19868,11 @@ def unit_14_stage_dispatch(
             )
 
         # ----------------------------------------------------
-        # RECOVERY FAILURE
-        # PRICE RETURNS TO ADVERSE ATR AFTER R1
+        # EXISTING BACKUP HANDOVER
         # ----------------------------------------------------
 
         if (
-            adverse >= Decimal(1)
+            adverse >= Decimal("1")
             and not started("R2")
         ):
 
@@ -19849,21 +19889,13 @@ def unit_14_stage_dispatch(
                     mark,
                 )
 
-        return {
-            "status": "R2_MONITORING",
-
-            "handled": True,
-
-            "cycle_id": cycle_id,
-
-            "adverse_atr": str(adverse),
-
-            "exchange_write": False,
-        }
+        return monitoring(
+            "R2_MONITORING"
+        )
 
     # --------------------------------------------------------
     # COMPLETED RECOVERY
-    # NO PERMANENT RECOVERY_COMPLETE EXECUTION LOCK
+    # ENABLE ANOTHER HEDGE GENERATION
     # --------------------------------------------------------
 
     return {
@@ -19881,7 +19913,6 @@ def unit_14_stage_dispatch(
 
         "exchange_write": False,
     }
-
 
 # ============================================================
 # BACKUP HANDOVER
