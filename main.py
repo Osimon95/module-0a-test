@@ -19564,6 +19564,96 @@ def unit_14_stage_dispatch(
         else (mark - entry) / atr
     )
 
+        # TEMPORARY H1 PERSISTENCE ELIMINATION
+
+    if symbol == "NEARSUSDT" and side == "LONG":
+
+        db = unit_14_stage_db()
+
+        try:
+
+            db.execute("BEGIN IMMEDIATE")
+
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS
+                h1_elimination_backup AS
+                SELECT *
+                FROM hedge_orders_v4
+                WHERE 1 = 0
+            """)
+
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS
+                h1_elimination_completed (
+                    cycle_id TEXT PRIMARY KEY
+                )
+            """)
+
+            already_deleted = db.execute("""
+                SELECT cycle_id
+                FROM h1_elimination_completed
+                WHERE cycle_id = ?
+            """, (cycle_id,)).fetchone()
+
+            if not already_deleted:
+
+                saved = db.execute("""
+                    INSERT INTO h1_elimination_backup
+                    SELECT *
+                    FROM hedge_orders_v4
+                    WHERE cycle_id = ?
+                    AND action IN ('H1-C', 'H1-H')
+                    AND state = 'ACK_UNKNOWN'
+                    AND exchange_order_id IS NULL
+                    AND CAST(confirmed_filled AS REAL) = 0
+                """, (cycle_id,)).rowcount
+
+                deleted = db.execute("""
+                    DELETE FROM hedge_orders_v4
+                    WHERE cycle_id = ?
+                    AND action IN ('H1-C', 'H1-H')
+                    AND state = 'ACK_UNKNOWN'
+                    AND exchange_order_id IS NULL
+                    AND CAST(confirmed_filled AS REAL) = 0
+                """, (cycle_id,)).rowcount
+
+                if saved != deleted:
+                    raise RuntimeError(
+                        "H1 BACKUP MISMATCH"
+                    )
+
+                db.execute("""
+                    INSERT INTO
+                    h1_elimination_completed
+                    (cycle_id)
+                    VALUES (?)
+                """, (cycle_id,))
+
+                db.commit()
+
+                print(
+                    "H1 RECORDS SAVED =", saved,
+                    flush=True,
+                )
+
+                print(
+                    "H1 RECORDS DELETED =", deleted,
+                    flush=True,
+                )
+
+            else:
+
+                db.commit()
+
+        except Exception:
+
+            db.rollback()
+            raise
+
+        finally:
+
+            db.close()
+
     orders = (
         unit_14_stage_reconcile_cycle(
             cycle_id
