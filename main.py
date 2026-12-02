@@ -17272,8 +17272,6 @@ def unit_14_stage_db():
                 SELECT *
                 FROM stage_cycles
                 WHERE symbol = 'NEARSUSDT'
-                AND original_side = 'LONG'
-                AND state = 'ACTIVE'
             """)
 
             _e1_columns = [
