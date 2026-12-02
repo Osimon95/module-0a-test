@@ -17285,7 +17285,7 @@ def unit_14_stage_db():
             ]
 
             print(
-                "E1 ACTIVE CYCLES =",
+                "E1 TOTAL NEAR CYCLES =",
                 len(_e1_cycles),
                 flush=True
             )
