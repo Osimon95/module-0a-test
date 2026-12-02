@@ -20205,7 +20205,7 @@ def unit_14_stage_dispatch(
 
         if (
             started("H1")
-            or adverse >= Decimal("2")
+            or adverse >= Decimal("3")
         ):
 
             return execute(
@@ -20232,7 +20232,7 @@ def unit_14_stage_dispatch(
             started("H2")
             or (
                 not recovery_started
-                and adverse >= Decimal("4")
+                and adverse >= Decimal("6")
             )
         ):
 
@@ -20249,7 +20249,7 @@ def unit_14_stage_dispatch(
 
         if (
             started("R1")
-            or adverse <= Decimal("-2")
+            or adverse <= Decimal("-3")
         ):
 
             return execute(
@@ -20278,7 +20278,7 @@ def unit_14_stage_dispatch(
 
         if (
             started("R2")
-            or adverse <= Decimal("-4")
+            or adverse <= Decimal("-6")
         ):
 
             return execute(
