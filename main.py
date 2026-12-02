@@ -32679,39 +32679,9 @@ def dpc_process():
 # SINGLE ACTIVATION
 # ============================================================
 
-# TEMPORARY DIAGNOSTIC: BLOCK OUTBOUND HTTP WRITES
 
-_h2_original_urlopen = urllib.request.urlopen
-
-def _h2_diagnostic_urlopen(request, *args, **kwargs):
-
-    method = (
-        request.get_method()
-        if isinstance(request, urllib.request.Request)
-        else "GET"
-    )
-
-    if method != "GET" or kwargs.get("data") is not None or (
-        args and args[0] is not None
-    ):
-
-        print(
-            "H2 DIAGNOSTIC WRITE ATTEMPT =",
-            method,
-            flush=True,
-        )
-
-        raise RuntimeError(
-            "TEMPORARY H2 DIAGNOSTIC WRITE BLOCK"
-        )
-
-    return _h2_original_urlopen(
-        request, *args, **kwargs
-    )
-
-
-urllib.request.urlopen = _h2_diagnostic_urlopen
-
+    
+        
 unit_14_h2_elimination_test()
 
 scan_forever()
