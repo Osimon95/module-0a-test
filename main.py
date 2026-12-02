@@ -17364,7 +17364,7 @@ def unit_14_stage_db():
 
             db.commit()
 
-                globals()["_E1_EXPORT_COMPLETED"] = True
+            globals()["_E1_EXPORT_COMPLETED"] = True
 
             print(
                 "E1 SQLITE BACKUP END",
