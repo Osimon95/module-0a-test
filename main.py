@@ -17220,6 +17220,144 @@ def unit_14_order_table(action):
 # EXISTING TABLES AND HISTORY REMAIN INTACT
 # ============================================================
 
+# ============================================================
+# TEMPORARY H2 PERSISTENCE ELIMINATION TEST 1
+# ============================================================
+
+def unit_14_h2_elimination_test():
+
+    from decimal import Decimal
+
+    ids = (
+        "U14-H2-C-ab2b86e79965972bdb5c",
+        "U14-H2-H-d4208200ec2dd475af07",
+    )
+
+    db = sqlite3.connect(
+        UNIT14_DB_PATH,
+        timeout=30,
+        isolation_level=None,
+    )
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS
+            h2_elimination_test_state (
+                test_id TEXT PRIMARY KEY
+            )
+        """)
+
+        completed = db.execute("""
+            SELECT test_id
+            FROM h2_elimination_test_state
+            WHERE test_id = 'TEST_1'
+        """).fetchone()
+
+        if completed:
+
+            db.execute("COMMIT")
+
+            print(
+                "H2 ELIMINATION TEST 1 = ALREADY APPLIED",
+                flush=True,
+            )
+
+            return
+
+        rows = db.execute("""
+            SELECT
+                client_id,
+                state,
+                exchange_order_id,
+                confirmed_filled
+            FROM hedge_orders_v4
+            WHERE client_id IN (?, ?)
+        """, ids).fetchall()
+
+        if len(rows) != 2:
+            raise RuntimeError(
+                "H2 TEST EXPECTED TWO RECORDS"
+            )
+
+        for row in rows:
+
+            if (
+                row[1] != "ACK_UNKNOWN"
+                or row[2] is not None
+                or Decimal(row[3]) != 0
+            ):
+                raise RuntimeError(
+                    "H2 RECORD STATE HAS CHANGED"
+                )
+
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS
+            h2_elimination_backup AS
+            SELECT *
+            FROM hedge_orders_v4
+            WHERE 1 = 0
+        """)
+
+        saved = db.execute("""
+            INSERT INTO h2_elimination_backup
+            SELECT *
+            FROM hedge_orders_v4
+            WHERE client_id IN (?, ?)
+        """, ids).rowcount
+
+        deleted = db.execute("""
+            DELETE FROM hedge_orders_v4
+            WHERE client_id IN (?, ?)
+        """, ids).rowcount
+
+        if saved != 2 or deleted != 2:
+
+            raise RuntimeError(
+                "H2 ELIMINATION COUNT MISMATCH"
+            )
+
+        db.execute("""
+            INSERT INTO h2_elimination_test_state
+            VALUES ('TEST_1')
+        """)
+
+        db.execute("COMMIT")
+
+        print(
+            "H2 ELIMINATION RECORDS SAVED =",
+            saved,
+            flush=True,
+        )
+
+        print(
+            "H2 ELIMINATION RECORDS DELETED =",
+            deleted,
+            flush=True,
+        )
+
+        print(
+            "H2 ELIMINATION TEST 1 = SUCCESS",
+            flush=True,
+        )
+
+    except Exception:
+
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# END TEMPORARY H2 ELIMINATION TEST
+# ============================================================
 def unit_14_stage_db():
 
     directory = os.path.dirname(
