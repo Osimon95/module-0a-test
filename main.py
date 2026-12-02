@@ -32224,6 +32224,84 @@ def dpc_process():
 # SINGLE ACTIVATION
 # ============================================================
 
+# TEMPORARY E1 SQLITE EXPORT
+
+import json
+
+_e1_db = unit_14_stage_db()
+
+try:
+
+    _e1_db.row_factory = sqlite3.Row
+
+    _e1_db.execute("BEGIN")
+
+    _e1_archive = {}
+
+    _e1_archive["stage_cycles"] = [
+        dict(row)
+        for row in _e1_db.execute("""
+            SELECT *
+            FROM stage_cycles
+            WHERE symbol = 'NEARSUSDT'
+            AND original_side = 'LONG'
+            AND state = 'ACTIVE'
+        """).fetchall()
+    ]
+
+    for _e1_table in (
+        "hedge_orders_v4",
+        "unit14_stage_targets",
+    ):
+
+        _e1_archive[_e1_table] = [
+            dict(row)
+            for row in _e1_db.execute(f"""
+                SELECT *
+                FROM {_e1_table}
+                WHERE action IN ('H1-C', 'H1-H')
+                AND cycle_id IN (
+                    SELECT cycle_id
+                    FROM stage_cycles
+                    WHERE symbol = 'NEARSUSDT'
+                    AND original_side = 'LONG'
+                    AND state = 'ACTIVE'
+                )
+            """).fetchall()
+        ]
+
+    _e1_db.commit()
+
+    print("E1 SQLITE BACKUP BEGIN", flush=True)
+
+    for _e1_table, _e1_rows in _e1_archive.items():
+
+        print(
+            "E1 TABLE =", _e1_table,
+            "RECORDS =", len(_e1_rows),
+            flush=True,
+        )
+
+        for _e1_row in _e1_rows:
+
+            print(
+                "E1 BACKUP RECORD =",
+                json.dumps(
+                    {
+                        "table": _e1_table,
+                        "record": _e1_row,
+                    }
+                ),
+                flush=True,
+            )
+
+    print("E1 SQLITE BACKUP END", flush=True)
+
+finally:
+
+    _e1_db.close()
+
+# END TEMPORARY E1 SQLITE EXPORT
 scan_forever()
 
 
