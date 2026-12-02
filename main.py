@@ -17364,8 +17364,6 @@ def unit_14_stage_db():
 
             db.commit()
 
-            if _e1_cycles:
-
                 globals()["_E1_EXPORT_COMPLETED"] = True
 
             print(
