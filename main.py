@@ -19653,6 +19653,116 @@ def unit_14_stage_dispatch(
 
             db.close()
 
+    # BEGIN TEMPORARY E1 ELIMINATION
+
+    if not globals().get("_E1_DELETED", False):
+
+        import json
+
+        db = unit_14_stage_db()
+
+        try:
+
+            db.execute("BEGIN IMMEDIATE")
+
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS
+                e1_deleted_records (
+                    source_table TEXT NOT NULL,
+                    record_json TEXT NOT NULL
+                )
+            """)
+
+            print("E1 BACKUP BEGIN", flush=True)
+
+            total = 0
+
+            for table in (
+                "hedge_orders_v4",
+                "stage_orders",
+            ):
+
+                exists = db.execute(
+                    "SELECT name FROM sqlite_master "
+                    "WHERE type='table' AND name=?",
+                    (table,)
+                ).fetchone()
+
+                if not exists:
+                    continue
+
+                cursor = db.execute(f"""
+                    SELECT *
+                    FROM {table}
+                    WHERE cycle_id = ?
+                    AND action IN ('H1-C', 'H1-H')
+                    AND state = 'ACK_UNKNOWN'
+                    AND exchange_order_id IS NULL
+                    AND CAST(confirmed_filled AS REAL) = 0
+                """, (cycle_id,))
+
+                columns = [
+                    col[0]
+                    for col in cursor.description
+                ]
+
+                rows = cursor.fetchall()
+
+                for row in rows:
+
+                    record = dict(zip(columns, row))
+
+                    backup = json.dumps(record)
+
+                    db.execute("""
+                        INSERT INTO e1_deleted_records
+                        VALUES (?, ?)
+                    """, (table, backup))
+
+                    print(
+                        "E1 BACKUP RECORD =",
+                        table,
+                        backup,
+                        flush=True
+                    )
+
+                    deleted = db.execute(f"""
+                        DELETE FROM {table}
+                        WHERE client_id = ?
+                        AND cycle_id = ?
+                    """, (
+                        record["client_id"],
+                        cycle_id,
+                    )).rowcount
+
+                    if deleted != 1:
+                        raise RuntimeError(
+                            "E1 DELETION MISMATCH"
+                        )
+
+                    total += deleted
+
+            db.commit()
+
+            globals()["_E1_DELETED"] = True
+
+            print("E1 CYCLE =", cycle_id, flush=True)
+
+            print("E1 RECORDS DELETED =", total, flush=True)
+
+            print("E1 BACKUP END", flush=True)
+
+        except Exception:
+
+            db.rollback()
+
+            raise
+
+        finally:
+
+            db.close()
+
+    # END TEMPORARY E1 ELIMINATION
     orders = (
         unit_14_stage_reconcile_cycle(
             cycle_id
