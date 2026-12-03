@@ -14404,6 +14404,981 @@ def unit_13_v4_base_result(
 # ZERO INDENTATION
 # ============================================================
 
+# ============================================================
+# COMPLETE UNIT 13 V7
+# PART 2 OF 3
+# FRESH SQLITE AND DIRECT TP EXECUTION
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# FRESH EXECUTION DATABASE
+# NO LEGACY IMPORT
+# ============================================================
+
+def unit_13_db():
+
+    directory = os.path.dirname(
+        UNIT13_V6_DB_PATH
+    )
+
+    if directory:
+
+        os.makedirs(
+            directory,
+            exist_ok=True,
+        )
+
+    db = sqlite3.connect(
+        UNIT13_V6_DB_PATH,
+        timeout=30,
+    )
+
+    db.row_factory = sqlite3.Row
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS unit13_tp_orders (
+            client_id TEXT PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            position_side TEXT NOT NULL,
+            cycle_id TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            quantity TEXT NOT NULL,
+            filled_quantity TEXT NOT NULL DEFAULT '0',
+            exchange_order_id TEXT,
+            status TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+    """)
+
+    db.execute("""
+        CREATE INDEX IF NOT EXISTS
+        unit13_tp_cycle_index
+        ON unit13_tp_orders (
+            symbol,
+            position_side,
+            cycle_id,
+            stage
+        )
+    """)
+
+    db.commit()
+
+    return db
+
+
+# ============================================================
+# READ CURRENT EXECUTION RECORDS
+# INDEPENDENT SYMBOL AND POSITION SIDE
+# ============================================================
+
+def unit_13_read_orders(
+    symbol,
+    side,
+    cycle_id,
+    stage=None,
+):
+
+    db = unit_13_db()
+
+    try:
+
+        query = """
+            SELECT *
+            FROM unit13_tp_orders
+            WHERE symbol = ?
+            AND position_side = ?
+            AND cycle_id = ?
+        """
+
+        parameters = [
+            symbol,
+            side,
+            cycle_id,
+        ]
+
+        if stage is not None:
+
+            query += " AND stage = ?"
+
+            parameters.append(stage)
+
+        query += " ORDER BY created_at"
+
+        rows = db.execute(
+            query,
+            parameters,
+        ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# RECORD NEW EXECUTION TRANSACTION
+# NO LEGACY TRANSACTIONS
+# ============================================================
+
+def unit_13_record_order(
+    symbol,
+    side,
+    cycle_id,
+    stage,
+    quantity,
+    client_id,
+):
+
+    now = int(time.time() * 1000)
+
+    db = unit_13_db()
+
+    try:
+
+        db.execute("""
+            INSERT INTO unit13_tp_orders (
+                client_id,
+                symbol,
+                position_side,
+                cycle_id,
+                stage,
+                quantity,
+                filled_quantity,
+                exchange_order_id,
+                status,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            client_id,
+            symbol,
+            side,
+            cycle_id,
+            stage,
+            str(quantity),
+            "0",
+            None,
+            "SUBMITTING",
+            now,
+            now,
+        ))
+
+        db.commit()
+
+    finally:
+
+        db.close()
+
+    return client_id
+
+
+# ============================================================
+# UPDATE EXECUTION RESULT
+# ============================================================
+
+def unit_13_update_order(
+    client_id,
+    status,
+    exchange_order_id=None,
+    filled_quantity=None,
+):
+
+    db = unit_13_db()
+
+    try:
+
+        db.execute("""
+            UPDATE unit13_tp_orders
+
+            SET status = ?,
+
+                exchange_order_id = COALESCE(
+                    ?,
+                    exchange_order_id
+                ),
+
+                filled_quantity = COALESCE(
+                    ?,
+                    filled_quantity
+                ),
+
+                updated_at = ?
+
+            WHERE client_id = ?
+        """, (
+
+            str(status).upper(),
+
+            (
+                str(exchange_order_id)
+                if exchange_order_id is not None
+                else None
+            ),
+
+            (
+                str(filled_quantity)
+                if filled_quantity is not None
+                else None
+            ),
+
+            int(time.time() * 1000),
+
+            client_id,
+
+        ))
+
+        db.commit()
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# EXCHANGE TERMINAL RESULTS
+# ============================================================
+
+def unit_13_terminal_status(status):
+
+    return str(status).upper() in (
+
+        "FILLED",
+
+        "CANCELED",
+
+        "CANCELLED",
+
+        "EXPIRED",
+
+        "REJECTED",
+
+    )
+
+
+# ============================================================
+# NORMALIZE EXCHANGE ORDER RESPONSE
+# SUPPORT DIRECT AND NESTED RESPONSES
+# ============================================================
+
+def unit_13_response_data(reply):
+
+    if not isinstance(reply, dict):
+
+        return {}
+
+    data = reply.get("data")
+
+    if isinstance(data, dict):
+
+        result = dict(reply)
+
+        result.update(data)
+
+        return result
+
+    return reply
+
+
+# ============================================================
+# EXCHANGE HISTORY RECORD EXTRACTION
+# ============================================================
+
+def unit_13_history_records(history):
+
+    if isinstance(history, list):
+
+        return [
+            record
+            for record in history
+            if isinstance(record, dict)
+        ]
+
+    if isinstance(history, dict):
+
+        for key in (
+            "data",
+            "orders",
+            "list",
+            "records",
+            "rows",
+            "orderList",
+        ):
+
+            if key in history:
+
+                records = unit_13_history_records(
+                    history[key]
+                )
+
+                if records:
+
+                    return records
+
+        if (
+            history.get("orderId")
+            or history.get("clientOrderId")
+        ):
+
+            return [history]
+
+    return []
+
+
+# ============================================================
+# MATCH ACTUAL TP TRANSACTION
+# POST-SUBMISSION ACCOUNTING ONLY
+# ============================================================
+
+def unit_13_find_history_order(
+    order,
+    history,
+):
+
+    client_id = str(
+        order.get("client_id") or ""
+    )
+
+    exchange_id = str(
+        order.get("exchange_order_id") or ""
+    )
+
+    matches = []
+
+    for record in unit_13_history_records(
+        history
+    ):
+
+        record_client = str(
+            record.get("clientOrderId")
+            or record.get("newClientOrderId")
+            or ""
+        )
+
+        record_id = str(
+            record.get("orderId") or ""
+        )
+
+        matched = (
+
+            bool(client_id)
+            and client_id == record_client
+
+        ) or (
+
+            bool(exchange_id)
+            and exchange_id == record_id
+
+        )
+
+        if not matched:
+
+            continue
+
+        record_symbol = str(
+            record.get("symbol") or ""
+        ).upper()
+
+        record_side = str(
+            record.get("positionSide") or ""
+        ).upper()
+
+        if (
+            record_symbol
+            and record_symbol != order["symbol"]
+        ):
+
+            continue
+
+        if (
+            record_side
+            and record_side != order["position_side"]
+        ):
+
+            continue
+
+        expected_close_side = (
+            "SELL"
+            if order["position_side"] == "LONG"
+            else "BUY"
+        )
+
+        actual_close_side = str(
+            record.get("side") or ""
+        ).upper()
+
+        if (
+            actual_close_side
+            and actual_close_side != expected_close_side
+        ):
+
+            continue
+
+        matches.append(record)
+
+    if not matches:
+
+        return None
+
+    return max(
+
+        matches,
+
+        key=lambda record: (
+
+            Decimal(
+                str(
+                    record.get("executedQty")
+                    or 0
+                )
+            ),
+
+            int(
+                record.get("updateTime")
+                or record.get("createdTime")
+                or 0
+            ),
+
+        ),
+
+    )
+
+
+# ============================================================
+# RECORD EXCHANGE-CONFIRMED FILLS
+# NO POSITION REDUCTION ASSUMPTIONS
+# ============================================================
+
+def unit_13_reconcile_order(
+    order,
+    history,
+):
+
+    record = unit_13_find_history_order(
+        order,
+        history,
+    )
+
+    if record is None:
+
+        return order
+
+    status = str(
+        record.get("status")
+        or order["status"]
+    ).upper()
+
+    previous = Decimal(
+        str(
+            order.get("filled_quantity")
+            or 0
+        )
+    )
+
+    confirmed = Decimal(
+        str(
+            record.get("executedQty")
+            or record.get("filledQty")
+            or 0
+        )
+    )
+
+    confirmed = max(
+        previous,
+        confirmed,
+    )
+
+    exchange_id = (
+        record.get("orderId")
+        or order.get("exchange_order_id")
+    )
+
+    unit_13_update_order(
+
+        order["client_id"],
+
+        status,
+
+        exchange_id,
+
+        confirmed,
+
+    )
+
+    order.update({
+
+        "status": status,
+
+        "exchange_order_id": exchange_id,
+
+        "filled_quantity": str(confirmed),
+
+    })
+
+    return order
+
+
+# ============================================================
+# CURRENT CYCLE EXECUTION ACCOUNTING
+# NO LEGACY IMPORT
+# HISTORY FAILURE DOES NOT BLOCK A NEW STAGE
+# ============================================================
+
+def unit_13_reconcile_cycle(
+    symbol,
+    side,
+    cycle_id,
+    history=None,
+):
+
+    orders = unit_13_read_orders(
+
+        symbol,
+
+        side,
+
+        cycle_id,
+
+    )
+
+    totals = {
+
+        "TP1": Decimal("0"),
+
+        "TP2": Decimal("0"),
+
+    }
+
+    pending = {
+
+        "TP1": False,
+
+        "TP2": False,
+
+    }
+
+    if history is None:
+
+        history = []
+
+        if any(
+            not unit_13_terminal_status(
+                order["status"]
+            )
+            for order in orders
+        ):
+
+            try:
+
+                history = unit_13_v4_history(
+                    symbol
+                )
+
+            except Exception as exc:
+
+                print(
+                    "UNIT 13 HISTORY RESPONSE =",
+                    str(exc),
+                    flush=True,
+                )
+
+    for order in orders:
+
+        if history:
+
+            try:
+
+                order = unit_13_reconcile_order(
+                    order,
+                    history,
+                )
+
+            except Exception as exc:
+
+                print(
+                    "UNIT 13 ACCOUNTING ERROR =",
+                    str(exc),
+                    flush=True,
+                )
+
+        stage = order["stage"]
+
+        if stage not in totals:
+
+            continue
+
+        totals[stage] += Decimal(
+            str(
+                order.get("filled_quantity")
+                or 0
+            )
+        )
+
+        if not unit_13_terminal_status(
+            order["status"]
+        ):
+
+            pending[stage] = True
+
+    return {
+
+        "filled": totals,
+
+        "pending": pending,
+
+        "orders": orders,
+
+    }
+
+
+# ============================================================
+# EXECUTABLE REMAINING QUANTITY
+# ============================================================
+
+def unit_13_remaining_quantity(
+    planned,
+    confirmed,
+    active_size,
+    step,
+):
+
+    D = unit_13_v4_D
+
+    remaining = max(
+
+        D(0),
+
+        D(planned) - D(confirmed),
+
+    )
+
+    remaining = min(
+
+        remaining,
+
+        D(active_size),
+
+    )
+
+    return unit_13_floor(
+
+        remaining,
+
+        step,
+
+    )
+
+
+# ============================================================
+# DIRECT TP MARKET EXECUTION
+# NO PRE-SUBMISSION HISTORY VERIFICATION
+# NO OWNERSHIP LOCK
+# NO LEGACY STATE DEPENDENCY
+# ============================================================
+
+def unit_13_execute_tp(
+    symbol,
+    side,
+    cycle_id,
+    stage,
+    quantity,
+):
+
+    D = unit_13_v4_D
+
+    quantity = D(quantity)
+
+    client_id = unit_13_new_client_id(
+        stage
+    )
+
+    unit_13_record_order(
+
+        symbol,
+
+        side,
+
+        cycle_id,
+
+        stage,
+
+        quantity,
+
+        client_id,
+
+    )
+
+    print(
+        "UNIT 13 DIRECT TP EXECUTION =",
+        stage,
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 EXECUTION SYMBOL =",
+        symbol,
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 EXECUTION SIDE =",
+        side,
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 EXECUTION QUANTITY =",
+        quantity,
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 CLIENT ORDER ID =",
+        client_id,
+        flush=True,
+    )
+
+    exchange_id = None
+
+    confirmed = D(0)
+
+    error = None
+
+    status = "SUBMISSION_UNCERTAIN"
+
+    # ========================================================
+    # DIRECT EXCHANGE SUBMISSION
+    # ========================================================
+
+    try:
+
+        reply = unit_13_submit_close(
+
+            symbol,
+
+            side,
+
+            quantity,
+
+            client_id,
+
+        )
+
+        print(
+            "UNIT 13 EXCHANGE RESPONSE =",
+            reply,
+            flush=True,
+        )
+
+        data = unit_13_response_data(
+            reply
+        )
+
+        exchange_id = data.get(
+            "orderId"
+        )
+
+        exchange_status = str(
+            data.get("status") or ""
+        ).upper()
+
+        confirmed = D(
+            data.get("executedQty")
+            or data.get("filledQty")
+            or 0
+        )
+
+        if exchange_status in (
+
+            "REJECTED",
+
+            "CANCELED",
+
+            "CANCELLED",
+
+            "EXPIRED",
+
+        ):
+
+            status = exchange_status
+
+        elif confirmed >= quantity:
+
+            status = "FILLED"
+
+        elif confirmed > 0:
+
+            status = "PARTIALLY_FILLED"
+
+        elif exchange_status == "FILLED":
+
+            status = "FILL_QUANTITY_UNREPORTED"
+
+        elif exchange_id:
+
+            status = (
+                exchange_status
+                or "ACKNOWLEDGED"
+            )
+
+        else:
+
+            status = "SUBMISSION_UNCERTAIN"
+
+    except Exception as exc:
+
+        error = str(exc)
+
+        print(
+            "UNIT 13 SUBMISSION RESPONSE ERROR =",
+            error,
+            flush=True,
+        )
+
+    # ========================================================
+    # RECORD ACTUAL SUBMISSION RESULT
+    # ========================================================
+
+    unit_13_update_order(
+
+        client_id,
+
+        status,
+
+        exchange_id,
+
+        confirmed,
+
+    )
+
+    # ========================================================
+    # POST-SUBMISSION FILL ACCOUNTING
+    # ========================================================
+
+    if not unit_13_terminal_status(
+        status
+    ):
+
+        try:
+
+            history = unit_13_v4_history(
+                symbol
+            )
+
+            order = {
+
+                "client_id": client_id,
+
+                "symbol": symbol,
+
+                "position_side": side,
+
+                "cycle_id": cycle_id,
+
+                "stage": stage,
+
+                "quantity": str(quantity),
+
+                "filled_quantity": str(confirmed),
+
+                "exchange_order_id": exchange_id,
+
+                "status": status,
+
+            }
+
+            order = unit_13_reconcile_order(
+
+                order,
+
+                history,
+
+            )
+
+            status = order["status"]
+
+            exchange_id = order.get(
+                "exchange_order_id"
+            )
+
+            confirmed = D(
+                order.get("filled_quantity")
+                or 0
+            )
+
+        except Exception as exc:
+
+            print(
+                "UNIT 13 POST EXECUTION HISTORY =",
+                str(exc),
+                flush=True,
+            )
+
+    completed = (
+        confirmed >= quantity
+    )
+
+    print(
+        "UNIT 13 EXECUTION STATUS =",
+        status,
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 CONFIRMED FILLED QUANTITY =",
+        confirmed,
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 EXECUTION COMPLETED =",
+        completed,
+        flush=True,
+    )
+
+    return {
+
+        "stage": stage,
+
+        "client_id": client_id,
+
+        "order_id": exchange_id,
+
+        "status": status,
+
+        "attempted": True,
+
+        "completed": completed,
+
+        "filled_quantity": str(confirmed),
+
+        "exchange_write": bool(
+
+            exchange_id
+
+            or confirmed > 0
+
+        ),
+
+        "error": error,
+
+    }
+
+
+# ============================================================
+# END COMPLETE UNIT 13 V7
+# PART 2 OF 3
+# NEXT: MAIN TP MANAGEMENT AND UNIT 14 HANDOVER
+# ZERO INDENTATION
+# ============================================================
+
 
 
 # ============================================================
