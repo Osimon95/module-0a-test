@@ -8881,11 +8881,7 @@ def unit_8_discover_demo_contract(market_symbol):
     result["candidate_ready"] = True
     result["matches"] = [candidate]
 
-    result["source"] = (
-        "RENDER_OVERRIDE"
-        if override
-        else "ORIGINAL_MODEL_SUSDT_MAPPING"
-    )
+    result["source"] = "AUTOMATIC_SUSDT_MAPPING"
 
     result["reason"] = "DEMO_CANDIDATE_READY"
 
