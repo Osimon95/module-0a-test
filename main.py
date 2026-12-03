@@ -7770,7 +7770,10 @@ def fresh_reconstruction_unit_8(
         "unit_8_version":
             "UNIT8_V6_RENDER_LEVERAGE",
 
-        "demo_symbol": "BTCSUSDT",
+        "demo_symbol": str(
+            config.get("exchange", {})
+            .get("demo_order_symbol") or ""
+        ).strip().upper(),
 
         "weex_demo_long_leverage": (
             float(long_leverage)
@@ -19884,7 +19887,7 @@ def unit_14_stage_dispatch(
     # H2 — SECOND ADVERSE ATR
     # --------------------------------------------------------
 
-        h2_qty = max(
+    h2_qty = max(
         Decimal("0"),
         base_qty - filled("H1-C"),
         )
