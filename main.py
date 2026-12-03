@@ -178,13 +178,9 @@ def unit_2_active_symbol_pair():
         "WEEX_SYMBOL", "BTCUSDT"
     ).strip().upper()
 
-    # Preserve BTC demo mapping.
-    # Other symbols require discovery and verification.
+        # Automatic demo contract mapping.
 
-    requested_demo = os.getenv(
-        "WEEX_DEMO_SYMBOL",
-        "BTCSUSDT" if requested_market == "BTCUSDT" else ""
-    ).strip().upper()
+    requested_demo = requested_market[:-4] + "SUSDT"
 
     result = {
         "market_symbol": requested_market,
