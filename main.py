@@ -15380,7 +15380,7 @@ def unit_13_execute_tp(
 # ============================================================
 
 
-        if remaining < minimum:
+if remaining < minimum:
 
             reason = (
                 stage
