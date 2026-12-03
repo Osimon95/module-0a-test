@@ -7416,17 +7416,14 @@ def unit_8_v6_signed_get(path, params=None):
 
     key = (
         os.getenv("WEEX_API_KEY")
-        or os.getenv("API_KEY")
     )
 
     secret = (
         os.getenv("WEEX_API_SECRET")
-        or os.getenv("API_SECRET")
     )
 
     passphrase = (
         os.getenv("WEEX_API_PASSPHRASE")
-        or os.getenv("API_PASSPHRASE")
     )
 
     if not all((key, secret, passphrase)):
