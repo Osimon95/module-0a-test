@@ -8864,13 +8864,7 @@ def unit_8_discover_demo_contract(market_symbol):
 
     base_coin = market[:-4]
 
-    override = os.getenv(
-        "WEEX_DEMO_ORDER_SYMBOL", ""
-    ).strip().upper()
-
-    candidate = (
-        override if override
-        else base_coin + "SUSDT"
+    candidate = base_coin + "SUSDT"
     )
 
     if not re.fullmatch(r"[A-Z0-9]{3,30}", candidate):
