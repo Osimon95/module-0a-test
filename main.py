@@ -517,10 +517,10 @@ def fresh_reconstruction_unit_2():
                 "WEEX_SYMBOL", "BTCUSDT"
             ).strip().upper(),
 
-        "requested_demo_symbol":
-            os.getenv(
-                "WEEX_DEMO_SYMBOL", "BTCSUSDT"
-            ).strip().upper(),
+        "requested_demo_symbol": (
+            os.getenv("WEEX_SYMBOL", "BTCUSDT")
+            .strip().upper()[:-4] + "SUSDT"
+        ),
 
         "active_symbol_source":
             active_symbol_pair["source"],
