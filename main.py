@@ -8189,17 +8189,11 @@ def fresh_reconstruction_unit_8(
     )
 
     if raw_margin is None or not raw_margin.strip():
-        raw_margin = os.getenv(
-            "ENTRY_FIXED_USDT"
-        )
-
-    if raw_margin is None or not raw_margin.strip():
         raw_margin = str(
             unit_7_result.get(
                 "initial_fixed_usdt", "0.5"
             )
         )
-
     try:
         margin = unit_8_v6_decimal(
             raw_margin,
