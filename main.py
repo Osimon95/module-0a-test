@@ -8937,7 +8937,7 @@ def unit_8_inspect_demo_contract(demo_symbol):
     key = os.getenv("WEEX_API_KEY")
     secret = os.getenv("WEEX_API_SECRET")
     phrase = os.getenv("WEEX_API_PASSPHRASE")
-    )
+    
 
     if not all((key, secret, phrase)):
         result["reason"] = "API_CREDENTIALS_MISSING"
