@@ -189,10 +189,7 @@ def unit_2_active_symbol_pair():
         "persisted_state_found": False,
     }
 
-    stage_path = os.getenv(
-        "UNIT14_STAGE_DB_PATH",
-        "/var/data/unit14_stages.sqlite3"
-    )
+    stage_path = "/var/data/unit14_stages.sqlite3"
 
     database_path = os.path.join(
         os.path.dirname(stage_path),
