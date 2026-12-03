@@ -14376,10 +14376,7 @@ def unit_13_v4_base_result(
 # ZERO INDENTATION
 # ============================================================
 
-UNIT13_V6_DB_PATH = os.getenv(
-    "UNIT13_DB_PATH",
-    "/var/data/unit13_execution.sqlite3"
-)
+UNIT13_V6_DB_PATH = "/var/data/unit13_execution.sqlite3"
 
 
 # ============================================================
@@ -15159,7 +15156,7 @@ def unit_13_import_legacy(
 
     from pathlib import Path
 
-    root = Path("/var/data/unit13_tp"
+    root = Path("/var/data/unit13_tp")
 
     old_cycle = str(
         position.get("id")
