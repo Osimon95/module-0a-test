@@ -9681,22 +9681,13 @@ def unit_9_v4_decimal(value, name, allow_zero=False):
     return number
 
 
-# ============================================================
-# 2. ENTRY MARGIN CONFIGURATION
-#
-# MIRROR UNIT 8 V6 PRECEDENCE EXACTLY:
+# ENTRY MARGIN CONFIGURATION
 #
 # 1. INITIAL_ENTRY_MARGIN_USDT, IF SET
-# 2. ENTRY_FIXED_USDT, IF SET
-# 3. UNIT 7 INITIAL FIXED USDT
-# 4. DEFAULT 0.5 USDT
+# 2. UNIT 7 INITIAL FIXED USDT
+# 3. DEFAULT 0.5 USDT
 #
-# NO FIXED ENTRY OF 2 USDT.
-#
-# IMPORTANT:
-# REMOVE INITIAL_ENTRY_MARGIN_USDT FROM RENDER
-# IF ENTRY_FIXED_USDT IS YOUR CHOSEN OVERRIDE.
-# ============================================================
+# SINGLE RENDER ENTRY MARGIN INPUT
 
 def unit_9_v4_entry_margin(unit_7_result=None):
 
