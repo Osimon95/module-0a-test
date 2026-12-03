@@ -9706,29 +9706,32 @@ def unit_9_v4_decimal(value, name, allow_zero=False):
 
 def unit_9_v4_entry_margin(unit_7_result=None):
 
-    primary = os.getenv("INITIAL_ENTRY_MARGIN_USDT")
-    secondary = os.getenv("ENTRY_FIXED_USDT")
+    primary = os.getenv(
+        "INITIAL_ENTRY_MARGIN_USDT"
+    )
 
     if primary is not None and primary.strip():
+
         raw = primary.strip()
         source = "INITIAL_ENTRY_MARGIN_USDT"
 
-    elif secondary is not None and secondary.strip():
-        raw = secondary.strip()
-        source = "ENTRY_FIXED_USDT"
-
     else:
+
         upstream = None
 
         if isinstance(unit_7_result, dict):
+
             upstream = unit_7_result.get(
                 "initial_fixed_usdt"
             )
 
         if upstream is None:
+
             raw = "0.5"
             source = "DEFAULT_0_5"
+
         else:
+
             raw = str(upstream)
             source = "UNIT7_INITIAL_FIXED_USDT"
 
