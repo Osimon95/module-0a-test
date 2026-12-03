@@ -15159,12 +15159,7 @@ def unit_13_import_legacy(
 
     from pathlib import Path
 
-    root = Path(
-        os.getenv(
-            "UNIT13_STATE_DIR",
-            "/var/data/unit13_tp"
-        )
-    )
+    root = Path("/var/data/unit13_tp"
 
     old_cycle = str(
         position.get("id")
