@@ -23251,54 +23251,6 @@ def unit15_contract_multiplier(symbol):
     ):
 
         return multiplier
-
-    raw = _u15_os.getenv(
-        "WEEX_SYMBOL_CONTRACT_SPECS",
-        "",
-    )
-
-    if raw:
-
-        try:
-
-            specifications = (
-                _u15_json.loads(raw)
-            )
-
-            market = (
-                symbol[:-5] + "USDT"
-                if symbol.endswith("SUSDT")
-                else symbol
-            )
-
-            record = (
-                specifications.get(symbol)
-                or specifications.get(market)
-                or {}
-            )
-
-            multiplier = unit15_num(
-                record.get(
-                    "contract_multiplier"
-                )
-            )
-
-            if (
-                multiplier is not None
-                and multiplier > 0
-            ):
-
-                unit15_state_set(
-                    "MULTIPLIER:" + symbol,
-                    str(multiplier),
-                )
-
-                return multiplier
-
-        except Exception:
-
-            pass
-
     return None
 
 
