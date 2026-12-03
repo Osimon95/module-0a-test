@@ -8952,11 +8952,9 @@ def unit_8_inspect_demo_contract(demo_symbol):
         result["reason"] = "INVALID_SYMBOL"
         return result
 
-    key = os.getenv("WEEX_API_KEY") or os.getenv("API_KEY")
-    secret = os.getenv("WEEX_API_SECRET") or os.getenv("API_SECRET")
-    phrase = (
-        os.getenv("WEEX_API_PASSPHRASE")
-        or os.getenv("API_PASSPHRASE")
+    key = os.getenv("WEEX_API_KEY")
+    secret = os.getenv("WEEX_API_SECRET")
+    phrase = os.getenv("WEEX_API_PASSPHRASE")
     )
 
     if not all((key, secret, phrase)):
