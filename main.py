@@ -17066,10 +17066,7 @@ def unit_14_v3_result(unit_13_result):
 # ZERO INDENTATION
 # ============================================================
 
-UNIT14_DB_PATH = os.getenv(
-    "UNIT14_STAGE_DB_PATH",
-    "/var/data/unit14_stages.sqlite3"
-)
+UNIT14_DB_PATH = "/var/data/unit14_stages.sqlite3"
 
 UNIT14_ORDER_TABLES = (
     "hedge_orders_v4",
