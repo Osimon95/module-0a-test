@@ -27693,7 +27693,7 @@ def unit_8_tp_net_roi_control(
 def scan_requested_initial_usdt(config):
 
     raw = _scan_os.getenv(
-        "INITIAL_USDT"
+        "INITIAL_ENTRY_MARGIN_USDT"
     )
 
     if raw is None or not raw.strip():
@@ -27708,13 +27708,12 @@ def scan_requested_initial_usdt(config):
 
     else:
 
-        source = "INITIAL_USDT"
+        source = "INITIAL_ENTRY_MARGIN_USDT"
 
     return (
         raw.strip(),
         source,
     )
-
 
 # ============================================================
 # READ PREVIOUSLY ACCEPTED ENTRY CAPITAL
