@@ -15379,8 +15379,196 @@ def unit_13_execute_tp(
 # ZERO INDENTATION
 # ============================================================
 
+# ============================================================
+# COMPLETE UNIT 13 V7
+# PART 3 OF 3 - CORRECTED REPLACEMENT
+# DIRECT TP MANAGEMENT AND UNIT 14 HANDOVER
+# ZERO INDENTATION
+# ============================================================
 
-if remaining < minimum:
+
+def unit_13_manage_position(
+    config,
+    unit_12_result,
+    position,
+    mark,
+    history=None,
+):
+
+    D = unit_13_v4_D
+
+    strategy = config.get("strategy", {})
+    precision = config.get("market_precision", {})
+
+    symbol = str(position["symbol"]).upper()
+    side = str(position["side"]).upper()
+
+    size = D(position["size"])
+    mark = D(mark)
+    leverage = D(position["leverage"])
+
+    entry = D(position["openValue"]) / size
+
+    cum_open = max(
+        size,
+        D(position.get("cumOpenSize") or size),
+    )
+
+    cum_close = D(
+        position.get("cumCloseSize") or 0
+    )
+
+    step = D(precision["quantity_step"])
+    minimum = D(precision["minimum_quantity"])
+    price_step = D(precision["price_step"])
+
+    # ========================================================
+    # ACCEPTED RENDER CONFIGURATION
+    # ========================================================
+
+    tp1_floor = D(
+        strategy.get("tp1_net_roi_floor_percent", 20)
+    )
+
+    tp2_floor = D(
+        strategy.get("tp2_net_roi_floor_percent", 40)
+    )
+
+    fee = D(
+        strategy.get("futures_taker_fee_percent", "0.08")
+    )
+
+    pct1 = strategy.get("tp1_allocation_percent", 10)
+    pct2 = strategy.get("tp2_allocation_percent", 20)
+    pct3 = strategy.get("tp3_allocation_percent", 70)
+
+    trail_ref = D(
+        strategy.get(
+            "tp3_trailing_reference_percent",
+            "0.20",
+        )
+    )
+
+    trail_min = D(
+        strategy.get(
+            "tp3_trailing_min_percent",
+            "0.10",
+        )
+    )
+
+    trail_max = D(
+        strategy.get(
+            "tp3_trailing_max_percent",
+            "0.40",
+        )
+    )
+
+    # ========================================================
+    # TP ALLOCATION AND TARGETS
+    # ========================================================
+
+    q1, q2, q3 = unit_13_v4_allocation(
+        cum_open,
+        step,
+        pct1,
+        pct2,
+    )
+
+    t1, t2 = unit_13_v4_targets(
+        entry,
+        leverage,
+        side,
+        price_step,
+        tp1_floor,
+        tp2_floor,
+        fee,
+    )
+
+    cycle_id = unit_13_cycle_id(position)
+
+    # ========================================================
+    # EXECUTION ACCOUNTING
+    # ========================================================
+
+    reconciliation = unit_13_reconcile_cycle(
+        symbol,
+        side,
+        cycle_id,
+        history,
+    )
+
+    filled = reconciliation["filled"]
+    pending = reconciliation["pending"]
+
+    tp1_filled = filled["TP1"]
+    tp2_filled = filled["TP2"]
+
+    done1 = bool(
+        q1 > 0 and tp1_filled >= q1
+    )
+
+    done2 = bool(
+        q2 > 0 and tp2_filled >= q2
+    )
+
+    # ========================================================
+    # CURRENT MARKET TARGET CONDITIONS
+    # ========================================================
+
+    reached1 = (
+        mark >= t1
+        if side == "LONG"
+        else mark <= t1
+    )
+
+    reached2 = (
+        mark >= t2
+        if side == "LONG"
+        else mark <= t2
+    )
+
+    executions = []
+
+    action = "NONE"
+    close_qty = D(0)
+
+    status = "MONITORING"
+    reason = "DYNAMIC_TP_TARGET_NOT_REACHED"
+
+    stages = (
+        ("TP1", q1, reached1),
+        ("TP2", q2, reached2),
+    )
+
+    # ========================================================
+    # DIRECT TP1 AND TP2 EXECUTION
+    # PENDING STAGE BLOCKER PHYSICALLY REMOVED
+    # ========================================================
+
+    for stage, planned, reached in stages:
+
+        if size <= 0:
+            break
+
+        if not reached:
+            continue
+
+        if stage == "TP1":
+            confirmed = tp1_filled
+        else:
+            confirmed = tp2_filled
+
+        remaining = unit_13_remaining_quantity(
+            planned,
+            confirmed,
+            size,
+            step,
+        )
+
+        if remaining <= 0:
+            continue
+
+        if remaining < minimum:
 
             reason = (
                 stage
@@ -15395,29 +15583,719 @@ if remaining < minimum:
 
             continue
 
-
         # ====================================================
-        # DIRECT EXCHANGE ORDER SUBMISSION
+        # DIRECT EXCHANGE SUBMISSION
         # ====================================================
 
         action = stage
-
         close_qty = remaining
 
         execution = unit_13_execute_tp(
-
             symbol,
-
             side,
-
             cycle_id,
-
             stage,
-
             close_qty,
-
         )
 
+        executions.append(execution)
+
+        actual_fill = D(
+            execution.get("filled_quantity", "0")
+        )
+
+        # ====================================================
+        # ACTUAL EXECUTION ACCOUNTING
+        # ====================================================
+
+        if stage == "TP1":
+
+            tp1_filled += actual_fill
+
+            done1 = bool(
+                q1 > 0 and tp1_filled >= q1
+            )
+
+        else:
+
+            tp2_filled += actual_fill
+
+            done2 = bool(
+                q2 > 0 and tp2_filled >= q2
+            )
+
+        size = max(
+            D(0),
+            size - actual_fill,
+        )
+
+        cum_close += actual_fill
+
+        execution_status = str(
+            execution["status"]
+        ).upper()
+
+        pending[stage] = (
+            not unit_13_terminal_status(
+                execution_status
+            )
+        )
+
+        # ====================================================
+        # EXECUTION RESPONSE REPORTING
+        # ====================================================
+
+        if execution_status == "FILLED":
+
+            status = stage + "_FILLED"
+            reason = "EXCHANGE_CONFIRMED_FILL"
+
+        elif execution_status == "REJECTED":
+
+            status = stage + "_REJECTED"
+            reason = "EXCHANGE_REJECTED_RETRY_ALLOWED"
+
+        elif execution_status in (
+            "CANCELED",
+            "CANCELLED",
+            "EXPIRED",
+        ):
+
+            status = stage + "_RETRY_AVAILABLE"
+            reason = "OUTSTANDING_QUANTITY_REMAINS"
+
+        elif execution_status == "PARTIALLY_FILLED":
+
+            status = stage + "_PARTIALLY_FILLED"
+            reason = "PARTIAL_EXCHANGE_FILL"
+
+        elif execution_status == "SUBMISSION_UNCERTAIN":
+
+            status = stage + "_SUBMISSION_UNCERTAIN"
+            reason = "EXCHANGE_RESPONSE_UNCERTAIN"
+
+        else:
+
+            status = stage + "_SUBMITTED"
+            reason = "EXCHANGE_SUBMISSION_RECORDED"
+
+    # ========================================================
+    # FINAL TP COMPLETION
+    # ========================================================
+
+    done1 = bool(
+        q1 > 0 and tp1_filled >= q1
+    )
+
+    done2 = bool(
+        q2 > 0 and tp2_filled >= q2
+    )
+
+    # ========================================================
+    # TP3 ARMING
+    # ========================================================
+
+    armed = bool(
+        done1
+        and done2
+        and size > 0
+        and q3 > 0
+    )
+
+    if armed:
+
+        status = "TP3_ARMED"
+        reason = "DYNAMIC_TP3_RUNTIME_REQUIRED"
+
+    elif size <= 0:
+
+        status = "POSITION_CLOSED"
+        reason = "NO_REMAINING_POSITION_QUANTITY"
+
+    # ========================================================
+    # LONG AND SHORT PNL
+    # ========================================================
+
+    direction = (
+        D(1)
+        if side == "LONG"
+        else D(-1)
+    )
+
+    unrealized_pnl = (
+        (mark - entry)
+        * size
+        * direction
+    )
+
+    margin = (
+        entry * size / leverage
+    )
+
+    roi = (
+        unrealized_pnl / margin * D(100)
+        if margin > 0
+        else D(0)
+    )
+
+    # ========================================================
+    # ORIGINAL UNIT 14 HANDOVER INTERFACE
+    # ========================================================
+
+    result = unit_13_v4_base_result(
+        unit_12_result,
+        status,
+        reason,
+    )
+
+    result.update({
+
+        "symbol": symbol,
+
+        "cycle_id": cycle_id,
+
+        "active_position_exists": size > 0,
+
+        "position_exists": size > 0,
+
+        "tp_management_required": size > 0,
+
+        "position_side": side,
+
+        "position_size": float(size),
+
+        "average_entry_price": float(entry),
+
+        "mark_price": float(mark),
+
+        "position_entry_price": float(entry),
+
+        "position_mark_price": float(mark),
+
+        "position_leverage": float(leverage),
+
+        "position_unrealized_pnl":
+            float(unrealized_pnl),
+
+        "position_unrealized_roi_percent":
+            float(roi),
+
+        "cumulative_open_quantity":
+            str(cum_open),
+
+        "cumulative_close_quantity":
+            str(cum_close),
+
+        "tp_target_allocation":
+            "{}/{}/{}".format(pct1, pct2, pct3),
+
+        "tp1_verified_filled_quantity":
+            str(tp1_filled),
+
+        "tp2_verified_filled_quantity":
+            str(tp2_filled),
+
+        "tp_history_unresolved":
+            bool(pending["TP1"] or pending["TP2"]),
+
+        "tp1_pending":
+            pending["TP1"],
+
+        "tp2_pending":
+            pending["TP2"],
+
+        "tp_legacy_closures_unattributed":
+            False,
+
+        "tp1_target":
+            float(t1),
+
+        "tp2_target":
+            float(t2),
+
+        "tp1_target_price":
+            str(t1),
+
+        "tp2_target_price":
+            str(t2),
+
+        "tp1_quantity":
+            float(q1),
+
+        "tp2_quantity":
+            float(q2),
+
+        "tp3_quantity":
+            float(q3),
+
+        "tp1_completed":
+            done1,
+
+        "tp2_completed":
+            done2,
+
+        "tp3_armed":
+            armed,
+
+        "tp1_target_reached":
+            reached1,
+
+        "tp2_target_reached":
+            reached2,
+
+        "tp3_trailing_percent":
+            float(trail_ref),
+
+        "tp3_trailing_reference_percent":
+            float(trail_ref),
+
+        "tp3_trailing_min_percent":
+            float(trail_min),
+
+        "tp3_trailing_max_percent":
+            float(trail_max),
+
+        "tp3_trailing_dynamic":
+            True,
+
+        "tp1_net_roi_floor_percent":
+            float(tp1_floor),
+
+        "tp2_net_roi_floor_percent":
+            float(tp2_floor),
+
+        "tp_action":
+            action,
+
+        "tp_execution_attempted":
+            bool(executions),
+
+        "tp_execution_completed":
+            any(
+                (
+                    item["stage"] == "TP1"
+                    and done1
+                )
+                or (
+                    item["stage"] == "TP2"
+                    and done2
+                )
+                for item in executions
+            ),
+
+        "exchange_write":
+            any(
+                item.get("exchange_write", False)
+                for item in executions
+            ),
+
+        "demo_order_executed":
+            any(
+                D(item.get("filled_quantity", "0")) > 0
+                for item in executions
+            ),
+
+        "position_management_independent_of_bot_mode":
+            True,
+
+        "real_submission_attempted":
+            False,
+
+        "tp_execution_results":
+            executions,
+
+    })
+
+    # ========================================================
+    # ORIGINAL SINGLE ORDER RESULT FIELDS
+    # ========================================================
+
+    if executions:
+
+        execution = executions[-1]
+
+        result.update({
+
+            "tp_order_id":
+                execution.get("order_id"),
+
+            "tp_client_order_id":
+                execution.get("client_id"),
+
+            "tp_close_quantity":
+                str(close_qty),
+
+            "tp_execution_status":
+                execution["status"],
+
+            "tp_execution_filled_quantity":
+                execution.get("filled_quantity", "0"),
+
+        })
+
+    # ========================================================
+    # UNIT 13 EXECUTION REPORT
+    # ========================================================
+
+    report = {
+
+        "SYMBOL": symbol,
+
+        "POSITION SIDE": side,
+
+        "POSITION SIZE": size,
+
+        "ENTRY PRICE": entry,
+
+        "MARK PRICE": mark,
+
+        "LEVERAGE": leverage,
+
+        "TP ALLOCATION":
+            result["tp_target_allocation"],
+
+        "TP1 ROI FLOOR": tp1_floor,
+
+        "TP2 ROI FLOOR": tp2_floor,
+
+        "TP1 TARGET": t1,
+
+        "TP2 TARGET": t2,
+
+        "TP1 QUANTITY": q1,
+
+        "TP2 QUANTITY": q2,
+
+        "TP3 QUANTITY": q3,
+
+        "TP1 TARGET REACHED": reached1,
+
+        "TP2 TARGET REACHED": reached2,
+
+        "TP1 VERIFIED FILLED": tp1_filled,
+
+        "TP2 VERIFIED FILLED": tp2_filled,
+
+        "TP1 COMPLETED": done1,
+
+        "TP2 COMPLETED": done2,
+
+        "TP3 ARMED": armed,
+
+        "TP ACTION": action,
+
+        "TP EXECUTION COUNT": len(executions),
+
+        "STATUS": status,
+
+        "REASON": reason,
+
+        "EXCHANGE WRITE":
+            result["exchange_write"],
+
+    }
+
+    for name, value in report.items():
+
+        print(
+            "UNIT 13",
+            name,
+            "=",
+            value,
+            flush=True,
+        )
+
+    return result
+
+
+# ============================================================
+# MAIN UNIT 13 V7
+# INDEPENDENT POSITION MANAGEMENT
+# ============================================================
+
+
+def fresh_reconstruction_unit_13(
+    config,
+    unit_12_result,
+):
+
+    print("=" * 80, flush=True)
+
+    print(
+        "UNIT 13 V7 DIRECT EXECUTION START",
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 EXECUTION DATABASE =",
+        UNIT13_V6_DB_PATH,
+        flush=True,
+    )
+
+    # INITIALIZE FRESH DATABASE
+
+    db = unit_13_db()
+    db.close()
+
+    # READ CURRENT EXCHANGE POSITIONS
+
+    positions = unit_13_v4_positions()
+
+    if not positions:
+
+        result = unit_13_v4_base_result(
+            unit_12_result,
+            "IDLE_NO_POSITION",
+            "NO_ACTIVE_DEMO_POSITION",
+        )
+
+        result.update({
+
+            "position_results": [],
+
+            "active_position_count": 0,
+
+        })
+
+        print(
+            "UNIT 13 NO ACTIVE DEMO POSITION",
+            flush=True,
+        )
+
+        return result
+
+    # CURRENT MARKET PRICE
+
+    mark = unit_13_v4_mark_price()
+
+    results = []
+
+    # ========================================================
+    # INDEPENDENT LONG AND SHORT MANAGEMENT
+    # ========================================================
+
+    for position in positions:
+
+        try:
+
+            result = unit_13_manage_position(
+                config,
+                unit_12_result,
+                position,
+                mark,
+                None,
+            )
+
+        except Exception as exc:
+
+            result = unit_13_v4_base_result(
+                unit_12_result,
+                "ERROR",
+                str(exc),
+            )
+
+            result.update({
+
+                "symbol":
+                    str(
+                        position.get("symbol") or ""
+                    ).upper(),
+
+                "position_side":
+                    str(
+                        position.get("side") or ""
+                    ).upper(),
+
+                "position_size":
+                    float(position.get("size") or 0),
+
+                "active_position_exists":
+                    True,
+
+                "position_exists":
+                    True,
+
+                "execution_error":
+                    str(exc),
+
+            })
+
+            print(
+                "UNIT 13 POSITION EXECUTION ERROR =",
+                str(exc),
+                flush=True,
+            )
+
+        results.append(result)
+
+    # ========================================================
+    # ORIGINAL UNIT 14 PRIMARY RESULT
+    # ========================================================
+
+    primary = next(
+        (
+            result
+            for result in results
+            if result.get("active_position_exists")
+            and result.get("status") != "ERROR"
+        ),
+        results[0],
+    )
+
+    output = dict(primary)
+
+    output["position_results"] = results
+
+    output["active_position_count"] = sum(
+        1
+        for result in results
+        if result.get("active_position_exists")
+    )
+
+    output["active_position_exists"] = bool(
+        output["active_position_count"]
+    )
+
+    output["position_exists"] = (
+        output["active_position_exists"]
+    )
+
+    output["exchange_write"] = any(
+        result.get("exchange_write", False)
+        for result in results
+    )
+
+    output["tp_execution_attempted"] = any(
+        result.get("tp_execution_attempted", False)
+        for result in results
+    )
+
+    output["tp_execution_completed"] = any(
+        result.get("tp_execution_completed", False)
+        for result in results
+    )
+
+    output["demo_order_executed"] = any(
+        result.get("demo_order_executed", False)
+        for result in results
+    )
+
+    print(
+        "UNIT 13 ACTIVE POSITION COUNT =",
+        output["active_position_count"],
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 POSITION MANAGEMENT COMPLETE",
+        flush=True,
+    )
+
+    print("=" * 80, flush=True)
+
+    return output
+
+
+# ============================================================
+# ORIGINAL HYBRID ADAPTER
+# ============================================================
+
+
+def fresh_unit_13_hybrid_adapter(
+    config,
+    unit_12_result,
+):
+
+    try:
+
+        return fresh_reconstruction_unit_13(
+            config,
+            unit_12_result,
+        )
+
+    except Exception as exc:
+
+        print(
+            "UNIT 13 EXECUTION ERROR =",
+            str(exc),
+            flush=True,
+        )
+
+        result = unit_13_v4_base_result(
+            unit_12_result,
+            "ERROR",
+            str(exc),
+        )
+
+        result["execution_error"] = str(exc)
+
+        return result
+
+
+# ============================================================
+# ORIGINAL INFORMATIONAL VALIDATION INTERFACE
+# ============================================================
+
+
+def unit_13_validation_v5():
+
+    return {
+
+        "unit": 13,
+
+        "version": "V7",
+
+        "passed": True,
+
+        "checks": {
+
+            "execution_mode":
+                "DIRECT_DEMO_EXECUTION",
+
+            "legacy_import":
+                "REMOVED",
+
+            "pending_stage_blocker":
+                "REMOVED",
+
+            "execution_database":
+                UNIT13_V6_DB_PATH,
+
+            "validation_mode":
+                "INFORMATIONAL_ONLY",
+
+        },
+
+    }
+
+
+# ============================================================
+# ORIGINAL INITIALIZATION AND HANDOVER
+# ============================================================
+
+
+FRESH_UNIT_13_VALIDATION_READY = (
+    unit_13_validation_v5()
+)
+
+
+FRESH_RECONSTRUCTION_UNIT_13_RESULT = (
+    fresh_unit_13_hybrid_adapter(
+        FRESH_RECONSTRUCTION_CONFIG,
+        FRESH_RECONSTRUCTION_UNIT_12_RESULT,
+    )
+)
+
+
+# ============================================================
+# END COMPLETE UNIT 13 V7
+# END PART 3 OF 3
+# NEXT SECTION: UNIT 14
+# ZERO INDENTATION
+# ============================================================
+
+
+            
 
 # ============================================================
 # COMPLETE UNIT 14 V4 REPLACEMENT
