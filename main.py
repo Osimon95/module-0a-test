@@ -9571,9 +9571,7 @@ if (
     "market_symbol": os.getenv(
         "WEEX_SYMBOL", "BTCUSDT"
     ).strip().upper(),
-    "demo_order_symbol": os.getenv(
-        "WEEX_DEMO_SYMBOL",
-        os.getenv("WEEX_DEMO_ORDER_SYMBOL", "BTCSUSDT")
+    "demo_order_symbol": None,
     ).strip().upper(),
     "verification_required": False,
 }
