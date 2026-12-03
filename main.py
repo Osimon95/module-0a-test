@@ -381,10 +381,7 @@ def fresh_reconstruction_unit_2():
     tp1_roi = Decimal("20")
     tp2_roi = Decimal("40")
 
-    stage_path = os.getenv(
-        "UNIT14_STAGE_DB_PATH",
-        "/var/data/unit14_stages.sqlite3"
-    )
+    stage_path = "/var/data/unit14_stages.sqlite3"
 
     roi_db_path = os.path.join(
         os.path.dirname(stage_path),
