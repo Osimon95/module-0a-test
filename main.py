@@ -16647,6 +16647,45 @@ def unit_13_execute_tp(
 # NEXT: MAIN EXECUTOR AND UNIT 14 HANDOVER
 # ============================================================
 
+        if remaining < minimum:
+
+            reason = (
+                stage
+                + "_QUANTITY_BELOW_EXCHANGE_MINIMUM"
+            )
+
+            print(
+                "UNIT 13 EXECUTABLE QUANTITY =",
+                remaining,
+                flush=True,
+            )
+
+            continue
+
+
+        # ====================================================
+        # DIRECT EXCHANGE ORDER SUBMISSION
+        # ====================================================
+
+        action = stage
+
+        close_qty = remaining
+
+        execution = unit_13_execute_tp(
+
+            symbol,
+
+            side,
+
+            cycle_id,
+
+            stage,
+
+            close_qty,
+
+        )
+
+
 # ============================================================
 # COMPLETE UNIT 13 V6
 # PART 3 OF 3
