@@ -9536,9 +9536,7 @@ FRESH_RECONSTRUCTION_SYMBOL_SWITCH_RESULT = {
     "requested_market_symbol": os.getenv(
         "WEEX_SYMBOL", "BTCUSDT"
     ).strip().upper(),
-    "requested_demo_symbol": os.getenv(
-        "WEEX_DEMO_SYMBOL", "BTCSUSDT"
-    ).strip().upper(),
+    "requested_demo_symbol": None,
     "queued_market_symbol": None,
     "queued_demo_symbol": None,
 }
@@ -9572,7 +9570,6 @@ if (
         "WEEX_SYMBOL", "BTCUSDT"
     ).strip().upper(),
     "demo_order_symbol": None,
-    ).strip().upper(),
     "verification_required": False,
 }
 
