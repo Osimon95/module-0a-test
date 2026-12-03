@@ -8861,7 +8861,6 @@ def unit_8_discover_demo_contract(market_symbol):
     base_coin = market[:-4]
 
     candidate = base_coin + "SUSDT"
-    )
 
     if not re.fullmatch(r"[A-Z0-9]{3,30}", candidate):
         result["reason"] = "INVALID_DEMO_CANDIDATE"
