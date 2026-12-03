@@ -9113,10 +9113,7 @@ def unit_8_demo_contract_diagnostics(discovery, account, inspection=None):
     
 def unit_8_symbol_switch_db():
 
-    stage_path = os.getenv(
-        "UNIT14_STAGE_DB_PATH",
-        "/var/data/unit14_stages.sqlite3"
-    )
+    stage_path = "/var/data/unit14_stages.sqlite3"
 
     path = os.path.join(
         os.path.dirname(stage_path),
