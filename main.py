@@ -19103,6 +19103,2483 @@ def unit_14_finalize_flat_cycle(
 # NEXT: H1 / H2 / R1 / R2 / B1 - B5
 # ============================================================
 
+# ============================================================
+# COMPLETE UNIT 14 V5 RECONSTRUCTION
+# CORRECTED PART 3 OF 4
+# DYNAMIC ATR HEDGE AND RECOVERY
+# H1 / H2 / R1 / R2 / B1 - B5
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# CONTRACT SPECIFICATIONS
+# ============================================================
+
+def unit_14_contract_details(config):
+
+    D = unit_14_v3_D
+
+    precision = config["market_precision"]
+
+    return {
+        "step": D(
+            precision["quantity_step"]
+        ),
+
+        "minimum": D(
+            precision["minimum_quantity"]
+        ),
+
+        "price_step": D(
+            precision["price_step"]
+        ),
+
+        "multiplier": D(
+            precision.get(
+                "contract_multiplier",
+                "1",
+            )
+        ),
+    }
+
+
+# ============================================================
+# CURRENT DYNAMIC ATR
+# REFRESHED ON EVERY SCAN
+# ============================================================
+
+def unit_14_current_atr():
+
+    D = unit_14_v3_D
+
+    snapshot = (
+        FRESH_RECONSTRUCTION_ANALYSIS_SNAPSHOT
+    )
+
+    return D(
+        snapshot["atr14"]
+    )
+
+
+# ============================================================
+# ATR MULTIPLIERS
+# ============================================================
+
+def unit_14_atr_thresholds(config=None):
+
+    D = unit_14_v3_D
+
+    return {
+        "H1": D("1"),
+        "H2": D("2"),
+        "R1": D("1"),
+        "R2": D("2"),
+    }
+
+
+# ============================================================
+# CREATE OR RECOVER EXISTING POSITION CYCLE
+# ============================================================
+
+def unit_14_ensure_e0_cycle(position):
+
+    D = unit_14_v3_D
+
+    symbol = str(
+        position["symbol"]
+    ).upper()
+
+    side = str(
+        position["side"]
+    ).upper()
+
+    cycle_id = (
+        "U14-"
+        + unit_13_cycle_id(position)
+    )
+
+    existing = unit_14_stage_read(
+        cycle_id
+    )
+
+    if existing is not None:
+
+        return cycle_id
+
+    quantity = D(
+        position["size"]
+    )
+
+    entry = (
+        D(position["openValue"])
+        / quantity
+    )
+
+    atr = unit_14_current_atr()
+
+    mark = D(
+        unit_14_v3_mark()
+    )
+
+    unit_14_stage_create_cycle(
+        cycle_id,
+        symbol,
+        side,
+        quantity,
+        entry,
+        atr,
+    )
+
+    unit_14_state_set(
+        cycle_id,
+        "ORIGINAL_ENTRY_REFERENCE",
+        str(entry),
+    )
+
+    unit_14_state_set(
+        cycle_id,
+        "CURRENT_DYNAMIC_ATR",
+        str(atr),
+    )
+
+    unit_14_state_set(
+        cycle_id,
+        "LOWEST_OBSERVED_PRICE",
+        str(mark),
+    )
+
+    unit_14_state_set(
+        cycle_id,
+        "HIGHEST_OBSERVED_PRICE",
+        str(mark),
+    )
+
+    unit_14_state_set(
+        cycle_id,
+        "ADVERSE_PRICE_PEAK",
+        str(mark),
+    )
+
+    unit_14_state_set(
+        cycle_id,
+        "BACKUP_SEQUENCE_ACTIVE",
+        False,
+    )
+
+    print(
+        "UNIT 14 NEW EXECUTION CYCLE =",
+        cycle_id,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 ORIGINAL SIDE =",
+        side,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 ORIGINAL QUANTITY =",
+        quantity,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 ORIGINAL ENTRY =",
+        entry,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 INITIAL DYNAMIC ATR =",
+        atr,
+        flush=True,
+    )
+
+    return cycle_id
+
+
+# ============================================================
+# PERSISTENT DYNAMIC ATR AND PRICE EXTREMES
+# ============================================================
+
+def unit_14_dynamic_references(
+    cycle_id,
+    mark,
+):
+
+    D = unit_14_v3_D
+
+    cycle = unit_14_stage_read(
+        cycle_id
+    )
+
+    mark = D(mark)
+
+    atr = unit_14_current_atr()
+
+    if atr <= 0:
+
+        raise RuntimeError(
+            "UNIT 14 CURRENT ATR INVALID"
+        )
+
+    side = cycle[
+        "original_side"
+    ]
+
+    entry = D(
+        unit_14_state_get(
+            cycle_id,
+            "ORIGINAL_ENTRY_REFERENCE",
+            cycle["original_entry"],
+        )
+    )
+
+    previous_low = D(
+        unit_14_state_get(
+            cycle_id,
+            "LOWEST_OBSERVED_PRICE",
+            str(mark),
+        )
+    )
+
+    previous_high = D(
+        unit_14_state_get(
+            cycle_id,
+            "HIGHEST_OBSERVED_PRICE",
+            str(mark),
+        )
+    )
+
+    lowest = min(
+        previous_low,
+        mark,
+    )
+
+    highest = max(
+        previous_high,
+        mark,
+    )
+
+    peak = (
+        lowest
+        if side == "LONG"
+        else highest
+    )
+
+    unit_14_state_set(
+        cycle_id,
+        "LOWEST_OBSERVED_PRICE",
+        str(lowest),
+    )
+
+    unit_14_state_set(
+        cycle_id,
+        "HIGHEST_OBSERVED_PRICE",
+        str(highest),
+    )
+
+    unit_14_state_set(
+        cycle_id,
+        "ADVERSE_PRICE_PEAK",
+        str(peak),
+    )
+
+    unit_14_state_set(
+        cycle_id,
+        "CURRENT_DYNAMIC_ATR",
+        str(atr),
+    )
+
+    if side == "LONG":
+
+        adverse_distance = (
+            entry - mark
+        )
+
+        recovery_distance = (
+            mark - peak
+        )
+
+        h1_price = entry - atr
+
+        h2_price = entry - (
+            atr * D(2)
+        )
+
+        r1_price = peak + atr
+
+        r2_price = peak + (
+            atr * D(2)
+        )
+
+    else:
+
+        adverse_distance = (
+            mark - entry
+        )
+
+        recovery_distance = (
+            peak - mark
+        )
+
+        h1_price = entry + atr
+
+        h2_price = entry + (
+            atr * D(2)
+        )
+
+        r1_price = peak - atr
+
+        r2_price = peak - (
+            atr * D(2)
+        )
+
+    adverse_atr = (
+        adverse_distance / atr
+    )
+
+    recovery_atr = (
+        recovery_distance / atr
+    )
+
+    return {
+        "side": side,
+
+        "entry": entry,
+
+        "mark": mark,
+
+        "atr": atr,
+
+        "peak": peak,
+
+        "lowest": lowest,
+
+        "highest": highest,
+
+        "adverse_atr":
+            adverse_atr,
+
+        "recovery_atr":
+            recovery_atr,
+
+        "h1_price": h1_price,
+
+        "h2_price": h2_price,
+
+        "r1_price": r1_price,
+
+        "r2_price": r2_price,
+
+        "h1_reached":
+            adverse_atr >= D(1),
+
+        "h2_reached":
+            adverse_atr >= D(2),
+
+        "r1_reached":
+            recovery_atr >= D(1),
+
+        "r2_reached":
+            recovery_atr >= D(2),
+    }
+
+
+# ============================================================
+# STAGE ACTION IDENTIFICATION
+# ============================================================
+
+def unit_14_pair_actions(stage):
+
+    stage = str(stage).upper()
+
+    if stage in (
+        "H1",
+        "H2",
+    ):
+
+        return (
+            stage + "-C",
+            stage + "-H",
+        )
+
+    return (
+        stage + "-C",
+        stage + "-O",
+    )
+
+
+# ============================================================
+# CONFIRMED ACTION QUANTITY
+# ============================================================
+
+def unit_14_confirmed_quantity(
+    orders,
+    action,
+):
+
+    return Decimal(
+        str(
+            orders.get(
+                action,
+                {},
+            ).get(
+                "confirmed_filled",
+                "0",
+            )
+        )
+    )
+
+
+# ============================================================
+# PAIR COMPLETION
+# ============================================================
+
+def unit_14_pair_complete(
+    orders,
+    stage,
+):
+
+    close_action, open_action = (
+        unit_14_pair_actions(stage)
+    )
+
+    return bool(
+        orders.get(
+            close_action,
+            {},
+        ).get("complete")
+
+        and orders.get(
+            open_action,
+            {},
+        ).get("complete")
+    )
+
+
+# ============================================================
+# PAIR STARTED
+# ============================================================
+
+def unit_14_pair_started(
+    orders,
+    stage,
+):
+
+    return any(
+        bool(
+            orders.get(
+                action,
+                {},
+            ).get("attempts")
+        )
+        for action in
+        unit_14_pair_actions(stage)
+    )
+
+
+# ============================================================
+# READ INDEPENDENT PAIR
+# ============================================================
+
+def unit_14_read_pair(
+    cycle_id,
+    stage,
+):
+
+    return {
+        action:
+            unit_14_stage_reconcile_order(
+                cycle_id,
+                action,
+            )
+
+        for action in
+        unit_14_pair_actions(stage)
+    }
+
+
+# ============================================================
+# EXISTING RENDER LEVERAGE
+# ============================================================
+
+def unit_14_opening_leverage(
+    config,
+    side,
+    fallback=None,
+):
+
+    D = unit_14_v3_D
+
+    exchange = config.get(
+        "exchange",
+        {},
+    )
+
+    side = str(side).upper()
+
+    if side == "LONG":
+
+        render_key = (
+            "WEEX_DEMO_LONG_LEVERAGE"
+        )
+
+        config_key = "leverage_long"
+
+    else:
+
+        render_key = (
+            "WEEX_DEMO_SHORT_LEVERAGE"
+        )
+
+        config_key = "leverage_short"
+
+    configured = exchange.get(
+        config_key
+    )
+
+    if configured is None:
+
+        configured = os.getenv(
+            render_key
+        )
+
+    if configured is None:
+
+        configured = fallback
+
+    if configured is None:
+
+        raise RuntimeError(
+            "UNIT 14 LEVERAGE UNAVAILABLE"
+        )
+
+    return D(configured)
+
+
+# ============================================================
+# DIRECT PAIRED EXECUTION
+# INDEPENDENT OPENING AND CLOSING
+# ============================================================
+
+def unit_14_stage_execute_pair(
+    cycle_id,
+    stage,
+    quantity,
+    mark_price,
+    opening_leverage,
+    quantity_step,
+    minimum_quantity,
+    margin_buffer_percent="0",
+    contract_multiplier="1",
+):
+
+    D = unit_14_v3_D
+
+    stage = str(stage).upper()
+
+    cycle = unit_14_stage_read(
+        cycle_id
+    )
+
+    symbol = cycle["symbol"]
+
+    original = cycle[
+        "original_side"
+    ]
+
+    opposite = (
+        unit_14_opposite_side(
+            original
+        )
+    )
+
+    step = D(quantity_step)
+
+    minimum = D(minimum_quantity)
+
+    close_action, open_action = (
+        unit_14_pair_actions(stage)
+    )
+
+    if stage in ("H1", "H2"):
+
+        close_side = original
+
+        open_side = opposite
+
+    else:
+
+        close_side = opposite
+
+        open_side = original
+
+    target = (
+        unit_14_stage_target(
+            cycle_id,
+            close_action,
+        )
+    )
+
+    if target is None:
+
+        target = (
+            unit_14_v3_floor(
+                D(quantity),
+                step,
+            )
+        )
+
+    if target < minimum:
+
+        return {
+            "status":
+                "STAGE_BELOW_EXCHANGE_MINIMUM",
+
+            "stage": stage,
+
+            "cycle_id": cycle_id,
+
+            "complete": False,
+
+            "handled": True,
+
+            "execution_attempted": False,
+
+            "exchange_write": False,
+        }
+
+    unit_14_stage_target(
+        cycle_id,
+        close_action,
+        target,
+    )
+
+    unit_14_stage_target(
+        cycle_id,
+        open_action,
+        target,
+    )
+
+    records = unit_14_read_pair(
+        cycle_id,
+        stage,
+    )
+
+    close_record = records[
+        close_action
+    ]
+
+    open_record = records[
+        open_action
+    ]
+
+    close_remaining = (
+        unit_14_v3_floor(
+            max(
+                D(0),
+                target - D(
+                    close_record.get(
+                        "confirmed_filled",
+                        "0",
+                    )
+                ),
+            ),
+            step,
+        )
+    )
+
+    open_remaining = (
+        unit_14_v3_floor(
+            max(
+                D(0),
+                target - D(
+                    open_record.get(
+                        "confirmed_filled",
+                        "0",
+                    )
+                ),
+            ),
+            step,
+        )
+    )
+
+    results = {}
+
+    # --------------------------------------------------------
+    # INDEPENDENT OPENING EXECUTOR
+    # --------------------------------------------------------
+
+    def execute_open():
+
+        if open_remaining <= 0:
+
+            return open_record
+
+        if open_remaining < minimum:
+
+            return {
+                "status":
+                    "OPEN_BELOW_MINIMUM",
+
+                "attempted": False,
+
+                "exchange_write": False,
+            }
+
+        available = (
+            unit_14_v3_balance()
+        )
+
+        required = (
+            unit_14_required_margin(
+                open_remaining,
+                mark_price,
+                opening_leverage,
+                contract_multiplier,
+                margin_buffer_percent,
+            )
+        )
+
+        if available < required:
+
+            return {
+                "status":
+                    "WAITING_FOR_FUNDS",
+
+                "available":
+                    str(available),
+
+                "required":
+                    str(required),
+
+                "attempted": False,
+
+                "exchange_write": False,
+            }
+
+        return unit_14_execute_action(
+            cycle_id,
+            open_action,
+            symbol,
+            open_side,
+            open_remaining,
+            is_close=False,
+            target_quantity=target,
+        )
+
+    # --------------------------------------------------------
+    # INDEPENDENT CLOSING EXECUTOR
+    # --------------------------------------------------------
+
+    def execute_close():
+
+        if close_remaining <= 0:
+
+            return close_record
+
+        position = (
+            unit_14_v3_position(
+                close_side
+            )
+        )
+
+        if position is None:
+
+            return {
+                "status":
+                    "POSITION_NOT_PRESENT",
+
+                "attempted": False,
+
+                "exchange_write": False,
+            }
+
+        executable = (
+            unit_14_v3_floor(
+                min(
+                    close_remaining,
+                    D(position["size"]),
+                ),
+                step,
+            )
+        )
+
+        if executable < minimum:
+
+            return {
+                "status":
+                    "CLOSE_BELOW_MINIMUM",
+
+                "attempted": False,
+
+                "exchange_write": False,
+            }
+
+        return unit_14_execute_action(
+            cycle_id,
+            close_action,
+            symbol,
+            close_side,
+            executable,
+            is_close=True,
+            target_quantity=target,
+        )
+
+    # --------------------------------------------------------
+    # AVAILABLE FUNDING
+    # --------------------------------------------------------
+
+    available = (
+        unit_14_v3_balance()
+    )
+
+    required = (
+        unit_14_required_margin(
+            open_remaining,
+            mark_price,
+            opening_leverage,
+            contract_multiplier,
+            margin_buffer_percent,
+        )
+    )
+
+    independent = (
+        available >= required
+    )
+
+    if independent:
+
+        results[open_action] = (
+            execute_open()
+        )
+
+        results[close_action] = (
+            execute_close()
+        )
+
+    else:
+
+        results[close_action] = (
+            execute_close()
+        )
+
+        results[open_action] = (
+            execute_open()
+        )
+
+    # --------------------------------------------------------
+    # ACTUAL CONFIRMED QUANTITIES
+    # --------------------------------------------------------
+
+    records = unit_14_read_pair(
+        cycle_id,
+        stage,
+    )
+
+    close_record = records[
+        close_action
+    ]
+
+    open_record = records[
+        open_action
+    ]
+
+    close_filled = D(
+        close_record.get(
+            "confirmed_filled",
+            "0",
+        )
+    )
+
+    open_filled = D(
+        open_record.get(
+            "confirmed_filled",
+            "0",
+        )
+    )
+
+    complete = bool(
+        close_record.get("complete")
+
+        and open_record.get("complete")
+
+        and close_filled == target
+
+        and open_filled == target
+    )
+
+    attempted = any(
+        record.get(
+            "attempted",
+            False,
+        )
+        for record in results.values()
+    )
+
+    exchange_write = any(
+        record.get(
+            "exchange_write",
+            False,
+        )
+        for record in results.values()
+    )
+
+    status = (
+        stage + "_COMPLETE"
+        if complete
+        else stage + "_IN_PROGRESS"
+    )
+
+    unit_14_set_cycle_stage(
+        cycle_id,
+        status,
+    )
+
+    print(
+        "UNIT 14 STAGE =", stage,
+        "TARGET =", target,
+        "CLOSED =", close_filled,
+        "OPENED =", open_filled,
+        "COMPLETE =", complete,
+        flush=True,
+    )
+
+    return {
+        "status": status,
+
+        "stage": stage,
+
+        "cycle_id": cycle_id,
+
+        "complete": complete,
+
+        "handled": True,
+
+        "execution_attempted":
+            attempted,
+
+        "exchange_write":
+            exchange_write,
+
+        "independent_funding":
+            independent,
+
+        "target_quantity":
+            str(target),
+
+        "close_record":
+            close_record,
+
+        "open_record":
+            open_record,
+
+        "results":
+            results,
+
+        "confirmed_close_quantity":
+            str(close_filled),
+
+        "confirmed_open_quantity":
+            str(open_filled),
+    }
+
+
+# ============================================================
+# EXISTING BACKUP RENDER CONFIGURATION
+# ============================================================
+
+def unit_14_backup_configuration(
+    config,
+):
+
+    D = unit_14_v3_D
+
+    strategy = config.get(
+        "strategy",
+        {},
+    )
+
+    enabled = os.getenv(
+        "BACKUP_EXECUTION_ENABLED",
+        "true",
+    ).strip().lower() in (
+        "true",
+        "1",
+        "yes",
+        "on",
+    )
+
+    return {
+        "enabled": enabled,
+
+        "margin_percent": D(
+            os.getenv(
+                "BACKUP_MARGIN_PERCENT",
+                str(
+                    strategy.get(
+                        "backup_available_balance_percent",
+                        "0.5",
+                    )
+                ),
+            )
+        ),
+
+        "buffer_percent": D(
+            os.getenv(
+                "BACKUP_BUFFER_PERCENT",
+                str(
+                    strategy.get(
+                        "backup_buffer_percent",
+                        "0.3",
+                    )
+                ),
+            )
+        ),
+
+        "exposure_cap": D(
+            os.getenv(
+                "EXPOSURE_CAP_PERCENT",
+                str(
+                    strategy.get(
+                        "exposure_cap_percent",
+                        "100",
+                    )
+                ),
+            )
+        ),
+    }
+
+
+# ============================================================
+# BACKUP EXECUTION
+# B1 - B5 STRICTLY AFTER CONFIRMED R2
+# ============================================================
+
+def unit_14_execute_backup(
+    config,
+    cycle_id,
+    position,
+    mark,
+):
+
+    D = unit_14_v3_D
+
+    precision = (
+        unit_14_contract_details(
+            config
+        )
+    )
+
+    settings = (
+        unit_14_backup_configuration(
+            config
+        )
+    )
+
+    result = {
+        "status":
+            "BACKUP_MONITORING",
+
+        "handled": True,
+
+        "cycle_id": cycle_id,
+
+        "backup_execution_enabled":
+            settings["enabled"],
+
+        "backup_submission_enabled":
+            settings["enabled"],
+
+        "backup_execution_attempted":
+            False,
+
+        "backup_execution_completed":
+            False,
+
+        "backup_trigger_reached":
+            False,
+
+        "exchange_write": False,
+
+        "backup_maximum": 5,
+
+        "backups_filled": 0,
+
+        "backup_next_stage": None,
+    }
+
+    r2_records = unit_14_read_pair(
+        cycle_id,
+        "R2",
+    )
+
+    r2_complete = (
+        unit_14_pair_complete(
+            r2_records,
+            "R2",
+        )
+    )
+
+    if not r2_complete:
+
+        result["status"] = (
+            "AWAITING_R2_COMPLETION"
+        )
+
+        return result
+
+    if not settings["enabled"]:
+
+        result["status"] = (
+            "BACKUP_DISABLED"
+        )
+
+        return result
+
+    symbol = str(
+        position["symbol"]
+    ).upper()
+
+    side = str(
+        position["side"]
+    ).upper()
+
+    completed = 0
+
+    next_stage = None
+
+    record = {}
+
+    for stage in range(1, 6):
+
+        action = "B" + str(stage)
+
+        record = (
+            unit_14_stage_reconcile_order(
+                cycle_id,
+                action,
+            )
+        )
+
+        if record.get("complete"):
+
+            completed += 1
+
+        else:
+
+            next_stage = stage
+
+            break
+
+    result.update({
+        "backups_filled":
+            completed,
+
+        "backup_next_stage":
+            next_stage,
+    })
+
+    if next_stage is None:
+
+        result["status"] = (
+            "ALL_BACKUPS_COMPLETED"
+        )
+
+        return result
+
+    action = "B" + str(
+        next_stage
+    )
+
+    liquidation = D(
+        position.get(
+            "liquidationPrice"
+        ) or 0
+    )
+
+    trigger, reached = (
+        unit_14_v3_trigger(
+            side,
+            liquidation,
+            mark,
+            settings[
+                "buffer_percent"
+            ],
+        )
+    )
+
+    result.update({
+        "backup_trigger_price":
+            str(trigger),
+
+        "backup_trigger_reached":
+            reached,
+
+        "liquidation_price":
+            str(liquidation),
+    })
+
+    target = (
+        unit_14_stage_target(
+            cycle_id,
+            action,
+        )
+    )
+
+    if not reached and target is None:
+
+        return result
+
+    available = (
+        unit_14_v3_balance()
+    )
+
+    leverage = D(
+        position["leverage"]
+    )
+
+    if target is None:
+
+        target = (
+            unit_14_balance_quantity(
+                available,
+                settings[
+                    "margin_percent"
+                ],
+                mark,
+                leverage,
+                precision["step"],
+                precision["multiplier"],
+            )
+        )
+
+    confirmed = D(
+        record.get(
+            "confirmed_filled",
+            "0",
+        )
+    )
+
+    remaining = (
+        unit_14_v3_floor(
+            max(
+                D(0),
+                target - confirmed,
+            ),
+            precision["step"],
+        )
+    )
+
+    result["backup_quantity"] = (
+        str(remaining)
+    )
+
+    if remaining < precision[
+        "minimum"
+    ]:
+
+        result["status"] = (
+            "BACKUP_BELOW_MINIMUM"
+        )
+
+        return result
+
+    required = (
+        unit_14_required_margin(
+            remaining,
+            mark,
+            leverage,
+            precision["multiplier"],
+        )
+    )
+
+    if available < required:
+
+        result["status"] = (
+            "BACKUP_WAITING_FOR_FUNDS"
+        )
+
+        return result
+
+    # --------------------------------------------------------
+    # EXISTING RENDER EXPOSURE CAP
+    # ACTIVE SYMBOL MARGIN ESTIMATE
+    # --------------------------------------------------------
+
+    active_margin = D(0)
+
+    for current in (
+        unit_14_v3_positions().values()
+    ):
+
+        active_margin += (
+            unit_14_required_margin(
+                D(current["size"]),
+                mark,
+                D(current["leverage"]),
+                precision["multiplier"],
+            )
+        )
+
+    estimated_capital = (
+        available + active_margin
+    )
+
+    permitted_margin = (
+        estimated_capital
+        * settings["exposure_cap"]
+        / D(100)
+    )
+
+    result.update({
+        "estimated_active_margin":
+            str(active_margin),
+
+        "estimated_exposure_cap":
+            str(permitted_margin),
+
+        "required_backup_margin":
+            str(required),
+    })
+
+    if (
+        active_margin + required
+        > permitted_margin
+    ):
+
+        result["status"] = (
+            "BACKUP_EXPOSURE_CAP_REACHED"
+        )
+
+        return result
+
+    # --------------------------------------------------------
+    # DIRECT BACKUP ORDER
+    # --------------------------------------------------------
+
+    execution = (
+        unit_14_execute_action(
+            cycle_id,
+            action,
+            symbol,
+            side,
+            remaining,
+            is_close=False,
+            target_quantity=target,
+        )
+    )
+
+    result.update({
+        "status":
+            execution["status"],
+
+        "backup_execution_attempted":
+            execution.get(
+                "attempted",
+                False,
+            ),
+
+        "backup_execution_completed":
+            execution.get(
+                "complete",
+                False,
+            ),
+
+        "exchange_write":
+            execution.get(
+                "exchange_write",
+                False,
+            ),
+
+        "backup_client_order_id":
+            execution.get(
+                "client_id"
+            ),
+
+        "backup_order_id":
+            execution.get(
+                "exchange_order_id"
+            ),
+
+        "backup_submitted_stage":
+            next_stage,
+
+        "backup_execution":
+            execution,
+    })
+
+    if execution.get("complete"):
+
+        result["backups_filled"] = (
+            completed + 1
+        )
+
+        result["backup_next_stage"] = (
+            next_stage + 1
+            if next_stage < 5
+            else None
+        )
+
+    print(
+        "UNIT 14 POST R2 BACKUP =",
+        action,
+        "STATUS =",
+        result["status"],
+        flush=True,
+    )
+
+    return result
+
+
+# ============================================================
+# DYNAMIC ATR STAGE DISPATCHER
+# ALL SIX INCLUSIVE EXECUTION CONDITIONS
+# ============================================================
+
+def unit_14_stage_dispatch(
+    active_positions,
+    original_position,
+    unit_13_result,
+    quantity_step,
+    minimum_quantity,
+    mark,
+    config=None,
+    cycle_id=None,
+):
+
+    D = unit_14_v3_D
+
+    if config is None:
+
+        config = (
+            FRESH_RECONSTRUCTION_CONFIG
+        )
+
+    if cycle_id is None:
+
+        if original_position is None:
+
+            return {
+                "status":
+                    "NO_POSITION",
+
+                "handled": False,
+
+                "exchange_write": False,
+            }
+
+        cycle_id = (
+            unit_14_ensure_e0_cycle(
+                original_position
+            )
+        )
+
+    cycle = unit_14_stage_read(
+        cycle_id
+    )
+
+    side = cycle[
+        "original_side"
+    ]
+
+    opposite = (
+        unit_14_opposite_side(
+            side
+        )
+    )
+
+    symbol = cycle["symbol"]
+
+    mark = D(mark)
+
+    step = D(quantity_step)
+
+    minimum = D(minimum_quantity)
+
+    original_qty = D(
+        cycle["original_quantity"]
+    )
+
+    references = (
+        unit_14_dynamic_references(
+            cycle_id,
+            mark,
+        )
+    )
+
+    precision = (
+        unit_14_contract_details(
+            config
+        )
+    )
+
+    quantities = (
+        unit_14_symmetrical_quantities(
+            original_qty,
+            step,
+        )
+    )
+
+    h1_qty = quantities[
+        "h1_quantity"
+    ]
+
+    h2_qty = quantities[
+        "h2_quantity"
+    ]
+
+    orders = (
+        unit_14_stage_reconcile_cycle(
+            cycle_id
+        )
+    )
+
+    executions = []
+
+    # --------------------------------------------------------
+    # CURRENT DYNAMIC ATR CONDITIONS
+    # --------------------------------------------------------
+
+    h1_reached = references[
+        "h1_reached"
+    ]
+
+    h2_reached = references[
+        "h2_reached"
+    ]
+
+    r1_reached = references[
+        "r1_reached"
+    ]
+
+    r2_reached = references[
+        "r2_reached"
+    ]
+
+    print(
+        "UNIT 14 DYNAMIC ATR =",
+        references["atr"],
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 ORIGINAL ENTRY =",
+        references["entry"],
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 ADVERSE PRICE PEAK =",
+        references["peak"],
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 ADVERSE ATR INDEX =",
+        references["adverse_atr"],
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 RECOVERY ATR INDEX =",
+        references["recovery_atr"],
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 H1 TRIGGER =",
+        references["h1_price"],
+        "REACHED =", h1_reached,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 H2 TRIGGER =",
+        references["h2_price"],
+        "REACHED =", h2_reached,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 R1 TRIGGER =",
+        references["r1_price"],
+        "REACHED =", r1_reached,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 R2 TRIGGER =",
+        references["r2_price"],
+        "REACHED =", r2_reached,
+        flush=True,
+    )
+
+    # --------------------------------------------------------
+    # LOCAL EXECUTION UTILITIES
+    # --------------------------------------------------------
+
+    def filled(action):
+
+        return (
+            unit_14_confirmed_quantity(
+                orders,
+                action,
+            )
+        )
+
+    def complete(stage):
+
+        return (
+            unit_14_pair_complete(
+                orders,
+                stage,
+            )
+        )
+
+    def started(stage):
+
+        return (
+            unit_14_pair_started(
+                orders,
+                stage,
+            )
+        )
+
+    def refresh(stage):
+
+        orders.update(
+            unit_14_read_pair(
+                cycle_id,
+                stage,
+            )
+        )
+
+    def execute(stage, quantity):
+
+        opening_side = (
+            opposite
+            if stage in (
+                "H1",
+                "H2",
+            )
+            else side
+        )
+
+        positions = (
+            unit_14_v3_positions()
+        )
+
+        reference_position = (
+            positions.get(
+                opening_side
+            )
+            or positions.get(side)
+            or positions.get(opposite)
+            or original_position
+            or {}
+        )
+
+        leverage = (
+            unit_14_opening_leverage(
+                config,
+                opening_side,
+                reference_position.get(
+                    "leverage"
+                ),
+            )
+        )
+
+        outcome = (
+            unit_14_stage_execute_pair(
+                cycle_id=cycle_id,
+
+                stage=stage,
+
+                quantity=quantity,
+
+                mark_price=mark,
+
+                opening_leverage=leverage,
+
+                quantity_step=step,
+
+                minimum_quantity=minimum,
+
+                contract_multiplier=(
+                    precision[
+                        "multiplier"
+                    ]
+                ),
+            )
+        )
+
+        executions.append(
+            outcome
+        )
+
+        refresh(stage)
+
+        return outcome
+
+    def finish(
+        status,
+        handled=True,
+        recovery_complete=False,
+        backup=None,
+    ):
+
+        result = {
+            "status": status,
+
+            "cycle_id": cycle_id,
+
+            "symbol": symbol,
+
+            "position_side": side,
+
+            "handled": handled,
+
+            "dynamic_atr":
+                str(references["atr"]),
+
+            "original_entry":
+                str(references["entry"]),
+
+            "adverse_price_peak":
+                str(references["peak"]),
+
+            "adverse_atr":
+                str(
+                    references[
+                        "adverse_atr"
+                    ]
+                ),
+
+            "recovery_atr":
+                str(
+                    references[
+                        "recovery_atr"
+                    ]
+                ),
+
+            "original_quantity":
+                str(original_qty),
+
+            "h1_target_quantity":
+                str(h1_qty),
+
+            "h2_target_quantity":
+                str(h2_qty),
+
+            "h1_trigger_price":
+                str(references["h1_price"]),
+
+            "h2_trigger_price":
+                str(references["h2_price"]),
+
+            "r1_trigger_price":
+                str(references["r1_price"]),
+
+            "r2_trigger_price":
+                str(references["r2_price"]),
+
+            "h1_trigger_reached":
+                h1_reached,
+
+            "h2_trigger_reached":
+                h2_reached,
+
+            "r1_trigger_reached":
+                r1_reached,
+
+            "r2_trigger_reached":
+                r2_reached,
+
+            "h1_completed":
+                complete("H1"),
+
+            "h2_completed":
+                complete("H2"),
+
+            "r1_completed":
+                complete("R1"),
+
+            "r2_completed":
+                complete("R2"),
+
+            "recovery_complete":
+                recovery_complete,
+
+            "fresh_hedge_cycle_required":
+                False,
+
+            "backup_sequence_eligible":
+                complete("R2"),
+
+            "stage_results":
+                executions,
+
+            "execution_attempted":
+                any(
+                    item.get(
+                        "execution_attempted",
+                        False,
+                    )
+                    for item in executions
+                ),
+
+            "exchange_write":
+                any(
+                    item.get(
+                        "exchange_write",
+                        False,
+                    )
+                    for item in executions
+                ),
+        }
+
+        executed_stages = [
+            item.get("stage")
+            for item in executions
+        ]
+
+        result[
+            "combined_h1_h2_execution"
+        ] = (
+            "H1" in executed_stages
+            and "H2" in executed_stages
+        )
+
+        result[
+            "combined_r1_r2_execution"
+        ] = (
+            "R1" in executed_stages
+            and "R2" in executed_stages
+        )
+
+        result[
+            "hedge_execution_attempted"
+        ] = any(
+            item.get("stage") in (
+                "H1",
+                "H2",
+            )
+            and item.get(
+                "execution_attempted",
+                False,
+            )
+            for item in executions
+        )
+
+        result[
+            "hedge_execution_completed"
+        ] = any(
+            item.get("stage") in (
+                "H1",
+                "H2",
+            )
+            and item.get(
+                "complete",
+                False,
+            )
+            for item in executions
+        )
+
+        result[
+            "recovery_execution_attempted"
+        ] = any(
+            item.get("stage") in (
+                "R1",
+                "R2",
+            )
+            and item.get(
+                "execution_attempted",
+                False,
+            )
+            for item in executions
+        )
+
+        result[
+            "recovery_execution_completed"
+        ] = any(
+            item.get("stage") in (
+                "R1",
+                "R2",
+            )
+            and item.get(
+                "complete",
+                False,
+            )
+            for item in executions
+        )
+
+        if executions:
+
+            last = executions[-1]
+
+            result.update({
+                "stage":
+                    last.get("stage"),
+
+                "complete":
+                    last.get(
+                        "complete",
+                        False,
+                    ),
+
+                "results":
+                    last.get(
+                        "results",
+                        {},
+                    ),
+
+                "close_record":
+                    last.get(
+                        "close_record",
+                        {},
+                    ),
+
+                "open_record":
+                    last.get(
+                        "open_record",
+                        {},
+                    ),
+            })
+
+        if backup is not None:
+
+            previous_write = result[
+                "exchange_write"
+            ]
+
+            result.update(
+                backup
+            )
+
+            result["exchange_write"] = (
+                previous_write
+                or backup.get(
+                    "exchange_write",
+                    False,
+                )
+            )
+
+        print(
+            "UNIT 14 STAGES PROCESSED =",
+            executed_stages,
+            flush=True,
+        )
+
+        print(
+            "UNIT 14 FINAL STAGE STATUS =",
+            result["status"],
+            flush=True,
+        )
+
+        return result
+
+    # --------------------------------------------------------
+    # UNIT 13 PROFIT MANAGEMENT HANDOVER
+    # --------------------------------------------------------
+
+    tp = unit_14_tp_position_result(
+        unit_13_result,
+        side,
+    )
+
+    tp1_completed = bool(
+        tp.get(
+            "tp1_completed"
+        )
+    )
+
+    hedge_outstanding = (
+        filled("H1-H")
+        + filled("H2-H")
+        - filled("R1-C")
+        - filled("R2-C")
+    )
+
+    hedge_pending = any(
+        orders.get(
+            action,
+            {},
+        ).get("pending")
+
+        for action in
+        UNIT14_HEDGE_ACTIONS
+    )
+
+    if (
+        tp1_completed
+
+        and hedge_outstanding <= 0
+
+        and not hedge_pending
+    ):
+
+        return finish(
+            (
+                "POST_TP2"
+                if tp.get(
+                    "tp2_completed"
+                )
+                else "POST_TP1"
+            ),
+            handled=False,
+        )
+
+    # --------------------------------------------------------
+    # COMPLETED R2
+    # PRESERVE CYCLE FOR B1 - B5
+    # --------------------------------------------------------
+
+    if complete("R2"):
+
+        unit_14_state_set(
+            cycle_id,
+            "BACKUP_SEQUENCE_ACTIVE",
+            True,
+        )
+
+        position = (
+            unit_14_v3_position(
+                side
+            )
+        )
+
+        if position is None:
+
+            return finish(
+                "R2_COMPLETE_POSITION_ABSENT",
+                handled=False,
+                recovery_complete=True,
+            )
+
+        backup = (
+            unit_14_execute_backup(
+                config,
+                cycle_id,
+                position,
+                mark,
+            )
+        )
+
+        return finish(
+            "POST_R2_BACKUP",
+            recovery_complete=True,
+            backup=backup,
+        )
+
+    # --------------------------------------------------------
+    # COMPLETED DIRECT R1
+    # NO H2 / R2 REQUIREMENT
+    # --------------------------------------------------------
+
+    if (
+        complete("R1")
+        and not started("H2")
+    ):
+
+        result = finish(
+            "DIRECT_R1_RECOVERY_COMPLETE",
+            handled=False,
+            recovery_complete=True,
+        )
+
+        result[
+            "fresh_hedge_cycle_required"
+        ] = True
+
+        return result
+
+    # --------------------------------------------------------
+    # CONDITION 1
+    # H1 AT 1 ATR OR MORE
+    #
+    # CONDITION 3
+    # COMBINED H1 + H2 AT 2 ATR OR MORE
+    # --------------------------------------------------------
+
+    if not complete("H1"):
+
+        if (
+            started("H1")
+            or (
+                not tp1_completed
+                and h1_reached
+            )
+        ):
+
+            execute(
+                "H1",
+                h1_qty,
+            )
+
+            if not complete("H1"):
+
+                return finish(
+                    "H1_IN_PROGRESS"
+                )
+
+        else:
+
+            return finish(
+                "H1_MONITORING",
+                handled=False,
+            )
+
+    # --------------------------------------------------------
+    # CONDITION 2
+    # H2 AT 2 ATR OR MORE
+    #
+    # NO NEW H2 AFTER RECOVERY STARTS
+    # --------------------------------------------------------
+
+    recovery_started = (
+        started("R1")
+        or started("R2")
+    )
+
+    if not complete("H2"):
+
+        if (
+            started("H2")
+            or (
+                not tp1_completed
+
+                and not recovery_started
+
+                and h2_reached
+            )
+        ):
+
+            execute(
+                "H2",
+                h2_qty,
+            )
+
+            if not complete("H2"):
+
+                return finish(
+                    "H2_IN_PROGRESS"
+                )
+
+    # --------------------------------------------------------
+    # CONFIRMED HEDGE QUANTITY
+    # --------------------------------------------------------
+
+    hedge_total = (
+        filled("H1-H")
+        + filled("H2-H")
+    )
+
+    original_closed = (
+        filled("H1-C")
+        + filled("H2-C")
+    )
+
+    # --------------------------------------------------------
+    # CONDITION 4
+    # R1 AT 1 ATR RECOVERY OR MORE
+    #
+    # CONDITION 6
+    # COMBINED R1 + R2 AT 2 ATR OR MORE
+    # --------------------------------------------------------
+
+    if not complete("R1"):
+
+        if (
+            r1_reached
+            or started("R1")
+        ):
+
+            if complete("H2"):
+
+                r1_qty = min(
+                    quantities[
+                        "r1_after_h2_quantity"
+                    ],
+                    hedge_total,
+                )
+
+            else:
+
+                # DIRECT R1 AFTER H1
+                # RESTORE ENTIRE H1 TRANSFER
+
+                r1_qty = hedge_total
+
+            existing_target = (
+                unit_14_stage_target(
+                    cycle_id,
+                    "R1-C",
+                )
+            )
+
+            if existing_target is not None:
+
+                r1_qty = existing_target
+
+            execute(
+                "R1",
+                r1_qty,
+            )
+
+            if not complete("R1"):
+
+                return finish(
+                    "R1_IN_PROGRESS"
+                )
+
+        else:
+
+            return finish(
+                "R1_MONITORING"
+            )
+
+    # --------------------------------------------------------
+    # DIRECT R1 FULL RESTORATION
+    # NO R2 AND NO BACKUP ACTIVATION
+    # --------------------------------------------------------
+
+    if not started("H2"):
+
+        restored = (
+            filled("R1-C") == hedge_total
+
+            and filled("R1-O") == original_closed
+        )
+
+        if restored:
+
+            unit_14_set_cycle_stage(
+                cycle_id,
+                "DIRECT_R1_COMPLETE",
+                "ACTIVE",
+            )
+
+            result = finish(
+                "DIRECT_R1_RECOVERY_COMPLETE",
+                handled=False,
+                recovery_complete=True,
+            )
+
+            result[
+                "fresh_hedge_cycle_required"
+            ] = True
+
+            return result
+
+        return finish(
+            "DIRECT_R1_RESTORATION_INCOMPLETE"
+        )
+
+    # --------------------------------------------------------
+    # CONDITION 5
+    # R2 AT 2 ATR RECOVERY OR MORE
+    #
+    # EXECUTE SAME SCAN AFTER R1
+    # IF R2 THRESHOLD ALREADY REACHED
+    # --------------------------------------------------------
+
+    if not complete("R2"):
+
+        if (
+            r2_reached
+            or started("R2")
+        ):
+
+            r2_qty = max(
+                D(0),
+                hedge_total
+                - filled("R1-C"),
+            )
+
+            existing_target = (
+                unit_14_stage_target(
+                    cycle_id,
+                    "R2-C",
+                )
+            )
+
+            if existing_target is not None:
+
+                r2_qty = existing_target
+
+            execute(
+                "R2",
+                r2_qty,
+            )
+
+            if not complete("R2"):
+
+                return finish(
+                    "R2_IN_PROGRESS"
+                )
+
+        else:
+
+            return finish(
+                "R2_MONITORING"
+            )
+
+    # --------------------------------------------------------
+    # FULL SYMMETRICAL RESTORATION
+    # --------------------------------------------------------
+
+    recovered_close = (
+        filled("R1-C")
+        + filled("R2-C")
+    )
+
+    recovered_open = (
+        filled("R1-O")
+        + filled("R2-O")
+    )
+
+    symmetrical_restoration = (
+        recovered_close == hedge_total
+
+        and recovered_open == original_closed
+    )
+
+    if not symmetrical_restoration:
+
+        return finish(
+            "RESTORATION_QUANTITY_MISMATCH"
+        )
+
+    # --------------------------------------------------------
+    # R2 CONFIRMED COMPLETE
+    # ENABLE B1 - B5
+    # --------------------------------------------------------
+
+    unit_14_state_set(
+        cycle_id,
+        "R2_CONFIRMED_COMPLETE",
+        True,
+    )
+
+    unit_14_state_set(
+        cycle_id,
+        "BACKUP_SEQUENCE_ACTIVE",
+        True,
+    )
+
+    unit_14_set_cycle_stage(
+        cycle_id,
+        "R2_COMPLETE_BACKUP_ACTIVE",
+        "ACTIVE",
+    )
+
+    print(
+        "UNIT 14 SYMMETRICAL RESTORATION =",
+        True,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 B1-B5 ELIGIBLE =",
+        True,
+        flush=True,
+    )
+
+    position = (
+        unit_14_v3_position(
+            side
+        )
+    )
+
+    if position is None:
+
+        return finish(
+            "R2_COMPLETE_POSITION_ABSENT",
+            handled=False,
+            recovery_complete=True,
+        )
+
+    backup = (
+        unit_14_execute_backup(
+            config,
+            cycle_id,
+            position,
+            mark,
+        )
+    )
+
+    return finish(
+        "R2_COMPLETE_BACKUP_ACTIVE",
+        recovery_complete=True,
+        backup=backup,
+    )
+
+
+# ============================================================
+# BACKUP HANDOVER
+# UNIT 15 COMPATIBILITY
+# ============================================================
+
+def unit_14_v4_backup_handover(
+    stage_result,
+    cycle_id,
+):
+
+    return {
+        "cycle_id":
+            cycle_id,
+
+        "backup_ready": (
+            stage_result.get(
+                "backup_sequence_eligible",
+                False,
+            )
+
+            and stage_result.get(
+                "backup_next_stage"
+            ) is not None
+        ),
+
+        "backup_sequence_eligible":
+            stage_result.get(
+                "backup_sequence_eligible",
+                False,
+            ),
+
+        "backups_filled":
+            stage_result.get(
+                "backups_filled",
+                0,
+            ),
+
+        "backup_next_stage":
+            stage_result.get(
+                "backup_next_stage"
+            ),
+
+        "status":
+            stage_result.get(
+                "status"
+            ),
+
+        "exchange_write":
+            stage_result.get(
+                "exchange_write",
+                False,
+            ),
+    }
+
+
+# ============================================================
+# END CORRECTED UNIT 14 V5 - PART 3 OF 4
+# ZERO INDENTATION
+# NEXT: ATR BREAK-EVEN / TP3 / MAIN EXECUTOR
+# ============================================================
+
 
 
 # ============================================================
