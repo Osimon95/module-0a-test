@@ -17399,7 +17399,1711 @@ def unit_14_v3_result(unit_13_result):
 # ============================================================
 
 
-            
+# ============================================================
+# COMPLETE UNIT 14 V5 RECONSTRUCTION
+# PART 2 OF 4
+# FRESH SQLITE AND DIRECT TRANSACTION EXECUTION
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# INDEPENDENT EXECUTION DATABASES
+# NO LEGACY HEDGE OR BACKUP IMPORT
+# PRESERVE EXISTING PROFIT EXECUTION RECORDS
+# ============================================================
+
+UNIT14_DB_PATH = (
+    "/var/data/unit14_execution_v5.sqlite3"
+)
+
+UNIT14_BACKUP_DB_PATH = (
+    "/var/data/unit14_backup_v5.sqlite3"
+)
+
+UNIT14_PROFIT_DB_PATH = (
+    "/var/data/unit14_stages.sqlite3"
+)
+
+UNIT14_ORDER_TABLES = (
+    "hedge_orders_v5",
+    "backup_orders_v5",
+    "breakeven_orders_v4",
+    "tp3_orders_v4",
+)
+
+
+# ============================================================
+# SELECT INDEPENDENT TRANSACTION TABLE
+# ============================================================
+
+def unit_14_order_table(action):
+
+    action = str(action).upper()
+
+    if action == "BE-C":
+
+        return "breakeven_orders_v4"
+
+    if action == "TP3-C":
+
+        return "tp3_orders_v4"
+
+    if action in UNIT14_BACKUP_ACTIONS:
+
+        return "backup_orders_v5"
+
+    return "hedge_orders_v5"
+
+
+# ============================================================
+# DATABASE CONNECTION
+# ============================================================
+
+def unit_14_open_database(path):
+
+    directory = os.path.dirname(path)
+
+    if directory:
+
+        os.makedirs(
+            directory,
+            exist_ok=True,
+        )
+
+    db = sqlite3.connect(
+        path,
+        timeout=30,
+        isolation_level=None,
+    )
+
+    db.execute(
+        "PRAGMA busy_timeout=30000"
+    )
+
+    db.execute(
+        "PRAGMA journal_mode=WAL"
+    )
+
+    return db
+
+
+# ============================================================
+# DATABASE SELECTION
+# ============================================================
+
+def unit_14_table_database(table):
+
+    if table == "backup_orders_v5":
+
+        return UNIT14_BACKUP_DB_PATH
+
+    if table in (
+        "breakeven_orders_v4",
+        "tp3_orders_v4",
+    ):
+
+        return UNIT14_PROFIT_DB_PATH
+
+    return UNIT14_DB_PATH
+
+
+# ============================================================
+# CREATE TRANSACTION TABLE
+# ============================================================
+
+def unit_14_create_order_table(
+    db,
+    table,
+):
+
+    db.execute(f"""
+        CREATE TABLE IF NOT EXISTS {table} (
+            client_id TEXT PRIMARY KEY,
+            cycle_id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            quantity TEXT NOT NULL,
+            state TEXT NOT NULL,
+            exchange_order_id TEXT,
+            confirmed_filled TEXT NOT NULL DEFAULT '0',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    db.execute(f"""
+        CREATE INDEX IF NOT EXISTS
+        {table}_cycle_action
+        ON {table} (
+            cycle_id,
+            action
+        )
+    """)
+
+
+# ============================================================
+# FRESH MANAGEMENT DATABASE
+# ============================================================
+
+def unit_14_stage_db():
+
+    db = unit_14_open_database(
+        UNIT14_DB_PATH
+    )
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS stage_cycles (
+            cycle_id TEXT PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            original_side TEXT NOT NULL,
+            original_quantity TEXT NOT NULL,
+            original_entry TEXT NOT NULL,
+            frozen_atr TEXT NOT NULL,
+            stage TEXT NOT NULL DEFAULT 'READY',
+            state TEXT NOT NULL DEFAULT 'ACTIVE',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS unit14_stage_targets (
+            cycle_id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            target_quantity TEXT NOT NULL,
+            PRIMARY KEY (
+                cycle_id,
+                action
+            )
+        )
+    """)
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS unit14_runtime_state (
+            cycle_id TEXT NOT NULL,
+            state_key TEXT NOT NULL,
+            state_value TEXT,
+            PRIMARY KEY (
+                cycle_id,
+                state_key
+            )
+        )
+    """)
+
+    unit_14_create_order_table(
+        db,
+        "hedge_orders_v5",
+    )
+
+    return db
+
+
+# ============================================================
+# INDEPENDENT ORDER DATABASE
+# ============================================================
+
+def unit_14_order_db(action):
+
+    table = unit_14_order_table(
+        action
+    )
+
+    path = unit_14_table_database(
+        table
+    )
+
+    db = unit_14_open_database(
+        path
+    )
+
+    unit_14_create_order_table(
+        db,
+        table,
+    )
+
+    return db
+
+
+# ============================================================
+# INITIALIZE EXECUTION DATABASES
+# NO HISTORICAL HEDGE IMPORT
+# ============================================================
+
+def unit_14_initialize_databases():
+
+    db = unit_14_stage_db()
+
+    db.close()
+
+    for action in (
+        "B1",
+        "BE-C",
+        "TP3-C",
+    ):
+
+        db = unit_14_order_db(
+            action
+        )
+
+        db.close()
+
+    print(
+        "UNIT 14 V5 HEDGE DATABASE =",
+        UNIT14_DB_PATH,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 V5 BACKUP DATABASE =",
+        UNIT14_BACKUP_DB_PATH,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 PRESERVED PROFIT DATABASE =",
+        UNIT14_PROFIT_DB_PATH,
+        flush=True,
+    )
+
+    return True
+
+
+# ============================================================
+# CREATE INDEPENDENT MANAGEMENT CYCLE
+# NO LEGACY IMPORT
+# ============================================================
+
+def unit_14_stage_create_cycle(
+    cycle_id,
+    symbol,
+    original_side,
+    original_quantity,
+    original_entry,
+    frozen_atr,
+):
+
+    db = unit_14_stage_db()
+
+    try:
+
+        db.execute("""
+            INSERT OR IGNORE INTO stage_cycles (
+                cycle_id,
+                symbol,
+                original_side,
+                original_quantity,
+                original_entry,
+                frozen_atr,
+                stage,
+                state
+            )
+            VALUES (
+                ?, ?, ?, ?, ?, ?,
+                'READY',
+                'ACTIVE'
+            )
+        """, (
+            str(cycle_id),
+            str(symbol).upper(),
+            str(original_side).upper(),
+            str(original_quantity),
+            str(original_entry),
+            str(frozen_atr),
+        ))
+
+    finally:
+
+        db.close()
+
+    return cycle_id
+
+
+# ============================================================
+# PERSISTENT RUNTIME STATE
+# PRESERVE EXISTING FUNCTION INTERFACES
+# ============================================================
+
+def unit_14_state_get(
+    cycle_id,
+    key,
+    default=None,
+):
+
+    db = unit_14_stage_db()
+
+    try:
+
+        row = db.execute("""
+            SELECT state_value
+            FROM unit14_runtime_state
+            WHERE cycle_id = ?
+            AND state_key = ?
+        """, (
+            cycle_id,
+            key,
+        )).fetchone()
+
+        if row is None:
+
+            return default
+
+        return json.loads(
+            row[0]
+        )
+
+    finally:
+
+        db.close()
+
+
+def unit_14_state_set(
+    cycle_id,
+    key,
+    value,
+):
+
+    db = unit_14_stage_db()
+
+    try:
+
+        db.execute("""
+            INSERT INTO unit14_runtime_state (
+                cycle_id,
+                state_key,
+                state_value
+            )
+            VALUES (?, ?, ?)
+
+            ON CONFLICT (
+                cycle_id,
+                state_key
+            )
+
+            DO UPDATE SET
+                state_value = excluded.state_value
+        """, (
+            cycle_id,
+            key,
+            json.dumps(
+                value,
+                default=str,
+            ),
+        ))
+
+    finally:
+
+        db.close()
+
+    return value
+
+
+# ============================================================
+# UPDATE MANAGEMENT CYCLE STAGE
+# ============================================================
+
+def unit_14_set_cycle_stage(
+    cycle_id,
+    stage,
+    state="ACTIVE",
+):
+
+    db = unit_14_stage_db()
+
+    try:
+
+        db.execute("""
+            UPDATE stage_cycles
+            SET
+                stage = ?,
+                state = ?
+            WHERE cycle_id = ?
+        """, (
+            str(stage).upper(),
+            str(state).upper(),
+            cycle_id,
+        ))
+
+    finally:
+
+        db.close()
+
+    return stage
+
+
+# ============================================================
+# READ ALL TRANSACTIONS FOR ONE ACTION
+# ============================================================
+
+def unit_14_stage_orders(
+    cycle_id,
+    action,
+):
+
+    table = unit_14_order_table(
+        action
+    )
+
+    db = unit_14_order_db(
+        action
+    )
+
+    db.row_factory = sqlite3.Row
+
+    try:
+
+        rows = db.execute(f"""
+            SELECT *
+            FROM {table}
+            WHERE cycle_id = ?
+            AND action = ?
+            ORDER BY created_at, rowid
+        """, (
+            cycle_id,
+            action,
+        )).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# PERSIST STAGE TARGET QUANTITY
+# ============================================================
+
+def unit_14_stage_target(
+    cycle_id,
+    action,
+    quantity=None,
+):
+
+    db = unit_14_stage_db()
+
+    try:
+
+        if quantity is not None:
+
+            db.execute("""
+                INSERT OR IGNORE INTO
+                unit14_stage_targets (
+                    cycle_id,
+                    action,
+                    target_quantity
+                )
+                VALUES (?, ?, ?)
+            """, (
+                cycle_id,
+                action,
+                str(quantity),
+            ))
+
+        row = db.execute("""
+            SELECT target_quantity
+            FROM unit14_stage_targets
+            WHERE cycle_id = ?
+            AND action = ?
+        """, (
+            cycle_id,
+            action,
+        )).fetchone()
+
+        if row is None:
+
+            return None
+
+        return Decimal(
+            str(row[0])
+        )
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# ACTUAL TRANSACTION RECORD
+# NO LEGACY OWNERSHIP REQUIREMENT
+# ============================================================
+
+def unit_14_stage_claim(
+    cycle_id,
+    action,
+    quantity,
+    target_quantity=None,
+):
+
+    D = unit_14_v3_D
+
+    quantity = D(quantity)
+
+    target = unit_14_stage_target(
+        cycle_id,
+        action,
+        (
+            target_quantity
+            if target_quantity is not None
+            else quantity
+        ),
+    )
+
+    table = unit_14_order_table(
+        action
+    )
+
+    db = unit_14_order_db(
+        action
+    )
+
+    try:
+
+        db.execute(
+            "BEGIN IMMEDIATE"
+        )
+
+        rows = db.execute(f"""
+            SELECT
+                client_id,
+                quantity,
+                state,
+                confirmed_filled
+            FROM {table}
+            WHERE cycle_id = ?
+            AND action = ?
+        """, (
+            cycle_id,
+            action,
+        )).fetchall()
+
+        confirmed = sum(
+            (
+                D(row[3])
+                for row in rows
+            ),
+            Decimal(0),
+        )
+
+        outstanding = max(
+            Decimal(0),
+            target - confirmed,
+        )
+
+        quantity = min(
+            quantity,
+            outstanding,
+        )
+
+        if quantity <= 0:
+
+            db.execute("COMMIT")
+
+            return {
+                "claimed": False,
+
+                "client_id": None,
+
+                "state":
+                    "NO_OUTSTANDING_QUANTITY",
+
+                "quantity": "0",
+            }
+
+        # A pending order for another action
+        # cannot block this action.
+        #
+        # An unresolved submission of this
+        # same action must be distinguished
+        # from an exchange-confirmed rejection.
+
+        for row in rows:
+
+            if not unit_14_terminal_status(
+                row[2]
+            ):
+
+                db.execute("COMMIT")
+
+                return {
+                    "claimed": False,
+
+                    "client_id": row[0],
+
+                    "state":
+                        "SUBMISSION_UNRESOLVED",
+
+                    "quantity": row[1],
+
+                    "previous_state": row[2],
+                }
+
+        client_id = unit_14_stage_client_id(
+            cycle_id,
+            action,
+        )
+
+        db.execute(f"""
+            INSERT INTO {table} (
+                client_id,
+                cycle_id,
+                action,
+                quantity,
+                state
+            )
+            VALUES (
+                ?, ?, ?, ?, 'SUBMITTING'
+            )
+        """, (
+            client_id,
+            cycle_id,
+            action,
+            str(quantity),
+        ))
+
+        db.execute("COMMIT")
+
+        return {
+            "claimed": True,
+
+            "client_id": client_id,
+
+            "state": "SUBMITTING",
+
+            "quantity": str(quantity),
+        }
+
+    except Exception:
+
+        if db.in_transaction:
+
+            db.execute("ROLLBACK")
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# UPDATE ACTUAL TRANSACTION
+# CONFIRMED FILLED QUANTITY NEVER DECREASES
+# ============================================================
+
+def unit_14_stage_update(
+    client_id,
+    state,
+    exchange_order_id=None,
+    confirmed_filled=None,
+):
+
+    D = unit_14_v3_D
+
+    for table in UNIT14_ORDER_TABLES:
+
+        path = unit_14_table_database(
+            table
+        )
+
+        db = unit_14_open_database(
+            path
+        )
+
+        try:
+
+            unit_14_create_order_table(
+                db,
+                table,
+            )
+
+            db.execute(
+                "BEGIN IMMEDIATE"
+            )
+
+            row = db.execute(f"""
+                SELECT
+                    confirmed_filled,
+                    exchange_order_id,
+                    state
+                FROM {table}
+                WHERE client_id = ?
+            """, (
+                client_id,
+            )).fetchone()
+
+            if row is None:
+
+                db.execute("COMMIT")
+
+                continue
+
+            previous = D(row[0])
+
+            filled = previous
+
+            if confirmed_filled is not None:
+
+                filled = max(
+                    previous,
+                    D(confirmed_filled),
+                )
+
+            saved_id = row[1]
+
+            if saved_id and exchange_order_id:
+
+                if str(saved_id) != str(
+                    exchange_order_id
+                ):
+
+                    raise RuntimeError(
+                        "UNIT 14 ORDER ID CONFLICT"
+                    )
+
+            if row[2] == "FILLED":
+
+                state = "FILLED"
+
+            db.execute(f"""
+                UPDATE {table}
+                SET
+                    state = ?,
+
+                    exchange_order_id =
+                        COALESCE(
+                            ?,
+                            exchange_order_id
+                        ),
+
+                    confirmed_filled = ?,
+
+                    updated_at =
+                        CURRENT_TIMESTAMP
+
+                WHERE client_id = ?
+            """, (
+                str(state).upper(),
+                exchange_order_id,
+                str(filled),
+                client_id,
+            ))
+
+            db.execute("COMMIT")
+
+            return True
+
+        except Exception:
+
+            if db.in_transaction:
+
+                db.execute("ROLLBACK")
+
+            raise
+
+        finally:
+
+            db.close()
+
+    return False
+
+
+# ============================================================
+# READ INDEPENDENT MANAGEMENT CYCLE
+# ============================================================
+
+def unit_14_stage_read(cycle_id):
+
+    db = unit_14_stage_db()
+
+    db.row_factory = sqlite3.Row
+
+    try:
+
+        row = db.execute("""
+            SELECT *
+            FROM stage_cycles
+            WHERE cycle_id = ?
+        """, (
+            cycle_id,
+        )).fetchone()
+
+        if row is None:
+
+            return None
+
+        result = dict(row)
+
+    finally:
+
+        db.close()
+
+    result["orders"] = {}
+
+    result["order_attempts"] = {}
+
+    for action in UNIT14_STAGE_ACTIONS:
+
+        attempts = unit_14_stage_orders(
+            cycle_id,
+            action,
+        )
+
+        result["order_attempts"][
+            action
+        ] = attempts
+
+        if attempts:
+
+            result["orders"][
+                action
+            ] = attempts[-1]
+
+    return result
+
+
+# ============================================================
+# EXACT EXCHANGE ORDER IDENTIFICATION
+# ============================================================
+
+def unit_14_match_exchange_order(
+    record,
+    history,
+    symbol,
+):
+
+    client_id = str(
+        record["client_id"]
+    )
+
+    saved_id = str(
+        record.get(
+            "exchange_order_id"
+        ) or ""
+    )
+
+    matches = []
+
+    for order in history:
+
+        if not isinstance(
+            order,
+            dict,
+        ):
+
+            continue
+
+        order_symbol = str(
+            order.get("symbol")
+            or symbol
+        ).upper()
+
+        if order_symbol != symbol.upper():
+
+            continue
+
+        clients = {
+            str(order[field])
+            for field in (
+                "clientOrderId",
+                "newClientOrderId",
+                "clientOid",
+            )
+            if order.get(field) is not None
+        }
+
+        order_ids = {
+            str(order[field])
+            for field in (
+                "orderId",
+                "order_id",
+            )
+            if order.get(field) is not None
+        }
+
+        client_match = (
+            client_id in clients
+        )
+
+        exchange_match = (
+            bool(saved_id)
+            and saved_id in order_ids
+        )
+
+        if not (
+            client_match
+            or exchange_match
+        ):
+
+            continue
+
+        if saved_id and order_ids:
+
+            if saved_id not in order_ids:
+
+                continue
+
+        if clients:
+
+            if client_id not in clients:
+
+                continue
+
+        matches.append(order)
+
+    return matches
+
+
+# ============================================================
+# RECONCILE ONE ACTUAL TRANSACTION
+# ============================================================
+
+def unit_14_reconcile_attempt(
+    record,
+    history,
+    symbol,
+):
+
+    D = unit_14_v3_D
+
+    matches = unit_14_match_exchange_order(
+        record,
+        history,
+        symbol,
+    )
+
+    if not matches:
+
+        return record
+
+    expected = D(
+        record["quantity"]
+    )
+
+    previous = D(
+        record.get(
+            "confirmed_filled",
+            "0",
+        )
+    )
+
+    order_ids = {
+        str(
+            order.get("orderId")
+            or order.get("order_id")
+        )
+        for order in matches
+        if (
+            order.get("orderId")
+            or order.get("order_id")
+        )
+    }
+
+    if len(order_ids) > 1:
+
+        raise RuntimeError(
+            "UNIT 14 AMBIGUOUS ORDER ID"
+        )
+
+    filled = max(
+        [previous] + [
+            D(
+                order.get(
+                    "executedQty"
+                )
+                or order.get(
+                    "filledQty"
+                )
+                or 0
+            )
+            for order in matches
+        ]
+    )
+
+    statuses = {
+        str(
+            order.get("status")
+            or order.get("state")
+            or ""
+        ).upper()
+        for order in matches
+    }
+
+    if filled >= expected:
+
+        state = "FILLED"
+
+    elif "FILLED" in statuses:
+
+        state = (
+            "FILL_QUANTITY_UNREPORTED"
+        )
+
+    elif statuses.intersection({
+        "REJECTED",
+        "CANCELED",
+        "CANCELLED",
+        "EXPIRED",
+    }):
+
+        state = (
+            "PARTIAL_TERMINAL"
+            if filled > 0
+            else "TERMINAL_UNFILLED"
+        )
+
+    elif filled > 0:
+
+        state = "PARTIAL"
+
+    else:
+
+        state = "PENDING"
+
+    exchange_id = (
+        next(iter(order_ids), None)
+        or record.get(
+            "exchange_order_id"
+        )
+    )
+
+    unit_14_stage_update(
+        record["client_id"],
+        state,
+        exchange_id,
+        filled,
+    )
+
+    record.update({
+        "state": state,
+
+        "exchange_order_id":
+            exchange_id,
+
+        "confirmed_filled":
+            str(filled),
+    })
+
+    return record
+
+
+# ============================================================
+# RECONCILE ONE ACTION INDEPENDENTLY
+# NO HISTORY REQUEST FOR UNSTARTED ACTION
+# ============================================================
+
+def unit_14_stage_reconcile_order(
+    cycle_id,
+    action,
+    history=None,
+):
+
+    D = unit_14_v3_D
+
+    attempts = unit_14_stage_orders(
+        cycle_id,
+        action,
+    )
+
+    target = unit_14_stage_target(
+        cycle_id,
+        action,
+    )
+
+    if not attempts:
+
+        return {
+            "action": action,
+
+            "state": "NOT_CLAIMED",
+
+            "confirmed_filled": "0",
+
+            "expected_quantity":
+                str(target or 0),
+
+            "remaining_quantity":
+                str(target or 0),
+
+            "complete": False,
+
+            "pending": False,
+
+            "retry_available": True,
+
+            "attempts": [],
+        }
+
+    db = unit_14_stage_db()
+
+    try:
+
+        row = db.execute("""
+            SELECT symbol
+            FROM stage_cycles
+            WHERE cycle_id = ?
+        """, (
+            cycle_id,
+        )).fetchone()
+
+    finally:
+
+        db.close()
+
+    symbol = (
+        row[0]
+        if row is not None
+        else unit_14_active_symbols()[1]
+    )
+
+    unresolved = any(
+        not unit_14_terminal_status(
+            record["state"]
+        )
+        for record in attempts
+    )
+
+    history_error = None
+
+    if history is None and unresolved:
+
+        try:
+
+            history = unit_14_v3_history(
+                symbol
+            )
+
+        except Exception as exc:
+
+            history = []
+
+            history_error = str(exc)
+
+            print(
+                "UNIT 14 HISTORY READ ERROR =",
+                action,
+                history_error,
+                flush=True,
+            )
+
+    if history is None:
+
+        history = []
+
+    confirmed = Decimal(0)
+
+    pending = False
+
+    for record in attempts:
+
+        if not unit_14_terminal_status(
+            record["state"]
+        ):
+
+            try:
+
+                record = (
+                    unit_14_reconcile_attempt(
+                        record,
+                        history,
+                        symbol,
+                    )
+                )
+
+            except Exception as exc:
+
+                history_error = str(exc)
+
+        confirmed += D(
+            record.get(
+                "confirmed_filled",
+                "0",
+            )
+        )
+
+        if not unit_14_terminal_status(
+            record["state"]
+        ):
+
+            pending = True
+
+    if target is None:
+
+        target = D(
+            attempts[0]["quantity"]
+        )
+
+    remaining = max(
+        Decimal(0),
+        target - confirmed,
+    )
+
+    complete = (
+        target > 0
+        and confirmed >= target
+        and not pending
+    )
+
+    if complete:
+
+        state = "FILLED"
+
+    elif pending:
+
+        state = "PENDING"
+
+    elif confirmed > 0:
+
+        state = "PARTIAL_TERMINAL"
+
+    else:
+
+        state = "TERMINAL_UNFILLED"
+
+    return {
+        "action": action,
+
+        "state": state,
+
+        "client_id":
+            attempts[-1]["client_id"],
+
+        "exchange_order_id":
+            attempts[-1].get(
+                "exchange_order_id"
+            ),
+
+        "confirmed_filled":
+            str(confirmed),
+
+        "expected_quantity":
+            str(target),
+
+        "remaining_quantity":
+            str(remaining),
+
+        "complete": complete,
+
+        "pending": pending,
+
+        "retry_available":
+            not pending and not complete,
+
+        "attempts": attempts,
+
+        "history_error": history_error,
+    }
+
+
+# ============================================================
+# INDEPENDENT ACTION RECONCILIATION
+# NO COLLECTIVE EXECUTION PERMISSION
+# ============================================================
+
+def unit_14_stage_reconcile_cycle(
+    cycle_id,
+):
+
+    cycle = unit_14_stage_read(
+        cycle_id
+    )
+
+    if cycle is None:
+
+        return {}
+
+    needs_history = any(
+        not unit_14_terminal_status(
+            record["state"]
+        )
+        for attempts in cycle[
+            "order_attempts"
+        ].values()
+        for record in attempts
+    )
+
+    history = []
+
+    if needs_history:
+
+        try:
+
+            history = unit_14_v3_history(
+                cycle["symbol"]
+            )
+
+        except Exception as exc:
+
+            print(
+                "UNIT 14 CYCLE HISTORY ERROR =",
+                str(exc),
+                flush=True,
+            )
+
+    results = {}
+
+    for action in UNIT14_STAGE_ACTIONS:
+
+        try:
+
+            results[action] = (
+                unit_14_stage_reconcile_order(
+                    cycle_id,
+                    action,
+                    history,
+                )
+            )
+
+        except Exception as exc:
+
+            results[action] = {
+                "action": action,
+
+                "state":
+                    "RECONCILIATION_ERROR",
+
+                "confirmed_filled": "0",
+
+                "complete": False,
+
+                "pending": True,
+
+                "error": str(exc),
+            }
+
+    return results
+
+
+# ============================================================
+# DIRECT ORDER EXECUTION
+# INDEPENDENT ACTION SUBMISSION
+# ============================================================
+
+def unit_14_execute_action(
+    cycle_id,
+    action,
+    symbol,
+    side,
+    quantity,
+    is_close=False,
+    target_quantity=None,
+):
+
+    D = unit_14_v3_D
+
+    action = str(action).upper()
+
+    symbol = str(symbol).upper()
+
+    side = str(side).upper()
+
+    quantity = D(quantity)
+
+    if quantity <= 0:
+
+        return {
+            "action": action,
+
+            "status":
+                "NO_EXECUTABLE_QUANTITY",
+
+            "attempted": False,
+
+            "complete": False,
+
+            "exchange_write": False,
+        }
+
+    previous = unit_14_stage_reconcile_order(
+        cycle_id,
+        action,
+    )
+
+    if previous["complete"]:
+
+        return {
+            **previous,
+
+            "status": "FILLED",
+
+            "attempted": False,
+
+            "exchange_write": False,
+        }
+
+    if is_close:
+
+        position = unit_14_v3_position(
+            side
+        )
+
+        if position is None:
+
+            return {
+                "action": action,
+
+                "status":
+                    "POSITION_NOT_PRESENT",
+
+                "attempted": False,
+
+                "complete": False,
+
+                "exchange_write": False,
+            }
+
+        quantity = min(
+            quantity,
+            D(position["size"]),
+        )
+
+    claim = unit_14_stage_claim(
+        cycle_id,
+        action,
+        quantity,
+        target_quantity,
+    )
+
+    if not claim["claimed"]:
+
+        return {
+            **previous,
+
+            "action": action,
+
+            "status": claim["state"],
+
+            "client_id":
+                claim.get("client_id"),
+
+            "attempted": False,
+
+            "complete": False,
+
+            "exchange_write": False,
+        }
+
+    client_id = claim["client_id"]
+
+    quantity = D(
+        claim["quantity"]
+    )
+
+    print(
+        "UNIT 14 V5 ORDER SUBMISSION",
+        "ACTION =", action,
+        "SYMBOL =", symbol,
+        "SIDE =", side,
+        "QUANTITY =", quantity,
+        "CLIENT ID =", client_id,
+        flush=True,
+    )
+
+    exchange_id = None
+
+    confirmed = Decimal(0)
+
+    state = "SUBMISSION_UNCERTAIN"
+
+    error = None
+
+    try:
+
+        response = unit_14_submit_order(
+            symbol,
+            side,
+            quantity,
+            client_id,
+            is_close,
+        )
+
+        details = (
+            unit_14_response_details(
+                response
+            )
+        )
+
+        exchange_id = details[
+            "exchange_order_id"
+        ]
+
+        confirmed = D(
+            details["confirmed_filled"]
+        )
+
+        state = details["status"]
+
+        if confirmed >= quantity:
+
+            state = "FILLED"
+
+        elif details["explicit_rejection"]:
+
+            state = (
+                "PARTIAL_TERMINAL"
+                if confirmed > 0
+                else "REJECTED"
+            )
+
+        elif state == "FILLED":
+
+            state = (
+                "FILL_QUANTITY_UNREPORTED"
+            )
+
+    except Exception as exc:
+
+        error = str(exc)
+
+        state = "SUBMISSION_UNCERTAIN"
+
+        print(
+            "UNIT 14 SUBMISSION ERROR =",
+            action,
+            error,
+            flush=True,
+        )
+
+    unit_14_stage_update(
+        client_id,
+        state,
+        exchange_id,
+        confirmed,
+    )
+
+    reconciled = (
+        unit_14_stage_reconcile_order(
+            cycle_id,
+            action,
+        )
+    )
+
+    result = {
+        **reconciled,
+
+        "action": action,
+
+        "status":
+            reconciled["state"],
+
+        "submission_status": state,
+
+        "client_id": client_id,
+
+        "exchange_order_id": (
+            reconciled.get(
+                "exchange_order_id"
+            )
+            or exchange_id
+        ),
+
+        "attempted": True,
+
+        "exchange_write": bool(
+            exchange_id
+            or D(
+                reconciled.get(
+                    "confirmed_filled",
+                    "0",
+                )
+            ) > 0
+        ),
+
+        "error": error,
+    }
+
+    print(
+        "UNIT 14 ACTION =", action,
+        "STATUS =", result["status"],
+        "CONFIRMED FILL =",
+        result["confirmed_filled"],
+        "COMPLETE =", result["complete"],
+        flush=True,
+    )
+
+    return result
+
+
+# ============================================================
+# INDEPENDENT CYCLE TERMINATION
+# ============================================================
+
+def unit_14_finalize_flat_cycle(
+    cycle_id,
+):
+
+    cycle = unit_14_stage_read(
+        cycle_id
+    )
+
+    if cycle is None:
+
+        return {
+            "status": "CYCLE_NOT_FOUND",
+
+            "terminated": False,
+        }
+
+    positions = unit_14_v3_positions()
+
+    if positions:
+
+        return {
+            "status":
+                "POSITIONS_STILL_ACTIVE",
+
+            "terminated": False,
+        }
+
+    results = (
+        unit_14_stage_reconcile_cycle(
+            cycle_id
+        )
+    )
+
+    unresolved = [
+        action
+        for action, record
+        in results.items()
+        if record.get("pending")
+    ]
+
+    state = (
+        "CLOSED_PENDING_RECONCILIATION"
+        if unresolved
+        else "CLOSED"
+    )
+
+    unit_14_set_cycle_stage(
+        cycle_id,
+        "EXCHANGE_FLAT",
+        state,
+    )
+
+    return {
+        "status": "CYCLE_TERMINATED",
+
+        "cycle_id": cycle_id,
+
+        "terminated": True,
+
+        "state": state,
+
+        "unresolved_actions":
+            unresolved,
+
+        "exchange_write": False,
+    }
+
+
+# ============================================================
+# END COMPLETE UNIT 14 V5 - PART 2 OF 4
+# ZERO INDENTATION
+# NEXT: H1 / H2 / R1 / R2 / B1 - B5
+# ============================================================
+
+
 
 # ============================================================
 # COMPLETE UNIT 14 V4 REPLACEMENT
