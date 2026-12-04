@@ -19171,10 +19171,10 @@ def unit_14_atr_thresholds(config=None):
     D = unit_14_v3_D
 
     return {
-        "H1": D("1"),
-        "H2": D("2"),
-        "R1": D("1"),
-        "R2": D("2"),
+        "H1": D("3"),
+        "H2": D("6"),
+        "R1": D("-3"),
+        "R2": D("-6"),
     }
 
 
