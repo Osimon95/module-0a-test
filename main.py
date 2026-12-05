@@ -16302,6 +16302,7 @@ def unit_13_position_details(
         step,
         pct1,
         pct2,
+        minimum=minimum,
     )
 
     t1, t2 = unit_13_v4_targets(
