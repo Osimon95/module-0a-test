@@ -18512,6 +18512,1751 @@ print(
 # ============================================================
 
 
+
+# ============================================================
+# COMPLETE UNIT 14 V6 RECONSTRUCTION
+# PART 1 OF 4
+# DIRECT EXCHANGE EXECUTION FOUNDATION
+# COMPATIBLE WITH UNIT 13 V8 HANDOVER
+# ZERO INDENTATION
+# ============================================================
+
+import os
+import json
+import time
+import uuid
+import hashlib
+import sqlite3
+import urllib.parse
+
+from decimal import Decimal, ROUND_DOWN
+
+
+# ============================================================
+# 14.01 EXCHANGE ENDPOINTS
+# ============================================================
+
+UNIT14_V3_BASE = "https://api-contract.weex.com"
+
+UNIT14_V3_POSITION = "/capi/v3/sim/position/allPosition"
+
+UNIT14_V3_BALANCE = "/capi/v3/sim/balance"
+
+UNIT14_V3_HISTORY = "/capi/v3/sim/order/history"
+
+UNIT14_V3_ORDER = "/capi/v3/sim/order"
+
+
+UNIT14_HEDGE_ACTIONS = (
+    "H1-C",
+    "H1-H",
+    "H2-C",
+    "H2-H",
+    "R1-C",
+    "R1-O",
+    "R2-C",
+    "R2-O",
+)
+
+UNIT14_BACKUP_ACTIONS = (
+    "B1",
+    "B2",
+    "B3",
+    "B4",
+    "B5",
+)
+
+UNIT14_PROFIT_ACTIONS = (
+    "BE-C",
+    "TP3-C",
+)
+
+UNIT14_STAGE_ACTIONS = (
+    UNIT14_HEDGE_ACTIONS
+    + UNIT14_BACKUP_ACTIONS
+    + UNIT14_PROFIT_ACTIONS
+)
+
+
+# ============================================================
+# 14.02 DECIMAL AND QUANTITY UTILITIES
+# ============================================================
+
+def unit_14_v3_D(
+    value,
+    name="VALUE",
+    zero=False,
+):
+
+    return Decimal(str(value))
+
+
+def unit_14_amount(value):
+
+    return format(
+        Decimal(str(value)),
+        "f",
+    )
+
+
+def unit_14_v3_floor(value, step):
+
+    value = Decimal(str(value))
+
+    step = Decimal(str(step))
+
+    return (
+        value / step
+    ).to_integral_value(
+        rounding=ROUND_DOWN
+    ) * step
+
+
+def unit_14_opposite_side(side):
+
+    return {
+        "LONG": "SHORT",
+        "SHORT": "LONG",
+    }[str(side).upper()]
+
+
+# ============================================================
+# 14.03 UNIVERSAL ACTIVE SYMBOL
+# EXISTING RENDER SYMBOL HANDOVER
+# ============================================================
+
+def unit_14_active_symbols():
+
+    return unit_13_14_active_symbols()
+
+
+# ============================================================
+# 14.04 SHARED AUTHENTICATED EXCHANGE REQUEST
+# ============================================================
+
+def unit_14_v3_signed_request(
+    method,
+    path,
+    query="",
+    payload=None,
+):
+
+    if method.upper() == "GET":
+
+        params = (
+
+            urllib.parse.parse_qsl(
+                query,
+                keep_blank_values=True,
+            )
+
+            if isinstance(query, str)
+
+            else query
+        )
+
+        return unit_13_v4_signed_request(
+
+            method,
+
+            path,
+
+            params or None,
+        )
+
+    return unit_13_v4_signed_request(
+
+        method,
+
+        path,
+
+        payload,
+    )
+
+
+# ============================================================
+# 14.05 EXCHANGE RESPONSE RECORDS
+# ============================================================
+
+def unit_14_response_records(response):
+
+    if isinstance(response, list):
+
+        return response
+
+    if isinstance(response, dict):
+
+        for key in (
+
+            "data",
+            "list",
+            "rows",
+            "records",
+            "orders",
+            "positions",
+            "balances",
+            "orderList",
+        ):
+
+            if key in response:
+
+                return unit_14_response_records(
+                    response[key]
+                )
+
+    raise RuntimeError(
+
+        "UNIT 14 UNRECOGNIZED EXCHANGE RESPONSE: "
+
+        + str(response)
+    )
+
+
+# ============================================================
+# 14.06 CURRENT EXCHANGE POSITIONS
+# LONG AND SHORT
+# ============================================================
+
+def unit_14_v3_positions():
+
+    _, symbol = unit_14_active_symbols()
+
+    response = unit_14_v3_signed_request(
+
+        "GET",
+
+        UNIT14_V3_POSITION,
+    )
+
+    rows = unit_14_response_records(
+        response
+    )
+
+    positions = {}
+
+    for position in rows:
+
+        current_symbol = str(
+
+            position.get("symbol")
+            or ""
+
+        ).upper()
+
+        if current_symbol != symbol.upper():
+
+            continue
+
+        size = Decimal(
+
+            str(
+                position.get("size")
+                or 0
+            )
+        )
+
+        side = str(
+
+            position.get("side")
+            or ""
+
+        ).upper()
+
+        if size > 0 and side in (
+            "LONG",
+            "SHORT",
+        ):
+
+            positions[side] = position
+
+    return positions
+
+
+def unit_14_v3_position(side=None):
+
+    positions = unit_14_v3_positions()
+
+    if side is not None:
+
+        return positions.get(
+            str(side).upper()
+        )
+
+    if len(positions) == 1:
+
+        return next(
+            iter(positions.values())
+        )
+
+    return None
+
+
+def unit_14_position_quantities():
+
+    positions = unit_14_v3_positions()
+
+    return {
+
+        side: Decimal(
+
+            str(
+
+                positions.get(
+                    side,
+                    {},
+                ).get("size")
+
+                or 0
+            )
+        )
+
+        for side in (
+            "LONG",
+            "SHORT",
+        )
+    }
+
+
+# ============================================================
+# 14.07 AVAILABLE EXCHANGE BALANCE
+# USED FOR PROGRESSIVE OPENING QUANTITY
+# NOT FOR POSITION CLOSURES
+# ============================================================
+
+def unit_14_v3_balance():
+
+    response = unit_14_v3_signed_request(
+
+        "GET",
+
+        UNIT14_V3_BALANCE,
+    )
+
+    rows = unit_14_response_records(
+        response
+    )
+
+    for row in rows:
+
+        if str(
+
+            row.get("asset")
+            or ""
+
+        ).upper() == "SUSDT":
+
+            return Decimal(
+
+                str(
+                    row["availableBalance"]
+                )
+            )
+
+    raise RuntimeError(
+        "UNIT 14 SUSDT BALANCE MISSING"
+    )
+
+
+# ============================================================
+# 14.08 EXCHANGE ORDER HISTORY
+# TRANSACTION ACCOUNTING
+# ============================================================
+
+def unit_14_v3_history(
+    demo_symbol=None,
+    start_time=None,
+    end_time=None,
+):
+
+    if demo_symbol is None:
+
+        _, demo_symbol = (
+            unit_14_active_symbols()
+        )
+
+    orders = []
+
+    for page in range(20):
+
+        params = {
+
+            "symbol": demo_symbol,
+
+            "limit": 1000,
+
+            "page": page,
+        }
+
+        if start_time is not None:
+
+            params["startTime"] = int(
+                start_time
+            )
+
+        if end_time is not None:
+
+            params["endTime"] = int(
+                end_time
+            )
+
+        response = (
+            unit_14_v3_signed_request(
+
+                "GET",
+
+                UNIT14_V3_HISTORY,
+
+                params,
+            )
+        )
+
+        batch = (
+            unit_14_response_records(
+                response
+            )
+        )
+
+        orders.extend(batch)
+
+        if len(batch) < 1000:
+
+            break
+
+    return orders
+
+
+# ============================================================
+# 14.09 CURRENT MARK AND DYNAMIC ATR
+# ============================================================
+
+def unit_14_v3_mark():
+
+    return Decimal(
+
+        str(
+            unit_13_v4_mark_price()
+        )
+    )
+
+
+def unit_14_current_atr():
+
+    return Decimal(
+
+        str(
+
+            FRESH_RECONSTRUCTION_ANALYSIS_SNAPSHOT[
+                "atr14"
+            ]
+        )
+    )
+
+
+# ============================================================
+# 14.10 POSITION IDENTITY AND DETAILS
+# ============================================================
+
+def unit_14_v3_trade_key(position):
+
+    return unit_13_cycle_id(
+        position
+    )
+
+
+def unit_14_position_details(position):
+
+    D = unit_14_v3_D
+
+    size = D(
+        position["size"]
+    )
+
+    return {
+
+        "symbol": str(
+            position["symbol"]
+        ).upper(),
+
+        "side": str(
+            position["side"]
+        ).upper(),
+
+        "size": size,
+
+        "entry": (
+            D(position["openValue"])
+            / size
+        ),
+
+        "leverage": D(
+            position["leverage"]
+        ),
+
+        "liquidation": D(
+
+            position.get(
+                "liquidationPrice"
+            )
+
+            or 0
+        ),
+
+        "cycle_id":
+            unit_14_v3_trade_key(
+                position
+            ),
+
+        "position": position,
+    }
+
+
+# ============================================================
+# 14.11 CONTRACT QUANTITY AND PRICE PRECISION
+# ============================================================
+
+def unit_14_contract_details(config):
+
+    D = unit_14_v3_D
+
+    precision = config[
+        "market_precision"
+    ]
+
+    return {
+
+        "step": D(
+            precision["quantity_step"]
+        ),
+
+        "minimum": D(
+            precision["minimum_quantity"]
+        ),
+
+        "price_step": D(
+            precision["price_step"]
+        ),
+
+        "multiplier": D(
+
+            precision.get(
+                "contract_multiplier",
+                "1",
+            )
+        ),
+    }
+
+
+# ============================================================
+# 14.12 SYMMETRICAL HEDGE AND RECOVERY QUANTITIES
+#
+# FRACTIONAL HALF WHERE EXCHANGE SUPPORTS IT
+# INTEGER REMAINDER PRESERVED WHERE REQUIRED
+# ============================================================
+
+def unit_14_symmetrical_quantities(
+    original_quantity,
+    quantity_step,
+):
+
+    D = unit_14_v3_D
+
+    total = unit_14_v3_floor(
+
+        D(original_quantity),
+
+        D(quantity_step),
+    )
+
+    half = unit_14_v3_floor(
+
+        total / D(2),
+
+        D(quantity_step),
+    )
+
+    remainder = total - half
+
+    return {
+
+        "original_quantity": total,
+
+        "h1_quantity": half,
+
+        "h2_quantity": remainder,
+
+        "r1_after_h1_quantity": half,
+
+        "r1_after_h2_quantity": remainder,
+
+        "r2_quantity": half,
+
+        "symmetrical_step":
+
+            D(quantity_step) * D(2),
+
+        "exact_half_supported":
+
+            half == remainder,
+    }
+
+
+# ============================================================
+# 14.13 EXPECTED POSITION DISTRIBUTION
+# ============================================================
+
+def unit_14_stage_distribution(
+    original_quantity,
+    quantity_step,
+    stage,
+    recovered_before_h2=False,
+):
+
+    quantities = (
+        unit_14_symmetrical_quantities(
+
+            original_quantity,
+
+            quantity_step,
+        )
+    )
+
+    total = quantities[
+        "original_quantity"
+    ]
+
+    half = quantities[
+        "h1_quantity"
+    ]
+
+    remainder = quantities[
+        "h2_quantity"
+    ]
+
+    distributions = {
+
+        "E0": (
+            total,
+            Decimal("0"),
+        ),
+
+        "H1": (
+            remainder,
+            half,
+        ),
+
+        "H2": (
+            Decimal("0"),
+            total,
+        ),
+
+        "R1": (
+
+            (
+                total,
+                Decimal("0"),
+            )
+
+            if recovered_before_h2
+
+            else (
+                remainder,
+                half,
+            )
+        ),
+
+        "R2": (
+            total,
+            Decimal("0"),
+        ),
+    }
+
+    original, opposite = (
+        distributions[stage]
+    )
+
+    return {
+
+        "original_quantity": original,
+
+        "opposite_quantity": opposite,
+
+        "total_quantity":
+
+            original + opposite,
+
+        "baseline_quantity": total,
+    }
+
+
+# ============================================================
+# 14.14 SIGNED DYNAMIC ATR REFERENCES
+#
+# H1 >= +1
+# H2 >= +2
+# R1 <= -1
+# R2 <= -2
+#
+# HEDGE REFERENCE: ORIGINAL ENTRY
+# RECOVERY REFERENCE: ADVERSE PEAK
+# ============================================================
+
+def unit_14_atr_thresholds(config=None):
+
+    return {
+
+        "H1": Decimal("1"),
+
+        "H2": Decimal("2"),
+
+        "R1": Decimal("-1"),
+
+        "R2": Decimal("-2"),
+    }
+
+
+def unit_14_atr_references(
+    original_side,
+    original_entry,
+    adverse_peak,
+    mark,
+    atr,
+):
+
+    D = unit_14_v3_D
+
+    side = str(
+        original_side
+    ).upper()
+
+    entry = D(original_entry)
+
+    peak = D(adverse_peak)
+
+    mark = D(mark)
+
+    atr = D(atr)
+
+    thresholds = (
+        unit_14_atr_thresholds()
+    )
+
+    if side == "LONG":
+
+        adverse_index = (
+            entry - mark
+        ) / atr
+
+        recovery_index = (
+            peak - mark
+        ) / atr
+
+        h1_price = entry - atr
+
+        h2_price = entry - atr * D(2)
+
+        r1_price = peak + atr
+
+        r2_price = peak + atr * D(2)
+
+    else:
+
+        adverse_index = (
+            mark - entry
+        ) / atr
+
+        recovery_index = (
+            mark - peak
+        ) / atr
+
+        h1_price = entry + atr
+
+        h2_price = entry + atr * D(2)
+
+        r1_price = peak - atr
+
+        r2_price = peak - atr * D(2)
+
+    return {
+
+        "side": side,
+
+        "entry": entry,
+
+        "peak": peak,
+
+        "mark": mark,
+
+        "atr": atr,
+
+        "adverse_atr":
+            adverse_index,
+
+        "recovery_atr":
+            recovery_index,
+
+        "h1_price": h1_price,
+
+        "h2_price": h2_price,
+
+        "r1_price": r1_price,
+
+        "r2_price": r2_price,
+
+        "h1_reached":
+
+            adverse_index >= thresholds["H1"],
+
+        "h2_reached":
+
+            adverse_index >= thresholds["H2"],
+
+        "r1_reached":
+
+            recovery_index <= thresholds["R1"],
+
+        "r2_reached":
+
+            recovery_index <= thresholds["R2"],
+    }
+
+
+# ============================================================
+# 14.15 UPDATE ADVERSE PRICE PEAK
+# ============================================================
+
+def unit_14_update_adverse_peak(
+    original_side,
+    previous_peak,
+    mark,
+):
+
+    D = unit_14_v3_D
+
+    mark = D(mark)
+
+    if previous_peak is None:
+
+        return mark
+
+    peak = D(previous_peak)
+
+    if str(original_side).upper() == "LONG":
+
+        return min(
+            peak,
+            mark,
+        )
+
+    return max(
+        peak,
+        mark,
+    )
+
+
+# ============================================================
+# 14.16 UNIQUE ORDER ATTEMPT ID
+# ============================================================
+
+def unit_14_stage_client_id(
+    cycle_id,
+    action,
+):
+
+    digest = hashlib.sha256(
+
+        (
+
+            str(cycle_id)
+
+            + "|"
+
+            + str(action)
+
+            + "|"
+
+            + uuid.uuid4().hex
+
+        ).encode("utf-8")
+
+    ).hexdigest()[:20]
+
+    return (
+
+        "U14-"
+
+        + str(action).upper()
+
+        + "-"
+
+        + digest
+    )
+
+
+def unit_14_v3_backup_id(
+    stage,
+    key,
+):
+
+    return (
+
+        "FR-B"
+
+        + str(stage)
+
+        + "-"
+
+        + str(key)
+
+    )[:36]
+
+
+# ============================================================
+# 14.17 DIRECT MARKET ORDER SUBMISSION
+#
+# NO ATR VERIFICATION INSIDE SUBMISSION
+# NO BOT_MODE CONDITION
+# NO OWNERSHIP LOCK
+# NO AVAILABLE BALANCE CHECK INSIDE CLOSE
+# ============================================================
+
+def unit_14_submit_order(
+    symbol,
+    position_side,
+    quantity,
+    client_id,
+    is_close=False,
+):
+
+    position_side = str(
+        position_side
+    ).upper()
+
+    if is_close:
+
+        order_side = {
+
+            "LONG": "SELL",
+
+            "SHORT": "BUY",
+
+        }[position_side]
+
+    else:
+
+        order_side = {
+
+            "LONG": "BUY",
+
+            "SHORT": "SELL",
+
+        }[position_side]
+
+    payload = {
+
+        "symbol": symbol,
+
+        "side": order_side,
+
+        "positionSide": position_side,
+
+        "type": "MARKET",
+
+        "quantity":
+            unit_14_amount(quantity),
+
+        "newClientOrderId":
+            client_id,
+    }
+
+    print(
+
+        "UNIT 14 DIRECT ORDER SUBMISSION =",
+
+        payload,
+
+        flush=True,
+    )
+
+    response = unit_14_v3_signed_request(
+
+        "POST",
+
+        UNIT14_V3_ORDER,
+
+        payload=payload,
+    )
+
+    print(
+
+        "UNIT 14 EXCHANGE RESPONSE =",
+
+        response,
+
+        flush=True,
+    )
+
+    return response
+
+
+def unit_14_submit_close(
+    symbol,
+    side,
+    quantity,
+    client_id,
+):
+
+    return unit_14_submit_order(
+
+        symbol,
+
+        side,
+
+        quantity,
+
+        client_id,
+
+        is_close=True,
+    )
+
+
+def unit_14_submit_open(
+    symbol,
+    side,
+    quantity,
+    client_id,
+):
+
+    return unit_14_submit_order(
+
+        symbol,
+
+        side,
+
+        quantity,
+
+        client_id,
+
+        is_close=False,
+    )
+
+
+# ============================================================
+# 14.18 EXCHANGE RESPONSE ACCOUNTING
+# NO ASSUMED FILLS
+# ============================================================
+
+def unit_14_response_details(response):
+
+    D = unit_14_v3_D
+
+    if not isinstance(response, dict):
+
+        return {
+
+            "state": "SUBMISSION_UNCERTAIN",
+
+            "exchange_order_id": None,
+
+            "confirmed_filled": "0",
+
+            "response": response,
+        }
+
+    data = response.get("data")
+
+    order = (
+
+        data
+
+        if isinstance(data, dict)
+
+        else response
+    )
+
+    exchange_id = (
+
+        order.get("orderId")
+
+        or order.get("order_id")
+    )
+
+    status = str(
+
+        order.get("status")
+
+        or order.get("state")
+
+        or ""
+
+    ).upper()
+
+    filled = D(
+
+        order.get("executedQty")
+
+        or order.get("filledQty")
+
+        or 0
+    )
+
+    if status == "FILLED":
+
+        state = (
+
+            "FILLED"
+
+            if filled > 0
+
+            else "FILL_QUANTITY_UNREPORTED"
+        )
+
+    elif status in (
+
+        "REJECTED",
+        "CANCELED",
+        "CANCELLED",
+        "EXPIRED",
+    ):
+
+        state = (
+
+            "PARTIAL_TERMINAL"
+
+            if filled > 0
+
+            else status
+        )
+
+    elif response.get("success") is False:
+
+        state = (
+
+            "PARTIAL_TERMINAL"
+
+            if filled > 0
+
+            else "REJECTED"
+        )
+
+    elif filled > 0:
+
+        state = "PARTIALLY_FILLED"
+
+    elif exchange_id:
+
+        state = "SUBMITTED"
+
+    else:
+
+        state = "SUBMISSION_UNCERTAIN"
+
+    return {
+
+        "state": state,
+
+        "exchange_order_id":
+
+            str(exchange_id)
+
+            if exchange_id is not None
+
+            else None,
+
+        "confirmed_filled":
+            unit_14_amount(filled),
+
+        "response": response,
+    }
+
+
+# ============================================================
+# 14.19 REQUIRED OPENING MARGIN
+# CALCULATION ONLY
+# ============================================================
+
+def unit_14_required_margin(
+    quantity,
+    mark,
+    leverage,
+    contract_multiplier="1",
+    buffer_percent="0",
+):
+
+    D = unit_14_v3_D
+
+    return (
+
+        D(quantity)
+
+        * D(mark)
+
+        * D(contract_multiplier)
+
+        / D(leverage)
+
+    ) * (
+
+        D(1)
+
+        + D(buffer_percent) / D(100)
+    )
+
+
+# ============================================================
+# 14.20 PROGRESSIVE AFFORDABLE QUANTITY
+#
+# EXECUTE AFFORDABLE PORTION
+# RETAIN OUTSTANDING PORTION
+# NO FULL-TARGET FUNDING REQUIREMENT
+# ============================================================
+
+def unit_14_affordable_quantity(
+    available,
+    outstanding,
+    mark,
+    leverage,
+    quantity_step,
+    contract_multiplier="1",
+    buffer_percent="0",
+):
+
+    D = unit_14_v3_D
+
+    available = max(
+
+        D(0),
+
+        D(available),
+    )
+
+    outstanding = max(
+
+        D(0),
+
+        D(outstanding),
+    )
+
+    margin_per_contract = (
+        unit_14_required_margin(
+
+            D(1),
+
+            mark,
+
+            leverage,
+
+            contract_multiplier,
+
+            buffer_percent,
+        )
+    )
+
+    affordable = (
+
+        available
+
+        / margin_per_contract
+    )
+
+    executable = unit_14_v3_floor(
+
+        min(
+
+            outstanding,
+
+            affordable,
+        ),
+
+        quantity_step,
+    )
+
+    remaining = max(
+
+        D(0),
+
+        outstanding - executable,
+    )
+
+    return {
+
+        "available": available,
+
+        "outstanding": outstanding,
+
+        "affordable": affordable,
+
+        "executable": executable,
+
+        "remaining": remaining,
+
+        "required_margin":
+
+            executable * margin_per_contract,
+    }
+
+
+# ============================================================
+# 14.21 BACKUP ALLOCATION QUANTITY
+# ============================================================
+
+def unit_14_balance_quantity(
+    balance,
+    allocation_percent,
+    mark,
+    leverage,
+    quantity_step,
+    contract_multiplier="1",
+):
+
+    D = unit_14_v3_D
+
+    allocation = (
+
+        D(balance)
+
+        * D(allocation_percent)
+
+        / D(100)
+    )
+
+    quantity = (
+
+        allocation
+
+        * D(leverage)
+
+        / (
+
+            D(mark)
+
+            * D(contract_multiplier)
+        )
+    )
+
+    return unit_14_v3_floor(
+
+        quantity,
+
+        quantity_step,
+    )
+
+
+# ============================================================
+# 14.22 EXISTING RENDER LEVERAGE CONNECTION
+# ============================================================
+
+def unit_14_opening_leverage(
+    config,
+    side,
+    fallback=None,
+):
+
+    side = str(side).upper()
+
+    exchange = config.get(
+        "exchange",
+        {},
+    )
+
+    if side == "LONG":
+
+        value = (
+
+            exchange.get("leverage_long")
+
+            or os.getenv(
+                "WEEX_DEMO_LONG_LEVERAGE"
+            )
+
+            or fallback
+        )
+
+    else:
+
+        value = (
+
+            exchange.get("leverage_short")
+
+            or os.getenv(
+                "WEEX_DEMO_SHORT_LEVERAGE"
+            )
+
+            or fallback
+        )
+
+    return Decimal(str(value))
+
+
+# ============================================================
+# 14.23 EXISTING BACKUP RENDER VARIABLES
+# NO NEW ENVIRONMENT VARIABLES
+# ============================================================
+
+def unit_14_backup_configuration(config):
+
+    strategy = config.get(
+        "strategy",
+        {},
+    )
+
+    enabled = os.getenv(
+        "BACKUP_EXECUTION_ENABLED"
+    )
+
+    if enabled is None:
+
+        enabled = strategy.get(
+
+            "backup_execution_enabled",
+
+            True,
+        )
+
+    enabled = str(
+        enabled
+    ).strip().upper() in (
+
+        "TRUE",
+        "1",
+        "YES",
+        "ON",
+        "ENABLED",
+    )
+
+    margin_percent = Decimal(
+
+        str(
+
+            os.getenv(
+                "BACKUP_MARGIN_PERCENT"
+            )
+
+            or strategy.get(
+
+                "backup_available_balance_percent",
+
+                "0.5",
+            )
+        )
+    )
+
+    buffer_percent = Decimal(
+
+        str(
+
+            os.getenv(
+                "BACKUP_BUFFER_PERCENT"
+            )
+
+            or strategy.get(
+
+                "backup_buffer_percent",
+
+                "0.3",
+            )
+        )
+    )
+
+    exposure_cap = Decimal(
+
+        str(
+
+            os.getenv(
+                "EXPOSURE_CAP_PERCENT"
+            )
+
+            or strategy.get(
+
+                "exposure_cap_percent",
+
+                "100",
+            )
+        )
+    )
+
+    return {
+
+        "enabled": enabled,
+
+        "margin_percent":
+            margin_percent,
+
+        "buffer_percent":
+            buffer_percent,
+
+        "exposure_cap_percent":
+            exposure_cap,
+    }
+
+
+# ============================================================
+# 14.24 LIQUIDATION BUFFER TRIGGER
+# EXISTING BASELINE FORMULA
+# ============================================================
+
+def unit_14_v3_trigger(
+    side,
+    liquidation,
+    mark,
+    buffer_pct,
+):
+
+    D = unit_14_v3_D
+
+    liquidation = D(liquidation)
+
+    mark = D(mark)
+
+    fraction = (
+        D(buffer_pct) / D(100)
+    )
+
+    if liquidation <= 0:
+
+        return D(0), False
+
+    if str(side).upper() == "LONG":
+
+        trigger = liquidation * (
+
+            D(1) + fraction
+        )
+
+        reached = mark <= trigger
+
+    else:
+
+        trigger = liquidation * (
+
+            D(1) - fraction
+        )
+
+        reached = mark >= trigger
+
+    return trigger, reached
+
+
+# ============================================================
+# 14.25 UNIT 13 V8 INDEPENDENT POSITION HANDOVER
+# ============================================================
+
+def unit_14_tp_position_result(
+    unit_13_result,
+    side,
+):
+
+    side = str(side).upper()
+
+    for result in unit_13_result.get(
+
+        "position_results",
+
+        [],
+    ):
+
+        if str(
+
+            result.get("position_side")
+
+            or ""
+
+        ).upper() == side:
+
+            return result
+
+    if str(
+
+        unit_13_result.get(
+            "position_side"
+        )
+
+        or ""
+
+    ).upper() == side:
+
+        return unit_13_result
+
+    return {}
+
+
+def unit_14_tp_transactions(
+    unit_13_result,
+    side=None,
+    cycle_id=None,
+):
+
+    transactions = unit_13_result.get(
+
+        "tp_confirmed_transactions",
+
+        [],
+    )
+
+    selected = []
+
+    for transaction in transactions:
+
+        transaction_side = str(
+
+            transaction.get("position_side")
+
+            or transaction.get("side")
+
+            or ""
+
+        ).upper()
+
+        if side is not None:
+
+            if transaction_side != str(side).upper():
+
+                continue
+
+        if cycle_id is not None:
+
+            if transaction.get("cycle_id") != cycle_id:
+
+                continue
+
+        selected.append(transaction)
+
+    return selected
+
+
+# ============================================================
+# 14.26 STAGE ACTION IDENTIFICATION
+# ============================================================
+
+def unit_14_pair_actions(stage):
+
+    if stage in (
+        "H1",
+        "H2",
+    ):
+
+        return (
+
+            stage + "-C",
+
+            stage + "-H",
+        )
+
+    return (
+
+        stage + "-C",
+
+        stage + "-O",
+    )
+
+
+def unit_14_terminal_status(status):
+
+    return str(status).upper() in (
+
+        "FILLED",
+
+        "CANCELED",
+
+        "CANCELLED",
+
+        "REJECTED",
+
+        "EXPIRED",
+
+        "TERMINAL_UNFILLED",
+
+        "PARTIAL_TERMINAL",
+    )
+
+
+# ============================================================
+# 14.27 UNIT 15 COMPATIBLE BASE RESULT
+# ============================================================
+
+def unit_14_v3_result(unit_13_result):
+
+    return {
+
+        "unit": 14,
+
+        "version": "V6",
+
+        "status": "MONITORING",
+
+        "unit_13_status":
+
+            unit_13_result.get("status"),
+
+        "position_exists": False,
+
+        "active_position_exists": False,
+
+        "position_results": [],
+
+        "stage_results": [],
+
+        "execution_events": [],
+
+        "backup_maximum": 5,
+
+        "backups_filled": 0,
+
+        "backup_next_stage": None,
+
+        "backup_trigger_reached": False,
+
+        "backup_submission_enabled": True,
+
+        "backup_execution_attempted": False,
+
+        "backup_execution_completed": False,
+
+        "hedge_execution_attempted": False,
+
+        "hedge_execution_completed": False,
+
+        "recovery_execution_attempted": False,
+
+        "recovery_execution_completed": False,
+
+        "combined_h1_h2_execution": False,
+
+        "combined_r1_r2_execution": False,
+
+        "breakeven_armed": False,
+
+        "breakeven_execution_attempted": False,
+
+        "breakeven_execution_completed": False,
+
+        "tp3_armed": False,
+
+        "tp3_execution_attempted": False,
+
+        "tp3_execution_completed": False,
+
+        "real_submission_attempted": False,
+
+        "sl_execution_attempted": False,
+
+        "exchange_write": False,
+
+        "position_management_independent_of_bot_mode":
+
+            True,
+
+        "skip_reason": "NONE",
+    }
+
+
+# ============================================================
+# END COMPLETE UNIT 14 V6
+# PART 1 OF 4
+# NEXT: FRESH DATABASES AND TRANSACTION EXECUTOR
+# ZERO INDENTATION
+# ============================================================
+
+        
 # ============================================================
 # COMPLETE UNIT 14 V5 RECONSTRUCTION
 # PART 1 OF 4
