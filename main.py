@@ -14697,6 +14697,1446 @@ def unit_13_v4_base_result(
 # ZERO INDENTATION
 # ============================================================
 
+# ============================================================
+# COMPLETE UNIT 13 V9
+# PART 2 OF 3
+# TRANSACTION DATABASE
+# DIRECT TP EXECUTION AND FILL ACCOUNTING
+# ZERO INDENTATION
+# ============================================================
+
+UNIT13_V9_DB_PATH = (
+    "/var/data/unit13_execution_v8.sqlite3"
+)
+
+
+# ============================================================
+# 13.15 SQLITE EXECUTION DATABASE
+# ============================================================
+
+def unit_13_db():
+
+    directory = os.path.dirname(
+        UNIT13_V9_DB_PATH
+    )
+
+    if directory:
+
+        os.makedirs(
+            directory,
+            exist_ok=True,
+        )
+
+    db = sqlite3.connect(
+        UNIT13_V9_DB_PATH,
+        timeout=30,
+    )
+
+    db.row_factory = sqlite3.Row
+
+    db.execute(
+        "PRAGMA journal_mode=WAL"
+    )
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS unit13_tp_orders (
+            client_id TEXT PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            position_side TEXT NOT NULL,
+            cycle_id TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            quantity TEXT NOT NULL,
+            filled_quantity TEXT NOT NULL DEFAULT '0',
+            exchange_order_id TEXT,
+            status TEXT NOT NULL,
+            exchange_response TEXT,
+            execution_error TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+    """)
+
+    db.execute("""
+        CREATE INDEX IF NOT EXISTS
+        unit13_tp_cycle_index
+        ON unit13_tp_orders (
+            symbol,
+            position_side,
+            cycle_id,
+            stage
+        )
+    """)
+
+    db.execute("""
+        CREATE INDEX IF NOT EXISTS
+        unit13_exchange_order_index
+        ON unit13_tp_orders (
+            exchange_order_id
+        )
+    """)
+
+    db.commit()
+
+    return db
+
+
+# ============================================================
+# 13.16 INITIALIZE EXECUTION DATABASE
+# PRESERVE CONFIRMED V8 TRANSACTIONS
+# ============================================================
+
+def unit_13_initialize_database():
+
+    db = unit_13_db()
+
+    db.close()
+
+    print(
+        "UNIT 13 EXECUTION DATABASE =",
+        UNIT13_V9_DB_PATH,
+        flush=True,
+    )
+
+    return True
+
+
+# ============================================================
+# 13.17 INDEPENDENT POSITION CYCLE IDENTITY
+# ============================================================
+
+def unit_13_cycle_id(position):
+
+    symbol = str(
+        position.get("symbol") or ""
+    ).upper()
+
+    side = str(
+        position.get("side") or ""
+    ).upper()
+
+    position_id = str(
+        position.get("id") or ""
+    )
+
+    opened_at = str(
+        position.get("createdTime")
+        or position.get("openTime")
+        or ""
+    )
+
+    identity = (
+        symbol
+        + ":"
+        + side
+        + ":"
+        + position_id
+        + ":"
+        + opened_at
+    )
+
+    return hashlib.sha256(
+        identity.encode("utf-8")
+    ).hexdigest()[:32]
+
+
+# ============================================================
+# 13.18 UNIQUE EXECUTION TRANSACTION ID
+# ============================================================
+
+def unit_13_new_client_id(stage):
+
+    return (
+        "FR13-"
+        + str(stage)
+        + "-"
+        + uuid.uuid4().hex[:24]
+    )
+
+
+# ============================================================
+# 13.19 RECORD DIRECT EXECUTION ATTEMPT
+# ============================================================
+
+def unit_13_record_order(
+    symbol,
+    side,
+    cycle_id,
+    stage,
+    quantity,
+    client_id,
+):
+
+    now = int(
+        time.time() * 1000
+    )
+
+    db = unit_13_db()
+
+    try:
+
+        db.execute("""
+            INSERT INTO unit13_tp_orders (
+                client_id,
+                symbol,
+                position_side,
+                cycle_id,
+                stage,
+                quantity,
+                filled_quantity,
+                exchange_order_id,
+                status,
+                created_at,
+                updated_at
+            )
+            VALUES (
+                ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?
+            )
+        """, (
+            client_id,
+            str(symbol).upper(),
+            str(side).upper(),
+            cycle_id,
+            stage,
+            unit_13_amount(quantity),
+            "0",
+            None,
+            "SUBMITTING",
+            now,
+            now,
+        ))
+
+        db.commit()
+
+    finally:
+
+        db.close()
+
+    return client_id
+
+
+# ============================================================
+# 13.20 UPDATE ACTUAL TRANSACTION OUTCOME
+# CONFIRMED FILL IS CUMULATIVE
+# ============================================================
+
+def unit_13_update_order(
+    client_id,
+    status,
+    exchange_order_id=None,
+    filled_quantity=None,
+    exchange_response=None,
+    execution_error=None,
+):
+
+    db = unit_13_db()
+
+    try:
+
+        previous = db.execute("""
+            SELECT *
+            FROM unit13_tp_orders
+            WHERE client_id = ?
+        """, (
+            client_id,
+        )).fetchone()
+
+        if previous is None:
+
+            raise RuntimeError(
+                "UNIT 13 TRANSACTION NOT FOUND: "
+                + str(client_id)
+            )
+
+        previous_fill = Decimal(
+            str(
+                previous["filled_quantity"]
+                or 0
+            )
+        )
+
+        confirmed = previous_fill
+
+        if filled_quantity is not None:
+
+            confirmed = max(
+                previous_fill,
+                Decimal(
+                    str(filled_quantity)
+                ),
+            )
+
+        final_status = str(
+            status
+        ).upper()
+
+        if (
+            previous["status"] == "FILLED"
+            and previous_fill >= Decimal(
+                previous["quantity"]
+            )
+        ):
+
+            final_status = "FILLED"
+
+        response_text = (
+            json.dumps(
+                exchange_response,
+                default=str,
+            )
+            if exchange_response is not None
+            else None
+        )
+
+        updated_at = (
+            int(time.time() * 1000)
+            if (
+                confirmed != previous_fill
+                or final_status != previous["status"]
+            )
+            else previous["updated_at"]
+        )
+
+        db.execute("""
+            UPDATE unit13_tp_orders
+
+            SET status = ?,
+
+                exchange_order_id = COALESCE(
+                    ?,
+                    exchange_order_id
+                ),
+
+                filled_quantity = ?,
+
+                exchange_response = COALESCE(
+                    ?,
+                    exchange_response
+                ),
+
+                execution_error = ?,
+
+                updated_at = ?
+
+            WHERE client_id = ?
+        """, (
+
+            final_status,
+
+            (
+                str(exchange_order_id)
+                if exchange_order_id is not None
+                else None
+            ),
+
+            unit_13_amount(confirmed),
+
+            response_text,
+
+            (
+                str(execution_error)
+                if execution_error is not None
+                else None
+            ),
+
+            updated_at,
+
+            client_id,
+        ))
+
+        db.commit()
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 13.21 READ INDEPENDENT TP TRANSACTIONS
+# ============================================================
+
+def unit_13_read_orders(
+    symbol,
+    side,
+    cycle_id,
+    stage=None,
+):
+
+    db = unit_13_db()
+
+    try:
+
+        sql = """
+            SELECT *
+            FROM unit13_tp_orders
+            WHERE symbol = ?
+            AND position_side = ?
+            AND cycle_id = ?
+        """
+
+        arguments = [
+            str(symbol).upper(),
+            str(side).upper(),
+            cycle_id,
+        ]
+
+        if stage is not None:
+
+            sql += " AND stage = ?"
+
+            arguments.append(stage)
+
+        sql += """
+            ORDER BY created_at, client_id
+        """
+
+        rows = db.execute(
+            sql,
+            arguments,
+        ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+def unit_13_read_transaction(client_id):
+
+    db = unit_13_db()
+
+    try:
+
+        row = db.execute("""
+            SELECT *
+            FROM unit13_tp_orders
+            WHERE client_id = ?
+        """, (
+            client_id,
+        )).fetchone()
+
+        return (
+            dict(row)
+            if row is not None
+            else None
+        )
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 13.22 EXCHANGE TERMINAL TRANSACTION STATES
+# STATUS CLASSIFICATION ONLY
+# ============================================================
+
+def unit_13_terminal_status(status):
+
+    return str(status).upper() in (
+        "FILLED",
+        "CANCELED",
+        "CANCELLED",
+        "EXPIRED",
+        "REJECTED",
+        "PARTIAL_TERMINAL",
+        "TERMINAL_UNFILLED",
+    )
+
+
+# ============================================================
+# 13.23 FIND ACTUAL EXCHANGE TRANSACTION
+# ============================================================
+
+def unit_13_find_history_order(
+    order,
+    history,
+):
+
+    client_id = str(
+        order.get("client_id") or ""
+    )
+
+    exchange_id = str(
+        order.get("exchange_order_id")
+        or ""
+    )
+
+    matches = []
+
+    for record in history:
+
+        if not isinstance(record, dict):
+
+            continue
+
+        record_client = str(
+            record.get("clientOrderId")
+            or record.get("newClientOrderId")
+            or ""
+        )
+
+        record_id = str(
+            record.get("orderId")
+            or ""
+        )
+
+        client_match = bool(
+            client_id
+            and record_client == client_id
+        )
+
+        exchange_match = bool(
+            exchange_id
+            and record_id == exchange_id
+        )
+
+        if not (
+            client_match
+            or exchange_match
+        ):
+
+            continue
+
+        if (
+            exchange_id
+            and record_id
+            and exchange_id != record_id
+        ):
+
+            continue
+
+        if (
+            client_id
+            and record_client
+            and client_id != record_client
+        ):
+
+            continue
+
+        record_symbol = str(
+            record.get("symbol") or ""
+        ).upper()
+
+        record_side = str(
+            record.get("positionSide") or ""
+        ).upper()
+
+        if (
+            record_symbol
+            and record_symbol != order["symbol"]
+        ):
+
+            continue
+
+        if (
+            record_side
+            and record_side
+            != order["position_side"]
+        ):
+
+            continue
+
+        matches.append(record)
+
+    if not matches:
+
+        return None
+
+    def history_priority(record):
+
+        quantity = record.get(
+            "executedQty"
+        )
+
+        if quantity is None:
+
+            quantity = record.get(
+                "filledQty"
+            )
+
+        return (
+            Decimal(
+                str(quantity or 0)
+            ),
+            int(
+                record.get("updateTime")
+                or record.get("createdTime")
+                or 0
+            ),
+        )
+
+    return max(
+        matches,
+        key=history_priority,
+    )
+
+
+# ============================================================
+# 13.24 RECONCILE ACTUAL EXCHANGE FILL
+# ============================================================
+
+def unit_13_reconcile_order(
+    order,
+    history,
+):
+
+    record = unit_13_find_history_order(
+        order,
+        history,
+    )
+
+    if record is None:
+
+        return order
+
+    details = unit_13_response_details(
+        record
+    )
+
+    previous = Decimal(
+        str(
+            order.get("filled_quantity")
+            or 0
+        )
+    )
+
+    confirmed = max(
+        previous,
+        Decimal(
+            details["filled_quantity"]
+        ),
+    )
+
+    requested = Decimal(
+        str(order["quantity"])
+    )
+
+    status = details["status"]
+
+    exchange_status = details[
+        "exchange_status"
+    ]
+
+    if confirmed >= requested:
+
+        status = "FILLED"
+
+    elif exchange_status in (
+        "CANCELED",
+        "CANCELLED",
+        "EXPIRED",
+        "REJECTED",
+    ):
+
+        status = (
+            "PARTIAL_TERMINAL"
+            if confirmed > 0
+            else exchange_status
+        )
+
+    elif exchange_status == "FILLED":
+
+        status = (
+            "FILL_QUANTITY_UNREPORTED"
+        )
+
+    elif confirmed > 0:
+
+        status = "PARTIALLY_FILLED"
+
+    exchange_id = (
+        details.get("order_id")
+        or order.get("exchange_order_id")
+    )
+
+    unit_13_update_order(
+        order["client_id"],
+        status,
+        exchange_id,
+        confirmed,
+        exchange_response=record,
+    )
+
+    return unit_13_read_transaction(
+        order["client_id"]
+    )
+
+
+# ============================================================
+# 13.25 INDEPENDENT TP CYCLE ACCOUNTING
+# PENDING STATUS IS TRANSACTION INFORMATION
+# ============================================================
+
+def unit_13_reconcile_cycle(
+    symbol,
+    side,
+    cycle_id,
+    history=None,
+):
+
+    history_error = None
+
+    if history is None:
+
+        try:
+
+            history = unit_13_v4_history(
+                symbol
+            )
+
+        except Exception as exc:
+
+            history = []
+
+            history_error = str(exc)
+
+            print(
+                "UNIT 13 HISTORY RESPONSE =",
+                history_error,
+                flush=True,
+            )
+
+    orders = unit_13_read_orders(
+        symbol,
+        side,
+        cycle_id,
+    )
+
+    totals = {
+        "TP1": Decimal("0"),
+        "TP2": Decimal("0"),
+    }
+
+    pending = {
+        "TP1": False,
+        "TP2": False,
+    }
+
+    unresolved_quantity = {
+        "TP1": Decimal("0"),
+        "TP2": Decimal("0"),
+    }
+
+    reconciled = []
+
+    counted_exchange_ids = set()
+
+    for order in orders:
+
+        try:
+
+            order = unit_13_reconcile_order(
+                order,
+                history,
+            )
+
+        except Exception as exc:
+
+            print(
+                "UNIT 13 TRANSACTION "
+                "RECONCILIATION ERROR =",
+                str(exc),
+                flush=True,
+            )
+
+        reconciled.append(order)
+
+        stage = order["stage"]
+
+        if stage not in totals:
+
+            continue
+
+        exchange_id = str(
+            order.get("exchange_order_id")
+            or ""
+        )
+
+        if exchange_id:
+
+            if exchange_id in counted_exchange_ids:
+
+                continue
+
+            counted_exchange_ids.add(
+                exchange_id
+            )
+
+        confirmed = Decimal(
+            str(
+                order.get("filled_quantity")
+                or 0
+            )
+        )
+
+        totals[stage] += confirmed
+
+        if not unit_13_terminal_status(
+            order["status"]
+        ):
+
+            pending[stage] = True
+
+            outstanding = max(
+                Decimal("0"),
+                Decimal(
+                    order["quantity"]
+                ) - confirmed,
+            )
+
+            unresolved_quantity[stage] += (
+                outstanding
+            )
+
+    return {
+
+        "filled": totals,
+
+        "pending": pending,
+
+        "unresolved_quantity":
+            unresolved_quantity,
+
+        "orders": reconciled,
+
+        "history_error": history_error,
+    }
+
+
+# ============================================================
+# 13.26 CLASSIFY EXCHANGE SUBMISSION ERROR
+# ============================================================
+
+def unit_13_submission_error(exc):
+
+    http_status = getattr(
+        exc,
+        "http_status",
+        None,
+    )
+
+    raw_response = getattr(
+        exc,
+        "exchange_response",
+        None,
+    )
+
+    response = raw_response
+
+    if isinstance(raw_response, str):
+
+        try:
+
+            response = json.loads(
+                raw_response
+            )
+
+        except (
+            ValueError,
+            TypeError,
+        ):
+
+            response = raw_response
+
+    explicit_rejection = False
+
+    if isinstance(response, dict):
+
+        details = unit_13_response_details(
+            response
+        )
+
+        explicit_rejection = (
+            details["status"] == "REJECTED"
+        )
+
+    if http_status in (
+        400,
+        401,
+        403,
+        404,
+        405,
+        422,
+        429,
+    ):
+
+        explicit_rejection = True
+
+    status = (
+        "REJECTED"
+        if explicit_rejection
+        else "SUBMISSION_UNCERTAIN"
+    )
+
+    return {
+
+        "status": status,
+
+        "http_status": http_status,
+
+        "exchange_response": response,
+
+        "error": str(exc),
+    }
+
+
+# ============================================================
+# 13.27 DIRECT TP EXECUTION
+#
+# NO AVAILABLE FUND CHECK
+# NO HEDGE COMPLETION CHECK
+# NO BOT_MODE CHECK
+# NO ENTRY ELIGIBILITY CHECK
+# NO GLOBAL PENDING TRANSACTION CHECK
+# ============================================================
+
+def unit_13_execute_tp(
+    symbol,
+    side,
+    cycle_id,
+    stage,
+    quantity,
+):
+
+    quantity = Decimal(
+        str(quantity)
+    )
+
+    client_id = unit_13_new_client_id(
+        stage
+    )
+
+    unit_13_record_order(
+        symbol,
+        side,
+        cycle_id,
+        stage,
+        quantity,
+        client_id,
+    )
+
+    print(
+        "UNIT 13 TP SUBMISSION =",
+        stage,
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 TP POSITION SIDE =",
+        side,
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 TP QUANTITY =",
+        quantity,
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 TP CLIENT ID =",
+        client_id,
+        flush=True,
+    )
+
+    execution_error = None
+
+    exchange_response = None
+
+    exchange_id = None
+
+    confirmed = Decimal("0")
+
+    status = "SUBMISSION_UNCERTAIN"
+
+    try:
+
+        reply = unit_13_submit_close(
+            symbol,
+            side,
+            quantity,
+            client_id,
+        )
+
+        exchange_response = reply
+
+        details = unit_13_response_details(
+            reply
+        )
+
+        status = details["status"]
+
+        exchange_id = details["order_id"]
+
+        confirmed = Decimal(
+            details["filled_quantity"]
+        )
+
+        if confirmed >= quantity:
+
+            status = "FILLED"
+
+        elif (
+            status == "FILLED"
+            and confirmed < quantity
+        ):
+
+            status = (
+                "FILL_QUANTITY_UNREPORTED"
+            )
+
+    except Exception as exc:
+
+        failure = unit_13_submission_error(
+            exc
+        )
+
+        status = failure["status"]
+
+        exchange_response = failure[
+            "exchange_response"
+        ]
+
+        execution_error = failure["error"]
+
+    unit_13_update_order(
+        client_id,
+        status,
+        exchange_id,
+        confirmed,
+        exchange_response=exchange_response,
+        execution_error=execution_error,
+    )
+
+    print(
+        "UNIT 13 TP EXCHANGE RESPONSE =",
+        exchange_response,
+        flush=True,
+    )
+
+    if execution_error:
+
+        print(
+            "UNIT 13 TP EXECUTION ERROR =",
+            execution_error,
+            flush=True,
+        )
+
+    # --------------------------------------------------------
+    # IMMEDIATE FILL ACCOUNTING
+    # HISTORY FAILURE DOES NOT ERASE CONFIRMED EXECUTION
+    # --------------------------------------------------------
+
+    try:
+
+        history = unit_13_v4_history(
+            symbol
+        )
+
+        current = unit_13_read_transaction(
+            client_id
+        )
+
+        current = unit_13_reconcile_order(
+            current,
+            history,
+        )
+
+    except Exception as exc:
+
+        print(
+            "UNIT 13 TP HISTORY RESPONSE =",
+            str(exc),
+            flush=True,
+        )
+
+        current = unit_13_read_transaction(
+            client_id
+        )
+
+    confirmed = Decimal(
+        str(
+            current.get("filled_quantity")
+            or 0
+        )
+    )
+
+    exchange_id = current.get(
+        "exchange_order_id"
+    )
+
+    status = current["status"]
+
+    completed = (
+        confirmed >= quantity
+    )
+
+    outstanding = max(
+        Decimal("0"),
+        quantity - confirmed,
+    )
+
+    print(
+        "UNIT 13 TP CONFIRMED FILL =",
+        confirmed,
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 TP OUTSTANDING QUANTITY =",
+        outstanding,
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 TP TRANSACTION STATUS =",
+        status,
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 TP EXCHANGE ORDER ID =",
+        exchange_id,
+        flush=True,
+    )
+
+    return {
+
+        "symbol": symbol,
+
+        "position_side": side,
+
+        "cycle_id": cycle_id,
+
+        "stage": stage,
+
+        "client_id": client_id,
+
+        "order_id": exchange_id,
+
+        "status": status,
+
+        "attempted": True,
+
+        "completed": completed,
+
+        "requested_quantity":
+            unit_13_amount(quantity),
+
+        "filled_quantity":
+            unit_13_amount(confirmed),
+
+        "remaining_quantity":
+            unit_13_amount(outstanding),
+
+        "exchange_write": bool(
+            exchange_id
+            or confirmed > 0
+        ),
+
+        "submission_uncertain": (
+            not unit_13_terminal_status(
+                status
+            )
+            and not completed
+        ),
+
+        "retry_available": bool(
+            outstanding > 0
+            and unit_13_terminal_status(
+                status
+            )
+        ),
+
+        "exchange_response":
+            exchange_response,
+
+        "error": execution_error,
+    }
+
+
+# ============================================================
+# 13.28 SHARED CONFIRMED TP TRANSACTIONS
+# UNIT 14 RECOVERY ACCOUNTING INTERFACE
+# ============================================================
+
+def unit_13_confirmed_transactions(
+    symbol,
+    side=None,
+    cycle_id=None,
+    since_ms=None,
+    until_ms=None,
+):
+
+    db = unit_13_db()
+
+    try:
+
+        sql = """
+            SELECT *
+            FROM unit13_tp_orders
+            WHERE symbol = ?
+        """
+
+        arguments = [
+            str(symbol).upper()
+        ]
+
+        if side is not None:
+
+            sql += """
+                AND position_side = ?
+            """
+
+            arguments.append(
+                str(side).upper()
+            )
+
+        if cycle_id is not None:
+
+            sql += """
+                AND cycle_id = ?
+            """
+
+            arguments.append(
+                cycle_id
+            )
+
+        if since_ms is not None:
+
+            sql += """
+                AND updated_at >= ?
+            """
+
+            arguments.append(
+                int(since_ms)
+            )
+
+        if until_ms is not None:
+
+            sql += """
+                AND updated_at <= ?
+            """
+
+            arguments.append(
+                int(until_ms)
+            )
+
+        sql += """
+            ORDER BY created_at, client_id
+        """
+
+        rows = db.execute(
+            sql,
+            arguments,
+        ).fetchall()
+
+        transactions = []
+
+        counted = set()
+
+        for row in rows:
+
+            record = dict(row)
+
+            filled = Decimal(
+                str(
+                    record["filled_quantity"]
+                    or 0
+                )
+            )
+
+            if filled <= 0:
+
+                continue
+
+            identity = (
+                record.get(
+                    "exchange_order_id"
+                )
+                or record["client_id"]
+            )
+
+            if identity in counted:
+
+                continue
+
+            counted.add(identity)
+
+            transactions.append({
+
+                "source_unit": 13,
+
+                "symbol":
+                    record["symbol"],
+
+                "position_side":
+                    record["position_side"],
+
+                "cycle_id":
+                    record["cycle_id"],
+
+                "action":
+                    record["stage"],
+
+                "client_id":
+                    record["client_id"],
+
+                "order_id":
+                    record["exchange_order_id"],
+
+                "requested_quantity":
+                    record["quantity"],
+
+                "confirmed_quantity":
+                    unit_13_amount(filled),
+
+                "status":
+                    record["status"],
+
+                "created_at":
+                    record["created_at"],
+
+                "updated_at":
+                    record["updated_at"],
+            })
+
+        return transactions
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 13.29 SHARED TP CLOSURE QUANTITY
+# ============================================================
+
+def unit_13_confirmed_close_quantity(
+    symbol,
+    side,
+    cycle_id=None,
+    since_ms=None,
+    until_ms=None,
+):
+
+    transactions = (
+        unit_13_confirmed_transactions(
+            symbol,
+            side=side,
+            cycle_id=cycle_id,
+            since_ms=since_ms,
+            until_ms=until_ms,
+        )
+    )
+
+    total = sum(
+        (
+            Decimal(
+                item["confirmed_quantity"]
+            )
+            for item in transactions
+        ),
+        Decimal("0"),
+    )
+
+    return {
+
+        "symbol": symbol,
+
+        "position_side": side,
+
+        "cycle_id": cycle_id,
+
+        "confirmed_close_quantity":
+            unit_13_amount(total),
+
+        "transaction_count":
+            len(transactions),
+
+        "transactions":
+            transactions,
+    }
+
+
+# ============================================================
+# 13.30 TRANSACTION ACCOUNTING HANDOVER
+# NO EXECUTION AUTHORIZATION FIELD
+# NO OWNERSHIP LOCK
+# ============================================================
+
+def unit_13_transaction_handover(
+    symbol,
+    side,
+    cycle_id,
+):
+
+    reconciliation = (
+        unit_13_reconcile_cycle(
+            symbol,
+            side,
+            cycle_id,
+        )
+    )
+
+    confirmed = reconciliation[
+        "filled"
+    ]
+
+    return {
+
+        "symbol": symbol,
+
+        "position_side": side,
+
+        "cycle_id": cycle_id,
+
+        "tp1_confirmed_quantity":
+            unit_13_amount(
+                confirmed["TP1"]
+            ),
+
+        "tp2_confirmed_quantity":
+            unit_13_amount(
+                confirmed["TP2"]
+            ),
+
+        "total_tp_confirmed_quantity":
+            unit_13_amount(
+                confirmed["TP1"]
+                + confirmed["TP2"]
+            ),
+
+        "tp1_pending":
+            reconciliation["pending"]["TP1"],
+
+        "tp2_pending":
+            reconciliation["pending"]["TP2"],
+
+        "transactions":
+            unit_13_confirmed_transactions(
+                symbol,
+                side=side,
+                cycle_id=cycle_id,
+            ),
+
+        "history_error":
+            reconciliation["history_error"],
+    }
+
+
+# ============================================================
+# END COMPLETE UNIT 13 V9
+# PART 2 OF 3
+# ZERO INDENTATION
+# ============================================================
+
+
 
 # ============================================================
 # COMPLETE UNIT 13 V8
