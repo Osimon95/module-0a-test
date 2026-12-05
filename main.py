@@ -22204,12 +22204,7 @@ def unit_14_stage_reconcile_order(
         target - confirmed,
     )
 
-    executable = max(
-
-        D(0),
-
-        remaining - inflight,
-    )
+    executable_quantity = remaining
 
     complete = (
 
