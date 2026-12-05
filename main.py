@@ -13925,11 +13925,16 @@ def unit_13_amount(value):
 # 13.2 STEP-AWARE TP ALLOCATION
 # ============================================================
 
+# ============================================================
+# 13.2 EXCHANGE-EXECUTABLE TP ALLOCATION
+# ============================================================
+
 def unit_13_v4_allocation(
     total,
     step,
     pct1=10,
     pct2=20,
+    minimum=None,
 ):
 
     D = unit_13_v4_D
@@ -13940,40 +13945,100 @@ def unit_13_v4_allocation(
     pct1 = D(pct1)
     pct2 = D(pct2)
 
-    pct3 = (
-        Decimal("100")
-        - pct1
-        - pct2
+    minimum = (
+        D(minimum)
+        if minimum is not None
+        else step
     )
 
     total_steps = int(
         total / step
     )
 
-    tp1_steps = int(
-        Decimal(total_steps)
-        * pct1
-        / Decimal("100")
+    minimum_steps = max(
+        1,
+        int(
+            (minimum / step).to_integral_value(
+                rounding=ROUND_UP
+            )
+        ),
     )
 
-    tp2_steps = int(
-        Decimal(total_steps)
-        * pct2
-        / Decimal("100")
-    )
+    tp1_steps = 0
+    tp2_steps = 0
+    tp3_steps = total_steps
 
-    tp3_steps = (
-        total_steps
-        - tp1_steps
-        - tp2_steps
-    )
+    # Allocate executable TP1, TP2 and TP3
+    # whenever all three can be supported.
+
+    if total_steps >= 3 * minimum_steps:
+
+        tp1_steps = max(
+            minimum_steps,
+            int(
+                D(total_steps)
+                * pct1
+                / D("100")
+            ),
+        )
+
+        tp1_steps = min(
+            tp1_steps,
+            total_steps - 2 * minimum_steps,
+        )
+
+        tp2_steps = max(
+            minimum_steps,
+            int(
+                D(total_steps)
+                * pct2
+                / D("100")
+            ),
+        )
+
+        tp2_steps = min(
+            tp2_steps,
+            total_steps
+            - tp1_steps
+            - minimum_steps,
+        )
+
+        tp3_steps = (
+            total_steps
+            - tp1_steps
+            - tp2_steps
+        )
+
+    # Smaller position:
+    # executable TP1 and TP2,
+    # without a remaining TP3 quantity.
+
+    elif total_steps >= 2 * minimum_steps:
+
+        tp1_steps = minimum_steps
+
+        tp2_steps = (
+            total_steps - tp1_steps
+        )
+
+        tp3_steps = 0
+
+    # Single executable position:
+    # close through actual TP1 execution.
+
+    elif total_steps >= minimum_steps:
+
+        tp1_steps = total_steps
+
+        tp2_steps = 0
+
+        tp3_steps = 0
 
     return (
-        Decimal(tp1_steps) * step,
-        Decimal(tp2_steps) * step,
-        Decimal(tp3_steps) * step,
+        D(tp1_steps) * step,
+        D(tp2_steps) * step,
+        D(tp3_steps) * step,
     )
-
 
 # ============================================================
 # 13.3 NET ROI TARGET CALCULATION
