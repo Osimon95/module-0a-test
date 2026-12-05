@@ -25401,6 +25401,34 @@ def unit_14_stage_dispatch(
     # R2 COMPLETED: EXECUTE BACKUPS
     # --------------------------------------------------------
 
+    # --------------------------------------------------------
+    # RESTART AFTER COMPLETED DIRECT R1
+    # EXECUTE RENEWED H1 OR COMBINED H1/H2
+    # --------------------------------------------------------
+
+    if (
+        direct_recovery
+        and r1_done
+        and references["h1_reached"]
+        and not tp1_completed
+    ):
+
+        new_cycle = unit_14_restart_hedge_sequence(
+            cycle,
+            config,
+            mark,
+            atr,
+        )
+
+        if new_cycle is not None:
+
+            return unit_14_stage_dispatch(
+                new_cycle,
+                config,
+                unit_13_result,
+                mark,
+                atr,
+            )
     backup_result = {}
 
     if r2_done:
