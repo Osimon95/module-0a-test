@@ -25133,6 +25133,103 @@ def unit_14_execute_backups(
 # NO TP3 EXECUTION DEPENDENCY
 # ============================================================
 
+# ============================================================
+# 14.83A RESTART COMPLETED DIRECT RECOVERY SEQUENCE
+# ============================================================
+
+def unit_14_restart_hedge_sequence(
+    cycle,
+    config,
+    mark,
+    atr,
+):
+
+    previous_id = cycle["cycle_id"]
+    original = cycle["original_side"]
+    opposite = unit_14_opposite_side(original)
+
+    positions = unit_14_v3_positions()
+
+    position = positions.get(original)
+
+    if position is None:
+        return None
+
+    details = unit_14_position_details(position)
+
+    quantity = details["size"]
+
+    if quantity <= 0:
+        return None
+
+    if positions.get(opposite) is not None:
+        return None
+
+    sequence_id = uuid.uuid4().hex
+
+    unit_14_stage_create_cycle(
+        sequence_id,
+        cycle["symbol"],
+        original,
+        quantity,
+        cycle["original_entry"],
+        atr,
+    )
+
+    new_cycle = unit_14_stage_read(sequence_id)
+
+    unit_14_state_set(
+        sequence_id,
+        "PREVIOUS_HEDGE_SEQUENCE",
+        previous_id,
+    )
+
+    unit_14_associate_position(
+        sequence_id,
+        position,
+    )
+
+    unit_14_state_set(
+        sequence_id,
+        "ORIGINAL_LEVERAGE",
+        unit_14_amount(details["leverage"]),
+    )
+
+    peak = unit_14_update_adverse_peak(
+        original,
+        cycle["original_entry"],
+        mark,
+    )
+
+    unit_14_state_set(
+        sequence_id,
+        "ADVERSE_PEAK",
+        unit_14_amount(peak),
+    )
+
+    unit_14_initialize_hedge_targets(
+        new_cycle,
+        config,
+    )
+
+    unit_14_set_cycle_stage(
+        previous_id,
+        "HEDGE_SEQUENCE_RESTORED",
+        "CLOSED",
+    )
+
+    print(
+        "UNIT 14 NEW HEDGE SEQUENCE =",
+        sequence_id,
+        "PREVIOUS SEQUENCE =",
+        previous_id,
+        "QUANTITY =",
+        quantity,
+        flush=True,
+    )
+
+    return new_cycle
+    
 def unit_14_stage_dispatch(
     cycle,
     config,
