@@ -16411,6 +16411,237 @@ def unit_13_active_size(
 # NO AVAILABLE BALANCE REQUIREMENT
 # ============================================================
 
+def unit_13_execute_stage(
+    details,
+    stage,
+    mark,
+    reconciliation,
+):
+
+    D = unit_13_v4_D
+
+    symbol = details["symbol"]
+    side = details["side"]
+    cycle_id = details["cycle_id"]
+    step = details["step"]
+    minimum = details["minimum"]
+
+    if stage == "TP1":
+
+        planned = details["q1"]
+        target = details["t1"]
+
+    else:
+
+        planned = details["q2"]
+        target = details["t2"]
+
+    confirmed = reconciliation[
+        "filled"
+    ][stage]
+
+    unresolved = reconciliation.get(
+        "unresolved_quantity",
+        {},
+    ).get(
+        stage,
+        Decimal("0"),
+    )
+
+    reached = unit_13_target_reached(
+        side,
+        mark,
+        target,
+    )
+
+    completed = unit_13_stage_completed(
+        planned,
+        confirmed,
+    )
+
+    outcome = {
+
+        "stage": stage,
+
+        "symbol": symbol,
+
+        "position_side": side,
+
+        "cycle_id": cycle_id,
+
+        "target_price":
+            unit_13_amount(target),
+
+        "target_reached": reached,
+
+        "planned_quantity":
+            unit_13_amount(planned),
+
+        "confirmed_quantity":
+            unit_13_amount(confirmed),
+
+        "unresolved_quantity":
+            unit_13_amount(unresolved),
+
+        "completed": completed,
+
+        "attempted": False,
+
+        "exchange_write": False,
+
+        "status": "MONITORING",
+
+        "execution": None,
+    }
+
+    # ZERO ALLOCATION IS NOT EXECUTION
+
+    if planned <= 0:
+
+        outcome["status"] = (
+            "STAGE_NOT_ALLOCATED"
+        )
+
+        outcome["completed"] = False
+
+        return outcome
+
+    if completed:
+
+        outcome["status"] = (
+            "STAGE_COMPLETED"
+        )
+
+        return outcome
+
+    # PERSISTENT EXECUTION ACTIVATION
+
+    activated = unit_13_activate_stage(
+        symbol,
+        side,
+        cycle_id,
+        stage,
+        reached or confirmed > 0 or unresolved > 0,
+    )
+
+    outcome["execution_activated"] = activated
+
+    if not activated:
+
+        outcome["status"] = (
+            "TARGET_NOT_REACHED"
+        )
+
+        return outcome
+
+    # CURRENT EXCHANGE POSITION
+
+    active_size = unit_13_active_size(
+        side,
+        cycle_id,
+    )
+
+    outcome["active_size"] = (
+        unit_13_amount(active_size)
+    )
+
+    if active_size <= 0:
+
+        outcome["status"] = (
+            "NO_REMAINING_POSITION"
+        )
+
+        return outcome
+
+    # EXECUTABLE OUTSTANDING QUANTITY
+
+    quantity = (
+        unit_13_stage_executable_quantity(
+            planned,
+            confirmed,
+            unresolved,
+            active_size,
+            step,
+        )
+    )
+
+    outcome["executable_quantity"] = (
+        unit_13_amount(quantity)
+    )
+
+    if quantity < minimum or quantity <= 0:
+
+        outcome["status"] = (
+            "BELOW_EXCHANGE_MINIMUM"
+        )
+
+        print(
+            "UNIT 13",
+            stage,
+            "EXECUTABLE QUANTITY =",
+            quantity,
+            flush=True,
+        )
+
+        print(
+            "UNIT 13",
+            stage,
+            "STATUS =",
+            outcome["status"],
+            flush=True,
+        )
+
+        return outcome
+
+    # DIRECT EXCHANGE EXECUTION
+
+    execution = unit_13_execute_tp(
+        symbol,
+        side,
+        cycle_id,
+        stage,
+        quantity,
+    )
+
+    new_fill = D(
+        execution.get(
+            "filled_quantity",
+            "0",
+        )
+    )
+
+    confirmed += new_fill
+
+    completed = unit_13_stage_completed(
+        planned,
+        confirmed,
+    )
+
+    outcome.update({
+
+        "confirmed_quantity":
+            unit_13_amount(confirmed),
+
+        "completed": completed,
+
+        "attempted": True,
+
+        "exchange_write":
+            execution.get(
+                "exchange_write",
+                False,
+            ),
+
+        "status":
+            execution["status"],
+
+        "execution":
+            execution,
+    })
+
+    return outcome
+
+
 def unit_13_stage_executable_quantity(
     planned,
     confirmed,
