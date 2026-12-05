@@ -17769,9 +17769,30 @@ def unit_13_validation_v5():
 
     try:
 
+        assert not unit_13_stage_completed(
+            D("0"),
+            D("0"),
+        )
+
+        assert not unit_13_stage_completed(
+            D("1"),
+            D("0"),
+        )
+
         assert unit_13_stage_completed(
-            D("0"),
-            D("0"),
+            D("1"),
+            D("1"),
+        )
+
+        assert unit_13_v4_allocation(
+            D("9"),
+            D("1"),
+            10,
+            20,
+        ) == (
+            D("1"),
+            D("1"),
+            D("7"),
         )
 
         checks["ZERO_ALLOCATION"] = "PASS"
