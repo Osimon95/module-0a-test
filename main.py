@@ -16516,99 +16516,20 @@ def unit_13_activate_stage(
 # NO FRESH CROSSING AFTER ACTIVATION
 # ============================================================
 
-def unit_13_execute_stage(
-    details,
-    stage,
-    mark,
-    reconciliation,
-):
+    if planned <= 0:
 
-    D = unit_13_v4_D
+        outcome["status"] = (
+            "STAGE_NOT_ALLOCATED"
+        )
 
-    symbol = details["symbol"]
+        outcome["completed"] = False
 
-    side = details["side"]
-
-    cycle_id = details["cycle_id"]
-
-    step = details["step"]
-
-    minimum = details["minimum"]
-
-    if stage == "TP1":
-
-        planned = details["q1"]
-
-        target = details["t1"]
-
-    else:
-
-        planned = details["q2"]
-
-        target = details["t2"]
-
-    confirmed = reconciliation["filled"][stage]
-
-    unresolved = reconciliation.get(
-        "unresolved_quantity",
-        {},
-    ).get(
-        stage,
-        Decimal("0"),
-    )
-
-    reached = unit_13_target_reached(
-        side,
-        mark,
-        target,
-    )
-
-    completed = unit_13_stage_completed(
-        planned,
-        confirmed,
-    )
-
-    outcome = {
-
-        "stage": stage,
-
-        "symbol": symbol,
-
-        "position_side": side,
-
-        "cycle_id": cycle_id,
-
-        "target_price":
-            unit_13_amount(target),
-
-        "target_reached": reached,
-
-        "planned_quantity":
-            unit_13_amount(planned),
-
-        "confirmed_quantity":
-            unit_13_amount(confirmed),
-
-        "unresolved_quantity":
-            unit_13_amount(unresolved),
-
-        "completed": completed,
-
-        "attempted": False,
-
-        "exchange_write": False,
-
-        "status": "MONITORING",
-
-        "execution": None,
-    }
+        return outcome
 
     if completed:
 
         outcome["status"] = (
             "STAGE_COMPLETED"
-            if planned > 0
-            else "ZERO_ALLOCATION"
         )
 
         return outcome
