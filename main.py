@@ -25601,6 +25601,13 @@ def unit_14_stage_dispatch(
             )
         ):
 
+            if references["h2_reached"]:
+
+                unit_14_state_set(
+                    cycle_id,
+                    "COMBINED_H1_H2_REQUESTED",
+                    True,
+                )
             h1_done = execute("H1")
 
             if h1_done:
