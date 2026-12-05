@@ -16349,6 +16349,11 @@ def unit_13_position_details(
 # ACTUAL CONFIRMED QUANTITY
 # ============================================================
 
+# ============================================================
+# 13.32 ACTUAL TP EXECUTION COMPLETION
+# ZERO ALLOCATION IS NOT EXECUTION
+# ============================================================
+
 def unit_13_stage_completed(
     planned,
     confirmed,
@@ -16358,7 +16363,10 @@ def unit_13_stage_completed(
 
     confirmed = Decimal(str(confirmed))
 
-    return confirmed >= planned
+    return (
+        planned > Decimal("0")
+        and confirmed >= planned
+    )
 
 
 # ============================================================
