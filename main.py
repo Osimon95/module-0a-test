@@ -25632,7 +25632,14 @@ def unit_14_stage_dispatch(
                         direct=True,
                     )
 
-                elif references["h2_reached"]:
+                elif (
+                    references["h2_reached"]
+                    or unit_14_state_get(
+                        cycle_id,
+                        "COMBINED_H1_H2_REQUESTED",
+                        False,
+                    )
+                ):
 
                     combined_h1_h2 = True
 
