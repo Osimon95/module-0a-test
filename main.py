@@ -13856,6 +13856,846 @@ print(
 # UNIT 13 V4 FOLLOWS
 # ============================================================
 
+# ============================================================
+# COMPLETE UNIT 13 V9
+# PART 1 OF 3
+# DIRECT DEMO EXECUTION FOUNDATION
+# ZERO INDENTATION
+# ============================================================
+
+import os
+import json
+import time
+import hmac
+import base64
+import hashlib
+import sqlite3
+import uuid
+import urllib.request
+import urllib.parse
+import urllib.error
+
+from decimal import Decimal, ROUND_DOWN, ROUND_UP
+
+
+UNIT13_V9_VERSION = "V9"
+
+UNIT13_V4_BASE = "https://api-contract.weex.com"
+
+UNIT13_V4_POSITION = "/capi/v3/sim/position/allPosition"
+
+UNIT13_V4_ORDER = "/capi/v3/sim/order"
+
+UNIT13_V4_HISTORY = "/capi/v3/sim/order/history"
+
+
+# ============================================================
+# 13.1 DECIMAL AND QUANTITY CALCULATIONS
+# ============================================================
+
+def unit_13_v4_D(
+    value,
+    name="NUMBER",
+    allow_zero=False,
+):
+    return Decimal(str(value))
+
+
+def unit_13_floor(quantity, step):
+
+    quantity = Decimal(str(quantity))
+    step = Decimal(str(step))
+
+    return (
+        quantity / step
+    ).to_integral_value(
+        rounding=ROUND_DOWN
+    ) * step
+
+
+def unit_13_amount(value):
+
+    return format(
+        Decimal(str(value)),
+        "f",
+    )
+
+
+# ============================================================
+# 13.2 STEP-AWARE TP ALLOCATION
+# ============================================================
+
+def unit_13_v4_allocation(
+    total,
+    step,
+    pct1=10,
+    pct2=20,
+):
+
+    D = unit_13_v4_D
+
+    total = D(total)
+    step = D(step)
+
+    pct1 = D(pct1)
+    pct2 = D(pct2)
+
+    pct3 = (
+        Decimal("100")
+        - pct1
+        - pct2
+    )
+
+    total_steps = int(
+        total / step
+    )
+
+    tp1_steps = int(
+        Decimal(total_steps)
+        * pct1
+        / Decimal("100")
+    )
+
+    tp2_steps = int(
+        Decimal(total_steps)
+        * pct2
+        / Decimal("100")
+    )
+
+    tp3_steps = (
+        total_steps
+        - tp1_steps
+        - tp2_steps
+    )
+
+    return (
+        Decimal(tp1_steps) * step,
+        Decimal(tp2_steps) * step,
+        Decimal(tp3_steps) * step,
+    )
+
+
+# ============================================================
+# 13.3 NET ROI TARGET CALCULATION
+# PRESERVE BASELINE TARGET FORMULA
+# ============================================================
+
+def unit_13_v4_targets(
+    entry,
+    leverage,
+    side,
+    price_step,
+    tp1_floor,
+    tp2_floor,
+    taker_fee,
+):
+
+    D = unit_13_v4_D
+
+    entry = D(entry)
+    leverage = D(leverage)
+    price_step = D(price_step)
+
+    tp1_floor = D(tp1_floor)
+    tp2_floor = D(tp2_floor)
+    taker_fee = D(taker_fee)
+
+    side = str(side).upper()
+
+    fee_roi = (
+        Decimal("2")
+        * taker_fee
+        * leverage
+    )
+
+    move1 = (
+        tp1_floor + fee_roi
+    ) / leverage
+
+    move2 = (
+        tp2_floor + fee_roi
+    ) / leverage
+
+    if side == "LONG":
+
+        raw1 = entry * (
+            Decimal("1")
+            + move1 / Decimal("100")
+        )
+
+        raw2 = entry * (
+            Decimal("1")
+            + move2 / Decimal("100")
+        )
+
+        target1 = (
+            raw1 / price_step
+        ).to_integral_value(
+            rounding=ROUND_UP
+        ) * price_step
+
+        target2 = (
+            raw2 / price_step
+        ).to_integral_value(
+            rounding=ROUND_UP
+        ) * price_step
+
+        if target2 <= target1:
+
+            target2 = (
+                target1 + price_step
+            )
+
+    else:
+
+        raw1 = entry * (
+            Decimal("1")
+            - move1 / Decimal("100")
+        )
+
+        raw2 = entry * (
+            Decimal("1")
+            - move2 / Decimal("100")
+        )
+
+        target1 = (
+            raw1 / price_step
+        ).to_integral_value(
+            rounding=ROUND_DOWN
+        ) * price_step
+
+        target2 = (
+            raw2 / price_step
+        ).to_integral_value(
+            rounding=ROUND_DOWN
+        ) * price_step
+
+        if target2 >= target1:
+
+            target2 = (
+                target1 - price_step
+            )
+
+    return target1, target2
+
+
+# ============================================================
+# 13.4 INCLUSIVE TP TARGET CONDITIONS
+# NO FRESH CROSSING REQUIREMENT
+# ============================================================
+
+def unit_13_target_reached(
+    side,
+    mark,
+    target,
+):
+
+    mark = Decimal(str(mark))
+    target = Decimal(str(target))
+
+    if str(side).upper() == "LONG":
+
+        return mark >= target
+
+    return mark <= target
+
+
+# ============================================================
+# 13.5 DIRECT WEEX SIGNED REQUEST
+# ORIGINAL AUTHENTICATION MECHANISM
+# ============================================================
+
+def unit_13_v4_signed_request(
+    method,
+    path,
+    payload=None,
+):
+
+    method = str(method).upper()
+
+    key = os.getenv(
+        "WEEX_API_KEY"
+    )
+
+    secret = os.getenv(
+        "WEEX_API_SECRET"
+    )
+
+    phrase = os.getenv(
+        "WEEX_API_PASSPHRASE"
+    )
+
+    query = (
+        urllib.parse.urlencode(payload)
+        if method == "GET" and payload
+        else ""
+    )
+
+    request_path = path + (
+        "?" + query
+        if query
+        else ""
+    )
+
+    body = (
+        json.dumps(
+            payload,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        if method == "POST"
+        and payload is not None
+        else ""
+    )
+
+    timestamp = str(
+        int(time.time() * 1000)
+    )
+
+    message = (
+        timestamp
+        + method
+        + request_path
+        + body
+    )
+
+    signature = base64.b64encode(
+        hmac.new(
+            secret.encode("utf-8"),
+            message.encode("utf-8"),
+            hashlib.sha256,
+        ).digest()
+    ).decode("utf-8")
+
+    request = urllib.request.Request(
+
+        UNIT13_V4_BASE + request_path,
+
+        method=method,
+
+        data=(
+            body.encode("utf-8")
+            if method == "POST"
+            else None
+        ),
+
+        headers={
+            "ACCESS-KEY": key,
+            "ACCESS-SIGN": signature,
+            "ACCESS-TIMESTAMP": timestamp,
+            "ACCESS-PASSPHRASE": phrase,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+    )
+
+    try:
+
+        with urllib.request.urlopen(
+            request,
+            timeout=15,
+        ) as response:
+
+            raw = response.read().decode(
+                "utf-8",
+                errors="replace",
+            )
+
+    except urllib.error.HTTPError as exc:
+
+        detail = exc.read().decode(
+            "utf-8",
+            errors="replace",
+        )
+
+        print(
+            "UNIT 13 WEEX HTTP STATUS =",
+            exc.code,
+            flush=True,
+        )
+
+        print(
+            "UNIT 13 WEEX HTTP RESPONSE =",
+            detail,
+            flush=True,
+        )
+
+        error = RuntimeError(
+            "UNIT 13 WEEX HTTP "
+            + str(exc.code)
+            + ": "
+            + detail
+        )
+
+        error.http_status = exc.code
+
+        error.exchange_response = detail
+
+        raise error from exc
+
+    return json.loads(raw)
+
+
+# ============================================================
+# 13.6 UNIVERSAL ACTIVE SYMBOL HANDOVER
+# NO HARDCODED MARKET OR DEMO SYMBOL
+# ============================================================
+
+def unit_13_14_active_symbols():
+
+    exchange = (
+        FRESH_RECONSTRUCTION_CONFIG["exchange"]
+    )
+
+    market = str(
+        exchange["market_symbol"]
+    ).strip().upper()
+
+    demo = str(
+        exchange["demo_order_symbol"]
+    ).strip().upper()
+
+    return market, demo
+
+
+# ============================================================
+# 13.7 CURRENT MARKET PRICE
+# ============================================================
+
+def unit_13_v4_mark_price():
+
+    market_symbol, _ = (
+        unit_13_14_active_symbols()
+    )
+
+    query = urllib.parse.urlencode({
+        "symbol": market_symbol,
+        "priceType": "MARK",
+    })
+
+    request = urllib.request.Request(
+
+        UNIT13_V4_BASE
+        + "/capi/v3/market/symbolPrice?"
+        + query,
+
+        method="GET",
+    )
+
+    with urllib.request.urlopen(
+        request,
+        timeout=15,
+    ) as response:
+
+        market = json.loads(
+            response.read().decode("utf-8")
+        )
+
+    return Decimal(
+        str(market["price"])
+    )
+
+
+# ============================================================
+# 13.8 EXCHANGE RESPONSE RECORDS
+# SUPPORT DIRECT AND WRAPPED RESPONSES
+# ============================================================
+
+def unit_13_response_records(response):
+
+    if isinstance(response, list):
+
+        return response
+
+    if isinstance(response, dict):
+
+        for key in (
+            "data",
+            "list",
+            "rows",
+            "records",
+            "positions",
+            "orders",
+            "orderList",
+        ):
+
+            value = response.get(key)
+
+            if isinstance(value, list):
+
+                return value
+
+            if isinstance(value, dict):
+
+                try:
+
+                    return (
+                        unit_13_response_records(
+                            value
+                        )
+                    )
+
+                except ValueError:
+
+                    continue
+
+    raise ValueError(
+        "UNIT 13 UNRECOGNIZED EXCHANGE RESPONSE: "
+        + str(response)
+    )
+
+
+# ============================================================
+# 13.9 CURRENT ACTIVE EXCHANGE POSITIONS
+# INDEPENDENT LONG AND SHORT MANAGEMENT
+# ============================================================
+
+def unit_13_v4_positions():
+
+    _, demo_symbol = (
+        unit_13_14_active_symbols()
+    )
+
+    response = unit_13_v4_signed_request(
+        "GET",
+        UNIT13_V4_POSITION,
+    )
+
+    records = unit_13_response_records(
+        response
+    )
+
+    return [
+        position
+
+        for position in records
+
+        if str(
+            position.get("symbol") or ""
+        ).upper() == demo_symbol
+
+        and Decimal(
+            str(position.get("size") or 0)
+        ) > 0
+    ]
+
+
+def unit_13_current_position(side):
+
+    side = str(side).upper()
+
+    positions = unit_13_v4_positions()
+
+    return next(
+        (
+            position
+
+            for position in positions
+
+            if str(
+                position.get("side") or ""
+            ).upper() == side
+        ),
+        None,
+    )
+
+
+# ============================================================
+# 13.10 EXCHANGE ORDER HISTORY
+# ============================================================
+
+def unit_13_v4_history(symbol):
+
+    response = unit_13_v4_signed_request(
+        "GET",
+        UNIT13_V4_HISTORY,
+        {
+            "symbol": symbol,
+            "limit": 500,
+            "page": 0,
+        },
+    )
+
+    return unit_13_response_records(
+        response
+    )
+
+
+# ============================================================
+# 13.11 DIRECT TP MARKET CLOSE EXECUTOR
+#
+# NO AVAILABLE BALANCE CHECK
+# NO REQUIRED OPENING MARGIN CHECK
+# NO UNIT 12 ENTRY ELIGIBILITY CHECK
+# NO BOT_MODE CHECK
+# NO HEDGE STAGE CHECK
+# ============================================================
+
+def unit_13_submit_close(
+    symbol,
+    side,
+    quantity,
+    client_id,
+):
+
+    side = str(side).upper()
+
+    close_side = (
+        "SELL"
+        if side == "LONG"
+        else "BUY"
+    )
+
+    payload = {
+
+        "symbol": symbol,
+
+        "side": close_side,
+
+        "positionSide": side,
+
+        "type": "MARKET",
+
+        "quantity": unit_13_amount(
+            quantity
+        ),
+
+        "newClientOrderId": client_id,
+    }
+
+    print(
+        "UNIT 13 DIRECT CLOSE PAYLOAD =",
+        payload,
+        flush=True,
+    )
+
+    return unit_13_v4_signed_request(
+        "POST",
+        UNIT13_V4_ORDER,
+        payload,
+    )
+
+
+# ============================================================
+# 13.12 OUTSTANDING TP QUANTITY
+# ACTUAL REMAINING POSITION QUANTITY
+# ============================================================
+
+def unit_13_remaining_quantity(
+    planned,
+    confirmed,
+    active_size,
+    step,
+):
+
+    planned = Decimal(str(planned))
+
+    confirmed = Decimal(str(confirmed))
+
+    active_size = Decimal(str(active_size))
+
+    outstanding = max(
+        Decimal("0"),
+        planned - confirmed,
+    )
+
+    executable = min(
+        outstanding,
+        active_size,
+    )
+
+    return unit_13_floor(
+        executable,
+        step,
+    )
+
+
+# ============================================================
+# 13.13 DIRECT EXCHANGE RESPONSE DETAILS
+# NO ASSUMED FILLS
+# ============================================================
+
+def unit_13_response_details(response):
+
+    record = (
+        response
+        if isinstance(response, dict)
+        else {}
+    )
+
+    nested = record.get("data")
+
+    if isinstance(nested, dict):
+
+        details = dict(record)
+
+        details.update(nested)
+
+        record = details
+
+    exchange_id = (
+        record.get("orderId")
+        or record.get("order_id")
+    )
+
+    status = str(
+        record.get("status")
+        or record.get("orderStatus")
+        or ""
+    ).upper()
+
+    raw_filled = record.get(
+        "executedQty"
+    )
+
+    if raw_filled is None:
+
+        raw_filled = record.get(
+            "filledQty"
+        )
+
+    filled = Decimal(
+        str(raw_filled or 0)
+    )
+
+    if status == "REJECTED":
+
+        execution_status = "REJECTED"
+
+    elif status in (
+        "CANCELED",
+        "CANCELLED",
+        "EXPIRED",
+    ):
+
+        execution_status = status
+
+    elif status == "FILLED" and filled > 0:
+
+        execution_status = "FILLED"
+
+    elif filled > 0:
+
+        execution_status = "PARTIALLY_FILLED"
+
+    elif status == "FILLED":
+
+        execution_status = (
+            "FILL_QUANTITY_UNREPORTED"
+        )
+
+    elif exchange_id:
+
+        execution_status = "ACKNOWLEDGED"
+
+    else:
+
+        execution_status = (
+            "SUBMISSION_UNCERTAIN"
+        )
+
+    return {
+
+        "order_id": exchange_id,
+
+        "status": execution_status,
+
+        "filled_quantity": str(filled),
+
+        "exchange_status": status,
+
+        "exchange_response": response,
+    }
+
+
+# ============================================================
+# 13.14 BASE RESULT
+# PRESERVE UNIT 12 AND UNIT 14 INTERFACES
+# ============================================================
+
+def unit_13_v4_base_result(
+    unit_12_result,
+    status,
+    reason,
+):
+
+    unit_12_result = (
+        unit_12_result or {}
+    )
+
+    return {
+
+        "unit": 13,
+
+        "version": UNIT13_V9_VERSION,
+
+        "status": status,
+
+        "reason": reason,
+
+        "skip_reason": reason,
+
+        "read_only": False,
+
+        "unit_12_status":
+            unit_12_result.get("status"),
+
+        "active_position_exists": False,
+
+        "position_exists": False,
+
+        "active_position_count": 0,
+
+        "position_results": [],
+
+        "tp_management_required": False,
+
+        "tp_execution_attempted": False,
+
+        "tp_execution_completed": False,
+
+        "tp_execution_results": [],
+
+        "tp1_completed": False,
+
+        "tp2_completed": False,
+
+        "tp3_armed": False,
+
+        "tp1_pending": False,
+
+        "tp2_pending": False,
+
+        "tp_history_unresolved": False,
+
+        "tp_legacy_closures_unattributed": False,
+
+        "tp1_verified_filled_quantity": "0",
+
+        "tp2_verified_filled_quantity": "0",
+
+        "tp_action": "NONE",
+
+        "demo_order_executed": False,
+
+        "sl_execution_attempted": False,
+
+        "backup_execution_attempted": False,
+
+        "real_submission_attempted": False,
+
+        "exchange_write": False,
+
+        "position_management_independent_of_bot_mode":
+            True,
+    }
+
+
+# ============================================================
+# END COMPLETE UNIT 13 V9
+# PART 1 OF 3
+# ZERO INDENTATION
+# ============================================================
 
 
 # ============================================================
