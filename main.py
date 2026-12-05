@@ -16617,6 +16617,7 @@ def unit_13_active_size(
 # ALREADY HAVE BEEN SUBMITTED FOR THIS STAGE
 # ============================================================
 
+
 def unit_13_stage_executable_quantity(
     planned,
     confirmed,
@@ -16628,35 +16629,19 @@ def unit_13_stage_executable_quantity(
     D = unit_13_v4_D
 
     outstanding = max(
-
         Decimal("0"),
-
-        D(planned)
-        - D(confirmed),
-    )
-
-    unsubmitted = max(
-
-        Decimal("0"),
-
-        outstanding
-        - D(unresolved),
+        D(planned) - D(confirmed),
     )
 
     executable = min(
-
-        unsubmitted,
-
+        outstanding,
         D(active_size),
     )
 
     return unit_13_floor(
-
         executable,
-
         step,
     )
-
 
 # ============================================================
 # 13.35 INDEPENDENT TP STAGE EXECUTOR
