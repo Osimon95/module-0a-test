@@ -18789,19 +18789,175 @@ def unit_14_stage_distribution(
 # RECOVERY REFERENCE: ADVERSE PEAK
 # ============================================================
 
+# ============================================================
+# ADJUSTABLE H1 H2 R1 R2 RENDER CONFIGURATION
+# ============================================================
+
+UNIT14_ATR_CONFIG_PATH = (
+    "/var/data/unit14_atr_configuration.sqlite3"
+)
+
+UNIT14_ATR_LAST_INPUT = None
+UNIT14_ATR_ACCEPTED = None
+UNIT14_ATR_PENDING_NOTICE = None
+
+
+def unit_14_parse_atr_thresholds(raw):
+
+    values = tuple(
+        Decimal(value.strip())
+        for value in str(raw).split(",")
+    )
+
+    if len(values) != 4:
+        raise ValueError(
+            "Expected four ATR thresholds"
+        )
+
+    if not all(
+        value.is_finite()
+        for value in values
+    ):
+        raise ValueError(
+            "ATR thresholds must be finite"
+        )
+
+    h1, h2, r1, r2 = values
+
+    if not (
+        Decimal("0") < h1 < h2
+        and r2 < r1 < Decimal("0")
+    ):
+        raise ValueError(
+            "Required: H2 > H1 > 0; "
+            "R2 < R1 < 0"
+        )
+
+    return values
+
+
 def unit_14_atr_thresholds(config=None):
 
-    return {
+    global UNIT14_ATR_LAST_INPUT
+    global UNIT14_ATR_ACCEPTED
+    global UNIT14_ATR_PENDING_NOTICE
 
-        "H1": Decimal("5"),
+    raw = os.getenv(
+        "HEDGE_ATR_THRESHOLDS",
+        "5,10,-5,-10",
+    ).strip()
 
-        "H2": Decimal("10"),
+    if (
+        raw == UNIT14_ATR_LAST_INPUT
+        and UNIT14_ATR_ACCEPTED is not None
+    ):
+        return UNIT14_ATR_ACCEPTED.copy()
 
-        "R1": Decimal("-5"),
+    db = sqlite3.connect(
+        UNIT14_ATR_CONFIG_PATH,
+        timeout=10,
+    )
 
-        "R2": Decimal("-10"),
+    try:
+
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS
+            accepted_atr_configuration (
+                id INTEGER PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
+
+        row = db.execute("""
+            SELECT value
+            FROM accepted_atr_configuration
+            WHERE id = 1
+        """).fetchone()
+
+        previous = (
+            unit_14_parse_atr_thresholds(row[0])
+            if row
+            else unit_14_parse_atr_thresholds(
+                "5,10,-5,-10"
+            )
+        )
+
+        try:
+
+            accepted = (
+                unit_14_parse_atr_thresholds(raw)
+            )
+
+            status = "ACCEPTED"
+            reason = "VALID_CONFIGURATION"
+
+        except Exception as exc:
+
+            accepted = previous
+            status = "REJECTED"
+            reason = str(exc)
+
+        accepted_text = ",".join(
+            str(value)
+            for value in accepted
+        )
+
+        db.execute("""
+            INSERT INTO accepted_atr_configuration
+                (id, value)
+            VALUES (1, ?)
+            ON CONFLICT(id)
+            DO UPDATE SET value = excluded.value
+        """, (accepted_text,))
+
+        db.commit()
+
+    finally:
+
+        db.close()
+
+    h1, h2, r1, r2 = accepted
+
+    UNIT14_ATR_ACCEPTED = {
+        "h1": h1,
+        "h2": h2,
+        "r1": r1,
+        "r2": r2,
     }
 
+    UNIT14_ATR_LAST_INPUT = raw
+
+    message = (
+        f"HEDGE ATR CONFIGURATION {status}\n"
+        f"Requested: {raw}\n"
+        f"H1: {h1:+f} ATR\n"
+        f"H2: {h2:+f} ATR\n"
+        f"R1: {r1:+f} ATR\n"
+        f"R2: {r2:+f} ATR\n"
+        f"Reason: {reason}"
+    )
+
+    UNIT14_ATR_PENDING_NOTICE = message
+
+    print(
+        "UNIT 14 ATR CONFIGURATION STATUS =",
+        status,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 REQUESTED ATR THRESHOLDS =",
+        raw,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 ACCEPTED ATR THRESHOLDS =",
+        accepted_text,
+        flush=True,
+    )
+
+    return UNIT14_ATR_ACCEPTED.copy()
 
 def unit_14_atr_references(
     original_side,
