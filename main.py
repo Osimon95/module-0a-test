@@ -25473,26 +25473,39 @@ def unit_14_stage_dispatch(
 
     elif r1_active:
 
+        if (
+            not direct_recovery
+            and references["r2_reached"]
+        ):
+
+            unit_14_state_set(
+                cycle_id,
+                "COMBINED_R1_R2_REQUESTED",
+                True,
+            )
+
         r1_done = execute(
-
             "R1",
-
             direct=direct_recovery,
         )
 
         if (
-
             r1_done
-
             and not direct_recovery
-
-            and references["r2_reached"]
+            and (
+                references["r2_reached"]
+                or unit_14_state_get(
+                    cycle_id,
+                    "COMBINED_R1_R2_REQUESTED",
+                    False,
+                )
+            )
         ):
 
             combined_r1_r2 = True
 
             execute("R2")
-
+            
     # --------------------------------------------------------
     # H2 COMPLETE: RECOVERY EXECUTION
     # --------------------------------------------------------
