@@ -18959,6 +18959,10 @@ def unit_14_atr_thresholds(config=None):
 
     return UNIT14_ATR_ACCEPTED.copy()
 
+# ============================================================
+# UNIFIED DYNAMIC ATR EXECUTION REFERENCES
+# ============================================================
+
 def unit_14_atr_references(
     original_side,
     original_entry,
@@ -18967,59 +18971,64 @@ def unit_14_atr_references(
     atr,
 ):
 
-    D = unit_14_v3_D
+    D = Decimal
 
-    side = str(
-        original_side
-    ).upper()
+    side = str(original_side).upper()
 
-    entry = D(original_entry)
+    entry = D(str(original_entry))
+    peak = D(str(adverse_peak))
+    mark = D(str(mark))
+    atr = D(str(atr))
 
-    peak = D(adverse_peak)
+    thresholds = unit_14_atr_thresholds()
 
-    mark = D(mark)
+    h1 = thresholds["h1"]
+    h2 = thresholds["h2"]
+    r1 = thresholds["r1"]
+    r2 = thresholds["r2"]
 
-    atr = D(atr)
-
-    thresholds = (
-        unit_14_atr_thresholds()
-    )
+    if atr <= 0:
+        raise ValueError(
+            "Dynamic ATR must be positive"
+        )
 
     if side == "LONG":
 
-        adverse_index = (
+        adverse_atr = (
             entry - mark
         ) / atr
 
-        recovery_index = (
+        recovery_atr = (
             peak - mark
         ) / atr
 
-        h1_price = entry - atr
+        h1_price = entry - h1 * atr
+        h2_price = entry - h2 * atr
 
-        h2_price = entry - atr * D(2)
+        r1_price = peak - r1 * atr
+        r2_price = peak - r2 * atr
 
-        r1_price = peak + atr
+    elif side == "SHORT":
 
-        r2_price = peak + atr * D(2)
-
-    else:
-
-        adverse_index = (
+        adverse_atr = (
             mark - entry
         ) / atr
 
-        recovery_index = (
+        recovery_atr = (
             mark - peak
         ) / atr
 
-        h1_price = entry + atr
+        h1_price = entry + h1 * atr
+        h2_price = entry + h2 * atr
 
-        h2_price = entry + atr * D(2)
+        r1_price = peak + r1 * atr
+        r2_price = peak + r2 * atr
 
-        r1_price = peak - atr
+    else:
 
-        r2_price = peak - atr * D(2)
+        raise ValueError(
+            "Invalid original position side"
+        )
 
     return {
 
@@ -19033,11 +19042,9 @@ def unit_14_atr_references(
 
         "atr": atr,
 
-        "adverse_atr":
-            adverse_index,
+        "adverse_atr": adverse_atr,
 
-        "recovery_atr":
-            recovery_index,
+        "recovery_atr": recovery_atr,
 
         "h1_price": h1_price,
 
@@ -19047,23 +19054,23 @@ def unit_14_atr_references(
 
         "r2_price": r2_price,
 
-        "h1_reached":
+        "h1_reached": adverse_atr >= h1,
 
-            adverse_index >= thresholds["H1"],
+        "h2_reached": adverse_atr >= h2,
 
-        "h2_reached":
+        "r1_reached": recovery_atr <= r1,
 
-            adverse_index >= thresholds["H2"],
+        "r2_reached": recovery_atr <= r2,
 
-        "r1_reached":
+        "h1_threshold": h1,
 
-            recovery_index <= thresholds["R1"],
+        "h2_threshold": h2,
 
-        "r2_reached":
+        "r1_threshold": r1,
 
-            recovery_index <= thresholds["R2"],
+        "r2_threshold": r2,
+
     }
-
 
 # ============================================================
 # 14.15 UPDATE ADVERSE PRICE PEAK
