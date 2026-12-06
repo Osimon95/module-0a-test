@@ -18793,13 +18793,13 @@ def unit_14_atr_thresholds(config=None):
 
     return {
 
-        "H1": Decimal("3"),
+        "H1": Decimal("5"),
 
-        "H2": Decimal("6"),
+        "H2": Decimal("10"),
 
-        "R1": Decimal("-3"),
+        "R1": Decimal("-5"),
 
-        "R2": Decimal("-6"),
+        "R2": Decimal("-10"),
     }
 
 
