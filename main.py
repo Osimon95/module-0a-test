@@ -24775,7 +24775,28 @@ def unit_14_cycle_atr(
         flush=True,
     )
 
-    for stage in ("h1", "h2", "r1", "r2"):
+        for stage in ("h1", "h2", "r1", "r2"):
+
+        print(
+
+            "UNIT 14",
+
+            stage.upper(),
+
+            "ATR THRESHOLD =",
+
+            references[stage + "_threshold"],
+
+            "TRIGGER =",
+
+            references[stage + "_price"],
+
+            "REACHED =",
+
+            references[stage + "_reached"],
+
+            flush=True,
+        )
 
         print(
 
