@@ -24734,22 +24734,6 @@ def unit_14_cycle_atr(
         atr,
     )
 
-    # CONSISTENT SIGNED ATR RECOVERY TRIGGERS
-
-    D = Decimal
-
-    recovery_index = D(
-        str(references["recovery_atr"])
-    )
-
-    references["r1_reached"] = (
-        recovery_index <= D("-1")
-    )
-
-    references["r2_reached"] = (
-        recovery_index <= D("-2")
-    )
-
     print(
 
         "UNIT 14 DYNAMIC ATR =", atr,
