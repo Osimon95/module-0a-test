@@ -25514,13 +25514,26 @@ def unit_14_stage_dispatch(
 
         if references["r1_reached"]:
 
+            if references["r2_reached"]:
+
+                unit_14_state_set(
+                    cycle_id,
+                    "COMBINED_R1_R2_REQUESTED",
+                    True,
+                )
+
             r1_done = execute("R1")
 
             if (
-
                 r1_done
-
-                and references["r2_reached"]
+                and (
+                    references["r2_reached"]
+                    or unit_14_state_get(
+                        cycle_id,
+                        "COMBINED_R1_R2_REQUESTED",
+                        False,
+                    )
+                )
             ):
 
                 combined_r1_r2 = True
