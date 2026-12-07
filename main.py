@@ -33706,6 +33706,36 @@ def scan_configuration_commit(
             or previous[1] != status
         )
 
+        notify = changed
+
+        if setting == "ENTRY_MARGIN":
+
+            if (
+                previous is not None
+                and previous[0] == decision_key
+            ):
+
+                if status == "QUEUED":
+
+                    notify = False
+
+                elif status in ("ACCEPTED", "REJECTED"):
+
+                    already_notified = db.execute("""
+                        SELECT 1
+                        FROM scan_configuration_history_v3
+                        WHERE setting = ?
+                          AND decision_key = ?
+                          AND status = ?
+                        LIMIT 1
+                    """, (
+                        setting,
+                        decision_key,
+                        status,
+                    )).fetchone()
+
+                    notify = already_notified is None
+
         now = scan_config_timestamp()
 
         values = (
