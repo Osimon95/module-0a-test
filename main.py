@@ -26092,7 +26092,7 @@ def unit_14_stage_diagnostics():
 
         assert references["recovery_atr"] == D("-2")
 
-                thresholds = unit_14_atr_thresholds()
+        thresholds = unit_14_atr_thresholds()
 
         assert references["h1_reached"] == (
             references["adverse_atr"]
