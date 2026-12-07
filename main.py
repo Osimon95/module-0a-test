@@ -24775,7 +24775,7 @@ def unit_14_cycle_atr(
         flush=True,
     )
 
-        for stage in ("h1", "h2", "r1", "r2"):
+    for stage in ("h1", "h2", "r1", "r2"):
 
         print(
 
