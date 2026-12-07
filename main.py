@@ -35176,108 +35176,40 @@ def unit_8_entry_margin_control(
         # ====================================================
 
         elif any(
-            (
-                scan_floor(
-                    requested
-                    * scan_positive_decimal(
-                        account[key],
-                        key,
-                    )
-                    / (
-                        sizing["price"]
-                        * sizing["contract_multiplier"]
-                    ),
-                    sizing["quantity_step"],
+
+            scan_floor(
+                requested
+                * scan_positive_decimal(
+                    account[key],
+                    key,
                 )
-                % (
-                    sizing["quantity_step"]
-                    * Decimal("2")
-                )
-            ) != Decimal("0")
+                / (
+                    sizing["price"]
+                    * sizing["contract_multiplier"]
+                ),
+                sizing["quantity_step"] * Decimal("2"),
+            ) / Decimal("2")
+            < sizing["minimum_order_quantity"]
 
             for key in (
                 "long_leverage",
                 "short_leverage",
             )
+
         ):
 
             status = "REJECTED"
 
-            reason = "ASYMMETRICAL_ENTRY_QUANTITY"
+            reason = "INSUFFICIENT_SYMMETRICAL_QUANTITY"
 
-            suggested_margin = scan_ceil(
-                requested,
-                Decimal("0.01"),
+            message = (
+                f"{coin} entry rejected, "
+                f"${scan_config_amount(requested)} "
+                "cannot fund the minimum symmetrical quantity. "
+                "Suggested minimum: "
+                f"${scan_config_amount(minimum_margin)}."
             )
-
-            symmetrical_step = (
-                sizing["quantity_step"]
-                * Decimal("2")
-            )
-
-            suggestion_found = False
-
-            for _ in range(10000):
-
-                suggested_margin += Decimal("0.01")
-
-                suggested_quantities = [
-                    scan_floor(
-                        suggested_margin
-                        * scan_positive_decimal(
-                            account[key],
-                            key,
-                        )
-                        / (
-                            sizing["price"]
-                            * sizing["contract_multiplier"]
-                        ),
-                        sizing["quantity_step"],
-                    )
-
-                    for key in (
-                        "long_leverage",
-                        "short_leverage",
-                    )
-                ]
-
-                if all(
-                    qty % symmetrical_step == Decimal("0")
-                    and qty / Decimal("2")
-                    >= sizing["minimum_order_quantity"]
-
-                    for qty in suggested_quantities
-                ):
-
-                    suggestion_found = True
-
-                    break
-
-            if suggestion_found:
-
-                message = (
-                    f"{coin} entry rejected, "
-                    f"${scan_config_amount(requested)} "
-                    "does not produce symmetrical "
-                    "exchange-compatible quantities. "
-                    "Suggested acceptable minimum: "
-                    f"${scan_config_amount(suggested_margin)}. "
-                    f"LONG quantity: {suggested_quantities[0]}, "
-                    f"SHORT quantity: {suggested_quantities[1]}. "
-                    "Previous accepted entry retained."
-                )
-
-            else:
-
-                message = (
-                    f"{coin} entry rejected, "
-                    f"${scan_config_amount(requested)} "
-                    "does not produce symmetrical quantities. "
-                    "Acceptable minimum not found "
-                    "within calculation range. "
-                    "Previous accepted entry retained."
-                )
-
+            
         elif not position_state["flat"]:
 
             status = "QUEUED"
