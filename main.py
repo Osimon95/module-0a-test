@@ -7564,14 +7564,15 @@ def unit_8_v6_quantity(
         margin * leverage / price
     )
 
+        symmetrical_step = step * Decimal("2")
+
     steps = (
-        raw_quantity / step
+        raw_quantity / symmetrical_step
     ).to_integral_value(
         rounding=ROUND_FLOOR
     )
 
-    normalized = steps * step
-
+    normalized = steps * symmetrical_step
     minimum_steps = (
         minimum / step
     ).to_integral_value(
