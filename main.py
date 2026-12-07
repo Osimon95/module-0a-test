@@ -26139,6 +26139,27 @@ def unit_14_stage_diagnostics():
 
         assert references["recovery_atr"] == D("-2")
 
+                thresholds = unit_14_atr_thresholds()
+
+        assert references["h1_reached"] == (
+            references["adverse_atr"]
+            >= thresholds["h1"]
+        )
+
+        assert references["h2_reached"] == (
+            references["adverse_atr"]
+            >= thresholds["h2"]
+        )
+
+        assert references["r1_reached"] == (
+            references["recovery_atr"]
+            <= thresholds["r1"]
+        )
+
+        assert references["r2_reached"] == (
+            references["recovery_atr"]
+            <= thresholds["r2"]
+        )
         checks["LONG_SIGNED_ATR"] = "PASS"
 
     except Exception as exc:
