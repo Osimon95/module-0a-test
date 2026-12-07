@@ -24777,7 +24777,7 @@ def unit_14_cycle_atr(
 
     for stage in ("h1", "h2", "r1", "r2"):
 
-        print(
+    print(
 
             "UNIT 14",
 
@@ -24798,7 +24798,7 @@ def unit_14_cycle_atr(
             flush=True,
         )
 
-        print(
+    print(
 
             "UNIT 14",
 
