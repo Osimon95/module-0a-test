@@ -8547,45 +8547,112 @@ def unit_8_validation_v6():
         is False
     ))
 
-    tests.append((
-        "MINIMUM BTC NORMALIZATION",
-        unit_8_v6_quantity(
-            "1",
-            "10",
-            "75000",
-            "0.0001",
-            "0.0001",
-        )["minimum_quantity_pass"]
-        is True
-    ))
+        # UNIVERSAL SYMBOL-INDEPENDENT QUANTITY TESTS
 
-    tests.append((
-        "BELOW MINIMUM REJECTED",
-        unit_8_v6_quantity(
-            "0.5",
-            "10",
-            "75000",
-            "0.0001",
-            "0.0001",
-        )["minimum_quantity_pass"]
-        is False
-    ))
+    quantity_cases = (
 
-    tests.append((
-        "LONG SHORT LEVERAGE INDEPENDENT",
         (
-            unit_8_v6_quantity(
-                "1", "10", "75000",
-                "0.0001", "0.0001"
-            )["quantity"]
-            <
-            unit_8_v6_quantity(
-                "1", "20", "75000",
-                "0.0001", "0.0001"
-            )["quantity"]
-        )
-    ))
+            "INTEGER MINIMUM SYMMETRY",
+            "2", "1", "1", "1", "1",
+            "2", True,
+        ),
 
+        (
+            "INTEGER ODD QUANTITY NORMALIZATION",
+            "17", "1", "1", "1", "1",
+            "16", True,
+        ),
+
+        (
+            "FRACTIONAL QUANTITY SYMMETRY",
+            "13", "1", "1", "0.5", "0.5",
+            "13", True,
+        ),
+
+        (
+            "FRACTIONAL QUANTITY NORMALIZATION",
+            "1.35", "1", "1", "0.1", "0.1",
+            "1.2", True,
+        ),
+
+        (
+            "BELOW SYMMETRICAL MINIMUM",
+            "1", "1", "1", "1", "1",
+            "0", False,
+        ),
+
+        (
+            "MINIMUM GREATER THAN QUANTITY STEP",
+            "4", "1", "1", "1", "2",
+            "4", True,
+        ),
+
+        (
+            "INSUFFICIENT MINIMUM HALF QUANTITY",
+            "3", "1", "1", "1", "2",
+            "2", False,
+        ),
+
+    )
+
+    for (
+        name,
+        margin,
+        leverage,
+        price,
+        step,
+        minimum,
+        expected_quantity,
+        expected_pass,
+    ) in quantity_cases:
+
+        result = unit_8_v6_quantity(
+            margin,
+            leverage,
+            price,
+            step,
+            minimum,
+        )
+
+        tests.append((
+
+            name,
+
+            result["quantity"]
+            == Decimal(expected_quantity)
+
+            and
+
+            result["minimum_quantity_pass"]
+            is expected_pass
+
+            and
+
+            result["quantity"]
+            * Decimal(price)
+            / Decimal(leverage)
+            <= Decimal(margin)
+
+        ))
+
+    tests.append((
+
+        "LONG SHORT LEVERAGE INDEPENDENT",
+
+        unit_8_v6_quantity(
+            "2", "5", "1", "1", "1"
+        )["quantity"]
+        == Decimal("10")
+
+        and
+
+        unit_8_v6_quantity(
+            "2", "10", "1", "1", "1"
+        )["quantity"]
+        == Decimal("20")
+
+    ))
+    
     tests.append((
         "UNIT 8 NO BACKUP MULTIPLIER",
         incoming.get("backup_sizing_mode")
