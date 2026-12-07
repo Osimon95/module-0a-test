@@ -24762,7 +24762,7 @@ def unit_14_cycle_atr(
             flush=True,
         )
 
-    return reference
+    return references
 
 # ============================================================
 # 14.81 BACKUP EXPOSURE ACCOUNTING
@@ -26000,17 +26000,12 @@ def unit_14_stage_diagnostics():
 
     try:
 
-        quantities = (
-            unit_14_symmetrical_quantities(
-
-                D("13"),
-
-                D("0.5"),
-            )
+        quantities = unit_14_symmetrical_quantities(
+            D("13"),
+            D("0.5"),
         )
 
         assert quantities["h1_quantity"] == D("6.5")
-
         assert quantities["h2_quantity"] == D("6.5")
 
         checks["FRACTIONAL_SYMMETRY"] = "PASS"
@@ -26022,20 +26017,14 @@ def unit_14_stage_diagnostics():
     try:
 
         references = unit_14_atr_references(
-
             "SHORT",
-
             D("100"),
-
             D("104"),
-
             D("102"),
-
             D("1"),
         )
 
         assert references["adverse_atr"] == D("2")
-
         assert references["recovery_atr"] == D("-2")
 
         thresholds = unit_14_atr_thresholds()
@@ -26069,20 +26058,14 @@ def unit_14_stage_diagnostics():
     try:
 
         references = unit_14_atr_references(
-
             "LONG",
-
             D("100"),
-
             D("96"),
-
             D("98"),
-
             D("1"),
         )
 
         assert references["adverse_atr"] == D("2")
-
         assert references["recovery_atr"] == D("-2")
 
         thresholds = unit_14_atr_thresholds()
@@ -26106,6 +26089,7 @@ def unit_14_stage_diagnostics():
             references["recovery_atr"]
             <= thresholds["r2"]
         )
+
         checks["LONG_SIGNED_ATR"] = "PASS"
 
     except Exception as exc:
@@ -26115,20 +26099,14 @@ def unit_14_stage_diagnostics():
     try:
 
         funding = unit_14_affordable_quantity(
-
             D("2"),
-
             D("6"),
-
             D("5"),
-
             D("5"),
-
             D("1"),
         )
 
         assert funding["executable"] == D("2")
-
         assert funding["remaining"] == D("4")
 
         checks["PROGRESSIVE_FUNDING"] = "PASS"
@@ -26140,20 +26118,14 @@ def unit_14_stage_diagnostics():
     for name, result in checks.items():
 
         print(
-
             "UNIT 14 TEST:",
-
             name,
-
             "=",
-
             result,
-
             flush=True,
         )
 
     return checks
-
 
 # ============================================================
 # END COMPLETE UNIT 14 V6
