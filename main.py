@@ -33816,7 +33816,7 @@ def scan_configuration_commit(
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """, values)
 
-            if message:
+            if message and notify:
 
                 unit_8_symbol_event(
                     db,
