@@ -24695,128 +24695,74 @@ def unit_14_cycle_atr(
     cycle_id = cycle["cycle_id"]
 
     previous_peak = unit_14_state_get(
-
         cycle_id,
-
         "ADVERSE_PEAK",
-
         cycle["original_entry"],
     )
 
     peak = unit_14_update_adverse_peak(
-
         cycle["original_side"],
-
         previous_peak,
-
         mark,
     )
 
     unit_14_state_set(
-
         cycle_id,
-
         "ADVERSE_PEAK",
-
         unit_14_amount(peak),
     )
 
     references = unit_14_atr_references(
-
         cycle["original_side"],
-
         cycle["original_entry"],
-
         peak,
-
         mark,
-
         atr,
     )
 
     print(
-
         "UNIT 14 DYNAMIC ATR =", atr,
-
         flush=True,
     )
 
     print(
-
         "UNIT 14 ORIGINAL ENTRY =",
-
         cycle["original_entry"],
-
         flush=True,
     )
 
     print(
-
         "UNIT 14 ADVERSE PEAK =", peak,
-
         flush=True,
     )
 
     print(
-
         "UNIT 14 ADVERSE ATR INDEX =",
-
         references["adverse_atr"],
-
         flush=True,
     )
 
     print(
-
         "UNIT 14 RECOVERY ATR INDEX =",
-
         references["recovery_atr"],
-
         flush=True,
     )
 
-for stage in ("h1", "h2", "r1", "r2"):
+    for stage in ("h1", "h2", "r1", "r2"):
 
-    print(
-
+        print(
             "UNIT 14",
-
             stage.upper(),
-
             "ATR THRESHOLD =",
-
             references[stage + "_threshold"],
-
             "TRIGGER =",
-
             references[stage + "_price"],
-
             "REACHED =",
-
             references[stage + "_reached"],
-
             flush=True,
         )
 
-    print(
-
-            "UNIT 14",
-
-            stage.upper(),
-
-            "TRIGGER =",
-
-            references[stage + "_price"],
-
-            "REACHED =",
-
-            references[stage + "_reached"],
-
-            flush=True,
-        )
-
-    return references
-
+    return reference
 
 # ============================================================
 # 14.81 BACKUP EXPOSURE ACCOUNTING
