@@ -35423,6 +35423,11 @@ def unit_8_entry_margin_control(
         eligible,
         flush=True,
     )
+        print(
+        "UNIT 8 ENTRY MARGIN REASON =",
+        reason,
+        flush=True,
+    )
 
     return result
 
