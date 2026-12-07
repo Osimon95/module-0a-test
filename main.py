@@ -7564,7 +7564,7 @@ def unit_8_v6_quantity(
         margin * leverage / price
     )
 
-        symmetrical_step = step * Decimal("2")
+    symmetrical_step = step * Decimal("2")
 
     steps = (
         raw_quantity / symmetrical_step
