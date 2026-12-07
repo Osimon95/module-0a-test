@@ -7580,7 +7580,7 @@ def unit_8_v6_quantity(
     )
 
     executable_minimum = (
-        minimum_steps * step
+        minimum_steps * step * Decimal("2")
     )
 
     required_margin = (
