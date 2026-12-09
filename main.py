@@ -15619,6 +15619,76 @@ def unit_13_backup_tp_signals(
             details["q3"],
 
     }
+def unit_13_backup_tp_signals(
+    details,
+    mark,
+):
+
+    D = unit_13_v4_D
+
+    mark = D(mark)
+
+    if not mark.is_finite() or mark <= 0:
+
+        raise ValueError(
+            "INVALID BACKUP MARK PRICE"
+        )
+
+    side = details["side"]
+
+    tp1_reached = (
+        details["q1"] > 0
+        and not details["tp1_completed"]
+        and unit_13_target_reached(
+            side,
+            mark,
+            details["t1"],
+        )
+    )
+
+    tp2_reached = (
+        details["q2"] > 0
+        and details["tp1_completed"]
+        and not details["tp2_completed"]
+        and unit_13_target_reached(
+            side,
+            mark,
+            details["t2"],
+        )
+    )
+
+    return {
+
+        "backup_id":
+            details["backup_id"],
+
+        "backup_stage":
+            details["backup_stage"],
+
+        "mark": mark,
+
+        "tp1_reached":
+            tp1_reached,
+
+        "tp2_reached":
+            tp2_reached,
+
+        "tp1_target":
+            details["t1"],
+
+        "tp2_target":
+            details["t2"],
+
+        "tp1_quantity":
+            details["q1"],
+
+        "tp2_quantity":
+            details["q2"],
+
+        "tp3_quantity":
+            details["q3"],
+
+    }
 def unit_13_cycle_id(position):
 
     symbol = str(
