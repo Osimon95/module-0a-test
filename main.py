@@ -14968,6 +14968,20 @@ def unit_13_db():
             exchange_order_id
         )
     """)
+
+        db.execute("""
+        CREATE TABLE IF NOT EXISTS unit13_opening_fills (
+            entry_id TEXT NOT NULL,
+            exchange_order_id TEXT NOT NULL,
+            cumulative_quantity TEXT NOT NULL,
+            cumulative_value TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (
+                entry_id,
+                exchange_order_id
+            )
+        )
+    """)
     db.commit()
 
     return db
