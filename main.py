@@ -14982,6 +14982,23 @@ def unit_13_db():
             )
         )
     """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS unit13_closing_fills (
+            symbol TEXT NOT NULL,
+            position_side TEXT NOT NULL,
+            exchange_order_id TEXT NOT NULL,
+            lifecycle_id TEXT NOT NULL,
+            movement_type TEXT NOT NULL,
+            cumulative_quantity TEXT NOT NULL,
+            cumulative_value TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (
+                symbol,
+                position_side,
+                exchange_order_id
+            )
+        )
+    """)
     db.commit()
 
     return db
