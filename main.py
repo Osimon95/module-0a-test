@@ -14908,6 +14908,68 @@ def unit_13_db():
         )
     """)
 
+        db.execute("""
+        CREATE TABLE IF NOT EXISTS unit13_backup_tp (
+            backup_id TEXT PRIMARY KEY,
+            lifecycle_id TEXT NOT NULL,
+            position_cycle_id TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            position_side TEXT NOT NULL,
+            backup_stage TEXT NOT NULL,
+            entry_price TEXT NOT NULL,
+            leverage TEXT NOT NULL,
+            opened_quantity TEXT NOT NULL,
+            remaining_quantity TEXT NOT NULL,
+            tp1_quantity TEXT NOT NULL,
+            tp2_quantity TEXT NOT NULL,
+            tp3_quantity TEXT NOT NULL,
+            tp1_filled TEXT NOT NULL DEFAULT '0',
+            tp2_filled TEXT NOT NULL DEFAULT '0',
+            tp3_filled TEXT NOT NULL DEFAULT '0',
+            breakeven_filled TEXT NOT NULL DEFAULT '0',
+            external_closed TEXT NOT NULL DEFAULT '0',
+            breakeven_armed INTEGER NOT NULL DEFAULT 0,
+            trailing_armed INTEGER NOT NULL DEFAULT 0,
+            trailing_peak TEXT,
+            status TEXT NOT NULL DEFAULT 'ACTIVE',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+    """)
+
+    db.execute("""
+        CREATE INDEX IF NOT EXISTS
+        unit13_backup_tp_position_index
+        ON unit13_backup_tp (
+            symbol,
+            position_side,
+            position_cycle_id,
+            status
+        )
+    """)
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS
+        unit13_backup_opening_fills (
+            exchange_order_id TEXT PRIMARY KEY,
+            backup_id TEXT NOT NULL,
+            cumulative_quantity TEXT NOT NULL,
+            cumulative_value TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+    """)
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS
+        unit13_backup_closing_fills (
+            exchange_order_id TEXT PRIMARY KEY,
+            backup_id TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            cumulative_quantity TEXT NOT NULL,
+            cumulative_value TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+    """)
     db.commit()
 
     return db
