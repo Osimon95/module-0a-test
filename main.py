@@ -15536,6 +15536,285 @@ def unit_13_proportional_distribution(
         in distribution.items()
         if quantity > 0
     }
+def unit_13_apply_confirmed_conversion(
+    lifecycle_id,
+    symbol,
+    position_side,
+    exchange_order_id,
+    cumulative_quantity,
+    cumulative_price,
+    quantity_step,
+    movement_type,
+):
+
+    D = unit_13_v4_D
+
+    symbol = str(symbol).upper()
+    side = str(position_side).upper()
+    order_id = str(exchange_order_id or "")
+
+    cumulative_qty = D(
+        cumulative_quantity
+    )
+
+    price = D(cumulative_price)
+
+    movement_type = str(
+        movement_type
+    ).upper()
+
+    if (
+        not order_id
+        or side not in ("LONG", "SHORT")
+        or movement_type not in (
+            "H1-C",
+            "H2-C",
+            "R1-C",
+            "R2-C",
+        )
+        or not cumulative_qty.is_finite()
+        or not price.is_finite()
+        or cumulative_qty <= 0
+        or price <= 0
+    ):
+        raise ValueError(
+            "INVALID CONFIRMED CONVERSION"
+        )
+
+    cumulative_value = (
+        cumulative_qty * price
+    )
+
+    now = int(time.time() * 1000)
+
+    db = unit_13_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        previous = db.execute("""
+            SELECT *
+            FROM unit13_closing_fills
+            WHERE symbol = ?
+              AND position_side = ?
+              AND exchange_order_id = ?
+        """, (
+            symbol,
+            side,
+            order_id,
+        )).fetchone()
+
+        if previous:
+
+            if (
+                previous["lifecycle_id"]
+                != lifecycle_id
+                or previous["movement_type"]
+                != movement_type
+            ):
+                raise RuntimeError(
+                    "CLOSURE IDENTITY MISMATCH"
+                )
+
+        previous_qty = (
+            D(previous["cumulative_quantity"])
+            if previous else D("0")
+        )
+
+        previous_value = (
+            D(previous["cumulative_value"])
+            if previous else D("0")
+        )
+
+        added_qty = (
+            cumulative_qty - previous_qty
+        )
+
+        added_value = (
+            cumulative_value - previous_value
+        )
+
+        if added_qty < 0:
+
+            raise RuntimeError(
+                "CLOSURE QUANTITY REGRESSION"
+            )
+
+        if added_qty == 0:
+
+            db.rollback()
+
+            return {
+                "status": "ALREADY_ACCOUNTED",
+                "closed_quantity": "0",
+                "distribution": {},
+            }
+
+        if added_value <= 0:
+
+            raise RuntimeError(
+                "INVALID CLOSURE FILL VALUE"
+            )
+
+        execution_price = (
+            added_value / added_qty
+        )
+
+        entries = db.execute("""
+            SELECT *
+            FROM unit13_logical_entries
+            WHERE lifecycle_id = ?
+              AND symbol = ?
+              AND position_side = ?
+              AND status = 'ACTIVE'
+            ORDER BY created_at, entry_id
+        """, (
+            lifecycle_id,
+            symbol,
+            side,
+        )).fetchall()
+
+        distribution = (
+            unit_13_proportional_distribution(
+                entries,
+                added_qty,
+                quantity_step,
+            )
+        )
+
+        for entry in entries:
+
+            entry_id = entry["entry_id"]
+
+            closed = distribution.get(
+                entry_id,
+                D("0"),
+            )
+
+            if closed == 0:
+                continue
+
+            remaining = (
+                D(entry["remaining_quantity"])
+                - closed
+            )
+
+            converted = (
+                D(entry["converted_quantity"])
+                + closed
+            )
+
+            status = (
+                "CLOSED"
+                if remaining == 0
+                else "ACTIVE"
+            )
+
+            db.execute("""
+                UPDATE unit13_logical_entries
+                SET remaining_quantity = ?,
+                    converted_quantity = ?,
+                    status = ?,
+                    updated_at = ?
+                WHERE entry_id = ?
+            """, (
+                str(remaining),
+                str(converted),
+                status,
+                now,
+                entry_id,
+            ))
+
+            movement_id = (
+                entry_id
+                + ":"
+                + order_id
+                + ":"
+                + movement_type
+                + ":"
+                + unit_13_amount(
+                    cumulative_qty
+                )
+            )
+
+            db.execute("""
+                INSERT INTO
+                    unit13_logical_movements (
+                        movement_id,
+                        entry_id,
+                        exchange_order_id,
+                        movement_type,
+                        quantity,
+                        execution_price,
+                        created_at
+                    )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (
+                movement_id,
+                entry_id,
+                order_id,
+                movement_type,
+                str(closed),
+                str(execution_price),
+                now,
+            ))
+
+        db.execute("""
+            INSERT INTO unit13_closing_fills (
+                symbol,
+                position_side,
+                exchange_order_id,
+                lifecycle_id,
+                movement_type,
+                cumulative_quantity,
+                cumulative_value,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (
+                symbol,
+                position_side,
+                exchange_order_id
+            )
+            DO UPDATE SET
+                cumulative_quantity =
+                    excluded.cumulative_quantity,
+                cumulative_value =
+                    excluded.cumulative_value,
+                updated_at =
+                    excluded.updated_at
+        """, (
+            symbol,
+            side,
+            order_id,
+            lifecycle_id,
+            movement_type,
+            str(cumulative_qty),
+            str(cumulative_value),
+            now,
+        ))
+
+        db.commit()
+
+        return {
+            "status": "CONVERSION_ACCOUNTED",
+            "closed_quantity": str(added_qty),
+            "distribution": {
+                key: str(value)
+                for key, value
+                in distribution.items()
+            },
+        }
+
+    except Exception:
+
+        db.rollback()
+        raise
+
+    finally:
+
+        db.close()
 def unit_13_cycle_id(position):
 
     symbol = str(
