@@ -16362,6 +16362,71 @@ def unit_13_logical_tp_details(
             outstanding["unallocated_quantity"],
 
     }
+def unit_13_logical_tp_signals(
+    details,
+    mark,
+):
+
+    D = unit_13_v4_D
+
+    mark = D(mark)
+
+    side = details["side"]
+
+    tp1_reached = (
+        details["q1"] > 0
+        and unit_13_target_reached(
+            side,
+            mark,
+            details["t1"],
+        )
+    )
+
+    tp2_reached = (
+        details["q2"] > 0
+        and unit_13_target_reached(
+            side,
+            mark,
+            details["t2"],
+        )
+    )
+
+    return {
+
+        "entry_id":
+            details["entry_id"],
+
+        "entry_stage":
+            details["entry_stage"],
+
+        "hedge_cycle":
+            details["hedge_cycle"],
+
+        "mark":
+            mark,
+
+        "tp1_reached":
+            tp1_reached,
+
+        "tp2_reached":
+            tp2_reached,
+
+        "tp1_quantity":
+            details["q1"],
+
+        "tp2_quantity":
+            details["q2"],
+
+        "tp3_quantity":
+            details["q3"],
+
+        "tp1_target":
+            details["t1"],
+
+        "tp2_target":
+            details["t2"],
+
+    }
 def unit_13_cycle_id(position):
 
     symbol = str(
