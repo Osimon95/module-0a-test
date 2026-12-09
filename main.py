@@ -16142,6 +16142,226 @@ def unit_13_logical_tp_outstanding(
     )
 
     return result
+def unit_13_logical_tp_details(
+    config,
+    entry,
+):
+
+    D = unit_13_v4_D
+
+    strategy = config.get("strategy", {})
+    precision = config.get("market_precision", {})
+
+    side = str(
+        entry["position_side"]
+    ).upper()
+
+    entry_price = D(
+        entry["entry_price"]
+    )
+
+    leverage = D(
+        entry["leverage"]
+    )
+
+    remaining = D(
+        entry["remaining_quantity"]
+    )
+
+    step = D(
+        precision["quantity_step"]
+    )
+
+    minimum = D(
+        precision["minimum_quantity"]
+    )
+
+    price_step = D(
+        precision["price_step"]
+    )
+
+    tp1_floor = D(
+        strategy.get(
+            "tp1_net_roi_floor_percent", 20
+        )
+    )
+
+    tp2_floor = D(
+        strategy.get(
+            "tp2_net_roi_floor_percent", 40
+        )
+    )
+
+    fee = D(
+        strategy.get(
+            "futures_taker_fee_percent", "0.08"
+        )
+    )
+
+    trail_ref = D(
+        strategy.get(
+            "tp3_trailing_reference_percent",
+            "0.20",
+        )
+    )
+
+    trail_min = D(
+        strategy.get(
+            "tp3_trailing_min_percent",
+            "0.10",
+        )
+    )
+
+    trail_max = D(
+        strategy.get(
+            "tp3_trailing_max_percent",
+            "0.40",
+        )
+    )
+
+    t1, t2 = unit_13_v4_targets(
+        entry_price,
+        leverage,
+        side,
+        price_step,
+        tp1_floor,
+        tp2_floor,
+        fee,
+    )
+
+    outstanding = (
+        unit_13_logical_tp_outstanding(
+            entry,
+            step,
+            minimum,
+        )
+    )
+
+    tp1_filled = D(
+        entry["tp1_filled"]
+    )
+
+    tp2_filled = D(
+        entry["tp2_filled"]
+    )
+
+    tp3_filled = D(
+        entry["tp3_filled"]
+    )
+
+    tp1_completed = (
+        unit_13_stage_completed(
+            D(entry["tp1_quantity"]),
+            tp1_filled,
+        )
+    )
+
+    tp2_completed = (
+        unit_13_stage_completed(
+            D(entry["tp2_quantity"]),
+            tp2_filled,
+        )
+    )
+
+    return {
+
+        "entry_id":
+            entry["entry_id"],
+
+        "lifecycle_id":
+            entry["lifecycle_id"],
+
+        "entry_stage":
+            entry["entry_stage"],
+
+        "hedge_cycle":
+            entry["hedge_cycle"],
+
+        "symbol":
+            entry["symbol"],
+
+        "side":
+            side,
+
+        "entry":
+            entry_price,
+
+        "leverage":
+            leverage,
+
+        "size":
+            remaining,
+
+        "step":
+            step,
+
+        "minimum":
+            minimum,
+
+        "price_step":
+            price_step,
+
+        "tp1_floor":
+            tp1_floor,
+
+        "tp2_floor":
+            tp2_floor,
+
+        "fee":
+            fee,
+
+        "q1":
+            outstanding["TP1"],
+
+        "q2":
+            outstanding["TP2"],
+
+        "q3":
+            outstanding["TP3"],
+
+        "t1":
+            t1,
+
+        "t2":
+            t2,
+
+        "tp1_filled":
+            tp1_filled,
+
+        "tp2_filled":
+            tp2_filled,
+
+        "tp3_filled":
+            tp3_filled,
+
+        "tp1_completed":
+            tp1_completed,
+
+        "tp2_completed":
+            tp2_completed,
+
+        "breakeven_armed":
+            bool(entry["breakeven_armed"]),
+
+        "trailing_armed":
+            bool(entry["trailing_armed"]),
+
+        "trailing_peak":
+            entry["trailing_peak"],
+
+        "trail_ref":
+            trail_ref,
+
+        "trail_min":
+            trail_min,
+
+        "trail_max":
+            trail_max,
+
+        "unallocated_quantity":
+            outstanding["unallocated_quantity"],
+
+    }
 def unit_13_cycle_id(position):
 
     symbol = str(
