@@ -19794,18 +19794,25 @@ def unit_14_backup_configuration(config):
         )
     )
 
+        hedge_cycles = Decimal(
+        os.getenv("HEDGE_CYCLES", "1").strip()
+    )
+
+    if (
+        not hedge_cycles.is_finite()
+        or hedge_cycles < 0
+        or hedge_cycles != hedge_cycles.to_integral_value()
+    ):
+        raise RuntimeError(
+            "HEDGE_CYCLES MUST BE A NONNEGATIVE INTEGER"
+        )
+
     return {
-
         "enabled": enabled,
-
-        "margin_percent":
-            margin_percent,
-
-        "buffer_percent":
-            buffer_percent,
-
-        "exposure_cap_percent":
-            exposure_cap,
+        "margin_percent": margin_percent,
+        "buffer_percent": buffer_percent,
+        "exposure_cap_percent": exposure_cap,
+        "hedge_cycles": int(hedge_cycles),
     }
 
 
