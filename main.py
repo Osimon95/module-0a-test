@@ -16581,6 +16581,29 @@ def unit_13_logical_executable_quantity(
         return D("0")
 
     return executable
+def unit_13_logical_order_records(
+    entry,
+    history,
+):
+
+    orders = unit_13_read_orders(
+        entry["symbol"],
+        entry["position_side"],
+        entry["entry_id"],
+    )
+
+    records = []
+
+    for order in orders:
+
+        reconciled = unit_13_reconcile_order(
+            order,
+            history,
+        )
+
+        records.append(reconciled)
+
+    return records
 def unit_13_cycle_id(position):
 
     symbol = str(
