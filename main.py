@@ -15406,6 +15406,136 @@ def unit_13_persist_logical_entry(
     finally:
 
         db.close()      
+def unit_13_proportional_distribution(
+    entries,
+    closed_quantity,
+    quantity_step,
+):
+
+    D = unit_13_v4_D
+
+    closed = D(closed_quantity)
+    step = D(quantity_step)
+
+    if (
+        not closed.is_finite()
+        or not step.is_finite()
+        or closed < 0
+        or step <= 0
+    ):
+        raise ValueError(
+            "INVALID CONVERSION QUANTITY"
+        )
+
+    if closed == 0:
+        return {}
+
+    if closed % step != 0:
+        raise RuntimeError(
+            "CONVERSION QUANTITY NOT STEP ALIGNED"
+        )
+
+    inventory = {}
+
+    for entry in entries:
+
+        entry_id = entry["entry_id"]
+
+        remaining = D(
+            entry["remaining_quantity"]
+        )
+
+        if (
+            not remaining.is_finite()
+            or remaining < 0
+            or remaining % step != 0
+        ):
+            raise RuntimeError(
+                "INVALID LOGICAL REMAINING QUANTITY"
+            )
+
+        if entry_id in inventory:
+            raise RuntimeError(
+                "DUPLICATE LOGICAL ENTRY"
+            )
+
+        if remaining > 0:
+
+            inventory[entry_id] = remaining
+
+    total = sum(
+        inventory.values(),
+        D("0"),
+    )
+
+    if closed > total:
+
+        raise RuntimeError(
+            "CONFIRMED CLOSURE EXCEEDS "
+            "LOGICAL INVENTORY"
+        )
+
+    distribution = {}
+    fractions = []
+
+    for entry_id, remaining in inventory.items():
+
+        exact = (
+            closed * remaining / total
+        )
+
+        allocated = unit_13_floor(
+            exact,
+            step,
+        )
+
+        distribution[entry_id] = allocated
+
+        fractions.append((
+            exact - allocated,
+            entry_id,
+        ))
+
+    outstanding = closed - sum(
+        distribution.values(),
+        D("0"),
+    )
+
+    fractions.sort(
+        key=lambda item: (
+            -item[0],
+            item[1],
+        )
+    )
+
+    for _, entry_id in fractions:
+
+        if outstanding == 0:
+            break
+
+        capacity = (
+            inventory[entry_id]
+            - distribution[entry_id]
+        )
+
+        if capacity >= step:
+
+            distribution[entry_id] += step
+
+            outstanding -= step
+
+    if outstanding != 0:
+
+        raise RuntimeError(
+            "PROPORTIONAL DISTRIBUTION INCOMPLETE"
+        )
+
+    return {
+        entry_id: quantity
+        for entry_id, quantity
+        in distribution.items()
+        if quantity > 0
+    }
 def unit_13_cycle_id(position):
 
     symbol = str(
