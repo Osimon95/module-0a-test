@@ -14908,6 +14908,66 @@ def unit_13_db():
         )
     """)
 
+        db.execute("""
+        CREATE TABLE IF NOT EXISTS unit13_logical_entries (
+            entry_id TEXT PRIMARY KEY,
+            lifecycle_id TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            position_side TEXT NOT NULL,
+            entry_stage TEXT NOT NULL,
+            hedge_cycle INTEGER NOT NULL DEFAULT 0,
+            opening_order_id TEXT NOT NULL,
+            entry_price TEXT NOT NULL,
+            leverage TEXT NOT NULL,
+            opened_quantity TEXT NOT NULL,
+            remaining_quantity TEXT NOT NULL,
+            tp1_quantity TEXT NOT NULL,
+            tp2_quantity TEXT NOT NULL,
+            tp3_quantity TEXT NOT NULL,
+            tp1_filled TEXT NOT NULL DEFAULT '0',
+            tp2_filled TEXT NOT NULL DEFAULT '0',
+            tp3_filled TEXT NOT NULL DEFAULT '0',
+            converted_quantity TEXT NOT NULL DEFAULT '0',
+            breakeven_armed INTEGER NOT NULL DEFAULT 0,
+            trailing_armed INTEGER NOT NULL DEFAULT 0,
+            trailing_peak TEXT,
+            status TEXT NOT NULL DEFAULT 'ACTIVE',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+    """)
+
+    db.execute("""
+        CREATE INDEX IF NOT EXISTS
+        unit13_logical_entry_index
+        ON unit13_logical_entries (
+            symbol,
+            position_side,
+            lifecycle_id,
+            status
+        )
+    """)
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS unit13_logical_movements (
+            movement_id TEXT PRIMARY KEY,
+            entry_id TEXT NOT NULL,
+            exchange_order_id TEXT NOT NULL,
+            movement_type TEXT NOT NULL,
+            quantity TEXT NOT NULL,
+            execution_price TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        )
+    """)
+
+    db.execute("""
+        CREATE INDEX IF NOT EXISTS
+        unit13_logical_movement_index
+        ON unit13_logical_movements (
+            entry_id,
+            exchange_order_id
+        )
+    """)
     db.commit()
 
     return db
