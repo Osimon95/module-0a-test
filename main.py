@@ -14937,6 +14937,78 @@ def unit_13_initialize_database():
 # 13.17 INDEPENDENT POSITION CYCLE IDENTITY
 # ============================================================
 
+def unit_13_register_logical_entry(
+    entry_id,
+    lifecycle_id,
+    symbol,
+    position_side,
+    entry_stage,
+    hedge_cycle,
+    opening_order_id,
+    entry_price,
+    confirmed_quantity,
+    leverage,
+    quantity_step,
+    minimum_quantity,
+    config,
+):
+
+    D = unit_13_v4_D
+
+    price = D(entry_price)
+    quantity = D(confirmed_quantity)
+    leverage = D(leverage)
+    step = D(quantity_step)
+    minimum = D(minimum_quantity)
+
+    if (
+        price <= 0
+        or quantity <= 0
+        or leverage <= 0
+        or step <= 0
+        or minimum <= 0
+    ):
+        raise ValueError(
+            "INVALID CONFIRMED LOGICAL ENTRY"
+        )
+
+    if not opening_order_id or not entry_id:
+        raise ValueError(
+            "MISSING CONFIRMED ENTRY IDENTITY"
+        )
+
+    side = str(position_side).upper()
+
+    if side not in ("LONG", "SHORT"):
+        raise ValueError(
+            "INVALID LOGICAL ENTRY SIDE"
+        )
+
+    strategy = config["strategy"]
+
+    allocation = unit_13_v4_allocation(
+        quantity,
+        step,
+        strategy["tp1_allocation_percent"],
+        strategy["tp2_allocation_percent"],
+        minimum,
+    )
+
+    return {
+        "entry_id": str(entry_id),
+        "lifecycle_id": str(lifecycle_id),
+        "symbol": str(symbol).upper(),
+        "position_side": side,
+        "entry_stage": str(entry_stage).upper(),
+        "hedge_cycle": int(hedge_cycle),
+        "opening_order_id": str(opening_order_id),
+        "entry_price": str(price),
+        "leverage": str(leverage),
+        "opened_quantity": str(quantity),
+        "remaining_quantity": str(quantity),
+        "allocation": allocation,
+        "status": "ACTIVE",
+    }
 def unit_13_cycle_id(position):
 
     symbol = str(
