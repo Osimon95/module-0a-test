@@ -16490,6 +16490,27 @@ def unit_13_read_logical_entries(
     finally:
 
         db.close()
+def unit_13_logical_inventory(
+    symbol,
+    position_side,
+    lifecycle_id=None,
+):
+
+    entries = unit_13_read_logical_entries(
+        symbol,
+        position_side,
+        lifecycle_id,
+    )
+
+    D = unit_13_v4_D
+
+    return sum(
+        (
+            D(entry["remaining_quantity"])
+            for entry in entries
+        ),
+        D("0"),
+    )
 def unit_13_cycle_id(position):
 
     symbol = str(
