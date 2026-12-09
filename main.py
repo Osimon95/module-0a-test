@@ -15143,6 +15143,338 @@ def unit_13_backup_confirmed_fill(
         "entry_price": price,
 
     }
+def unit_13_register_backup_fill(
+    fill,
+    position_cycle_id,
+    leverage,
+    config,
+):
+
+    D = unit_13_v4_D
+
+    strategy = config["strategy"]
+
+    precision = config["market_precision"]
+
+    step = D(
+        precision["quantity_step"]
+    )
+
+    minimum = D(
+        precision["minimum_quantity"]
+    )
+
+    leverage = D(leverage)
+
+    quantity = D(
+        fill["quantity"]
+    )
+
+    price = D(
+        fill["entry_price"]
+    )
+
+    if any(
+        not value.is_finite()
+        or value <= 0
+        for value in (
+            quantity,
+            price,
+            leverage,
+            step,
+            minimum,
+        )
+    ):
+
+        raise ValueError(
+            "INVALID BACKUP FILL DETAILS"
+        )
+
+    backup_id = unit_13_backup_identity(
+        fill["lifecycle_id"],
+        fill["symbol"],
+        fill["position_side"],
+        fill["backup_stage"],
+    )
+
+    order_id = fill["exchange_order_id"]
+
+    cumulative_value = quantity * price
+
+    now = int(time.time() * 1000)
+
+    db = unit_13_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        previous = db.execute(
+            """
+            SELECT *
+            FROM unit13_backup_opening_fills
+            WHERE exchange_order_id = ?
+            """,
+            (order_id,),
+        ).fetchone()
+
+        previous_quantity = D("0")
+
+        previous_value = D("0")
+
+        if previous is not None:
+
+            if previous["backup_id"] != backup_id:
+
+                raise RuntimeError(
+                    "BACKUP ORDER IDENTITY CONFLICT"
+                )
+
+            previous_quantity = D(
+                previous["cumulative_quantity"]
+            )
+
+            previous_value = D(
+                previous["cumulative_value"]
+            )
+
+        added_quantity = (
+            quantity - previous_quantity
+        )
+
+        added_value = (
+            cumulative_value - previous_value
+        )
+
+        if added_quantity < 0:
+
+            raise RuntimeError(
+                "BACKUP FILL QUANTITY REGRESSION"
+            )
+
+        if added_quantity == 0:
+
+            if added_value != 0:
+
+                raise RuntimeError(
+                    "BACKUP FILL PRICE CORRECTION REQUIRED"
+                )
+
+            db.rollback()
+
+            return {
+                "backup_id": backup_id,
+                "status": "ALREADY_REGISTERED",
+            }
+
+        if added_value <= 0:
+
+            raise RuntimeError(
+                "INVALID INCREMENTAL BACKUP VALUE"
+            )
+
+        existing = db.execute(
+            """
+            SELECT *
+            FROM unit13_backup_tp
+            WHERE backup_id = ?
+            """,
+            (backup_id,),
+        ).fetchone()
+
+        if existing is None:
+
+            opened = added_quantity
+
+            remaining = added_quantity
+
+            entry = (
+                added_value / added_quantity
+            )
+
+        else:
+
+            if (
+                existing["position_cycle_id"]
+                != position_cycle_id
+            ):
+
+                raise RuntimeError(
+                    "BACKUP POSITION CYCLE CONFLICT"
+                )
+
+            old_opened = D(
+                existing["opened_quantity"]
+            )
+
+            old_remaining = D(
+                existing["remaining_quantity"]
+            )
+
+            old_entry = D(
+                existing["entry_price"]
+            )
+
+            opened = (
+                old_opened + added_quantity
+            )
+
+            remaining = (
+                old_remaining + added_quantity
+            )
+
+            entry = (
+                old_opened * old_entry
+                + added_value
+            ) / opened
+
+        q1, q2, q3 = unit_13_v4_allocation(
+            opened,
+            step,
+            strategy["tp1_allocation_percent"],
+            strategy["tp2_allocation_percent"],
+            minimum=minimum,
+        )
+
+        if existing is None:
+
+            db.execute(
+                """
+                INSERT INTO unit13_backup_tp (
+                    backup_id,
+                    lifecycle_id,
+                    position_cycle_id,
+                    symbol,
+                    position_side,
+                    backup_stage,
+                    entry_price,
+                    leverage,
+                    opened_quantity,
+                    remaining_quantity,
+                    tp1_quantity,
+                    tp2_quantity,
+                    tp3_quantity,
+                    status,
+                    created_at,
+                    updated_at
+                )
+                VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?, ?, ?
+                )
+                """,
+                (
+                    backup_id,
+                    fill["lifecycle_id"],
+                    position_cycle_id,
+                    fill["symbol"],
+                    fill["position_side"],
+                    fill["backup_stage"],
+                    str(entry),
+                    str(leverage),
+                    str(opened),
+                    str(remaining),
+                    str(q1),
+                    str(q2),
+                    str(q3),
+                    "ACTIVE",
+                    now,
+                    now,
+                ),
+            )
+
+        else:
+
+            db.execute(
+                """
+                UPDATE unit13_backup_tp
+                SET
+                    entry_price = ?,
+                    opened_quantity = ?,
+                    remaining_quantity = ?,
+                    tp1_quantity = ?,
+                    tp2_quantity = ?,
+                    tp3_quantity = ?,
+                    status = 'ACTIVE',
+                    updated_at = ?
+                WHERE backup_id = ?
+                """,
+                (
+                    str(entry),
+                    str(opened),
+                    str(remaining),
+                    str(q1),
+                    str(q2),
+                    str(q3),
+                    now,
+                    backup_id,
+                ),
+            )
+
+        db.execute(
+            """
+            INSERT INTO
+            unit13_backup_opening_fills (
+                exchange_order_id,
+                backup_id,
+                cumulative_quantity,
+                cumulative_value,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(exchange_order_id)
+            DO UPDATE SET
+                cumulative_quantity =
+                    excluded.cumulative_quantity,
+                cumulative_value =
+                    excluded.cumulative_value,
+                updated_at =
+                    excluded.updated_at
+            """,
+            (
+                order_id,
+                backup_id,
+                str(quantity),
+                str(cumulative_value),
+                now,
+            ),
+        )
+
+        db.commit()
+
+        return {
+
+            "backup_id": backup_id,
+
+            "backup_stage":
+                fill["backup_stage"],
+
+            "status": "REGISTERED",
+
+            "entry_price": str(entry),
+
+            "opened_quantity": str(opened),
+
+            "remaining_quantity": str(remaining),
+
+            "tp1_quantity": str(q1),
+
+            "tp2_quantity": str(q2),
+
+            "tp3_quantity": str(q3),
+
+        }
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+        
 def unit_13_cycle_id(position):
 
     symbol = str(
