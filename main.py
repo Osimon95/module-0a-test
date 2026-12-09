@@ -16427,6 +16427,69 @@ def unit_13_logical_tp_signals(
             details["t2"],
 
     }
+def unit_13_read_logical_entries(
+    symbol,
+    position_side=None,
+    lifecycle_id=None,
+):
+
+    conditions = [
+        "symbol = ?",
+        "status = 'ACTIVE'",
+    ]
+
+    parameters = [
+        str(symbol).upper(),
+    ]
+
+    if position_side is not None:
+
+        conditions.append(
+            "position_side = ?"
+        )
+
+        parameters.append(
+            str(position_side).upper()
+        )
+
+    if lifecycle_id is not None:
+
+        conditions.append(
+            "lifecycle_id = ?"
+        )
+
+        parameters.append(
+            str(lifecycle_id)
+        )
+
+    db = unit_13_db()
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT *
+            FROM unit13_logical_entries
+            WHERE
+            """
+            + " AND ".join(conditions)
+            + """
+            ORDER BY created_at, entry_id
+            """,
+            tuple(parameters),
+        ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+            if unit_13_v4_D(
+                row["remaining_quantity"]
+            ) > 0
+        ]
+
+    finally:
+
+        db.close()
 def unit_13_cycle_id(position):
 
     symbol = str(
