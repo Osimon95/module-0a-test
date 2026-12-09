@@ -16073,6 +16073,75 @@ def unit_13_apply_logical_tp_fill(
     finally:
 
         db.close()
+def unit_13_logical_tp_outstanding(
+    entry,
+    quantity_step,
+    minimum_quantity,
+):
+
+    D = unit_13_v4_D
+
+    step = D(quantity_step)
+    minimum = D(minimum_quantity)
+
+    remaining = D(
+        entry["remaining_quantity"]
+    )
+
+    if step <= 0 or minimum <= 0:
+        raise ValueError(
+            "INVALID CONTRACT QUANTITY SPECIFICATION"
+        )
+
+    available = unit_13_floor(
+        max(D("0"), remaining),
+        step,
+    )
+
+    result = {}
+
+    for stage in ("tp1", "tp2"):
+
+        planned = D(
+            entry[stage + "_quantity"]
+        )
+
+        filled = D(
+            entry[stage + "_filled"]
+        )
+
+        outstanding = unit_13_floor(
+            min(
+                available,
+                max(
+                    D("0"),
+                    planned - filled,
+                ),
+            ),
+            step,
+        )
+
+        if outstanding < minimum:
+            outstanding = D("0")
+
+        result[stage.upper()] = outstanding
+
+        available -= outstanding
+
+    result["TP3"] = (
+        available
+        if available >= minimum
+        else D("0")
+    )
+
+    result["unallocated_quantity"] = (
+        remaining
+        - result["TP1"]
+        - result["TP2"]
+        - result["TP3"]
+    )
+
+    return result
 def unit_13_cycle_id(position):
 
     symbol = str(
