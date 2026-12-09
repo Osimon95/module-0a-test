@@ -14908,7 +14908,7 @@ def unit_13_db():
         )
     """)
 
-        db.execute("""
+    db.execute("""
         CREATE TABLE IF NOT EXISTS unit13_backup_tp (
             backup_id TEXT PRIMARY KEY,
             lifecycle_id TEXT NOT NULL,
