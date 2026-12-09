@@ -15032,6 +15032,117 @@ def unit_13_backup_identity(
     return hashlib.sha256(
         identity.encode("utf-8")
     ).hexdigest()[:32]
+def unit_13_backup_confirmed_fill(
+    record,
+    history,
+):
+
+    D = unit_13_v4_D
+
+    stage = str(
+        record.get("action", "")
+    ).upper()
+
+    if stage not in (
+        "B1", "B2", "B3", "B4", "B5"
+    ):
+        return None
+
+    if int(record.get("is_close", 0)):
+        return None
+
+    order_id = str(
+        record.get("exchange_order_id")
+        or ""
+    )
+
+    if not order_id:
+        return None
+
+    confirmed = D(
+        record.get("confirmed_filled")
+        or "0"
+    )
+
+    if confirmed <= 0:
+        return None
+
+    matches = []
+
+    for order in history:
+
+        history_id = str(
+            order.get("orderId")
+            or order.get("order_id")
+            or ""
+        )
+
+        if history_id != order_id:
+            continue
+
+        if str(
+            order.get("symbol", "")
+        ).upper() != str(
+            record["symbol"]
+        ).upper():
+            continue
+
+        quantity = D(
+            order.get("executedQty")
+            or order.get("filledQty")
+            or "0"
+        )
+
+        price = D(
+            order.get("avgPrice")
+            or order.get("averagePrice")
+            or order.get("priceAvg")
+            or "0"
+        )
+
+        if (
+            quantity.is_finite()
+            and price.is_finite()
+            and quantity > 0
+            and price > 0
+            and quantity == confirmed
+        ):
+
+            matches.append((
+                quantity,
+                price,
+            ))
+
+    if not matches:
+        return None
+
+    if len(set(matches)) != 1:
+        raise RuntimeError(
+            "CONFLICTING BACKUP FILL RECORDS"
+        )
+
+    quantity, price = matches[0]
+
+    return {
+
+        "exchange_order_id": order_id,
+
+        "lifecycle_id":
+            record["cycle_id"],
+
+        "symbol":
+            record["symbol"].upper(),
+
+        "position_side":
+            record["position_side"].upper(),
+
+        "backup_stage": stage,
+
+        "quantity": quantity,
+
+        "entry_price": price,
+
+    }
 def unit_13_cycle_id(position):
 
     symbol = str(
