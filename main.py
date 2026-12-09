@@ -28842,6 +28842,491 @@ print(
 # ============================================================
 
 
+
+ # ============================================================
+# UNIT 15 V7 RECONSTRUCTION
+# PART 1 OF 3
+# CONFIGURATION / SQLITE / SHARED INTERFACES
+# ============================================================
+
+import os as _u15_os
+import time as _u15_time
+import json as _u15_json
+import threading as _u15_thread
+import urllib.request as _u15_http
+import urllib.parse as _u15_url
+import urllib.error as _u15_error
+import sqlite3 as _u15_sql
+
+from decimal import Decimal as _U15_D
+from datetime import datetime as _U15_DT
+from datetime import timedelta as _U15_TD
+from zoneinfo import ZoneInfo as _U15_Zone
+from collections import Counter as _U15_Counter
+
+
+# ============================================================
+# EXISTING RENDER CONFIGURATION
+# ============================================================
+
+UNIT15_ENABLED = (
+    _u15_os.getenv(
+        'UNIT15_ENABLED', 'TRUE'
+    ).strip().upper() == 'TRUE'
+)
+
+UNIT15_8H_ENABLED = (
+    _u15_os.getenv(
+        'UNIT15_8H_ENABLED', 'TRUE'
+    ).strip().upper() == 'TRUE'
+)
+
+UNIT15_ON_DEMAND = (
+    _u15_os.getenv(
+        'UNIT15_ON_DEMAND_ENABLED', 'TRUE'
+    ).strip().upper() == 'TRUE'
+)
+
+UNIT15_STARTUP_NOTIFY = (
+    _u15_os.getenv(
+        'UNIT15_STARTUP_NOTIFY', 'TRUE'
+    ).strip().upper() == 'TRUE'
+)
+
+
+# ============================================================
+# REPORTING CONSTANTS
+# ============================================================
+
+_UNIT15_TZ = _U15_Zone('Africa/Lagos')
+
+_UNIT15_HISTORY = '/capi/v3/sim/order/history'
+
+_UNIT15_BALANCE = '/capi/v3/sim/balance'
+
+_UNIT15_SLOTS = (5, 13, 21)
+
+_UNIT15_CATCHUP_MINUTES = 120
+
+_UNIT15_POLL_SECONDS = 10
+
+_UNIT15_EQUITY_POLL_SECONDS = 300
+
+_UNIT15_LOCK = _u15_thread.Lock()
+
+_UNIT15_WORKER_LOCK = _u15_thread.Lock()
+
+_UNIT15_LAST_EQUITY_POLL = 0
+
+_UNIT15_LAST_REPORT = None
+
+_UNIT15_THREAD = None
+
+
+# ============================================================
+# INDEPENDENT PERSISTENT REPORTING DATABASE
+# PRESERVE EXISTING REPORTING HISTORY
+# ============================================================
+
+_UNIT15_DB_PATH = '/var/data/unit15_reporting.sqlite3'
+
+_UNIT15_DB_INIT_LOCK = _u15_thread.Lock()
+
+_UNIT15_DB_INITIALIZED = False
+
+
+# ============================================================
+# DECIMAL AND DATA NORMALIZATION
+# ============================================================
+
+def unit15_num(value):
+
+    if value is None or value == '':
+        return None
+
+    try:
+        number = _U15_D(str(value))
+        return number if number.is_finite() else None
+
+    except Exception:
+        return None
+
+
+def unit15_value(record, *names):
+
+    for name in names:
+
+        value = record.get(name)
+
+        if value is not None and value != '':
+            return value
+
+    return None
+
+
+def unit15_ms(value):
+
+    try:
+
+        number = int(_U15_D(str(value)))
+
+        if number < 100000000000:
+            number *= 1000
+
+        return number if number > 0 else None
+
+    except Exception:
+        return None
+
+
+def unit15_now():
+
+    return _U15_DT.now(_UNIT15_TZ)
+
+
+def unit15_now_ms():
+
+    return int(_u15_time.time() * 1000)
+
+
+# ============================================================
+# UNIVERSAL ACTIVE SYMBOL INTERFACE
+# NO HARDCODED BTC OR NEAR SYMBOL
+# ============================================================
+
+def unit15_active_symbols():
+
+    market_symbol, demo_symbol = (
+        unit_13_14_active_symbols()
+    )
+
+    return (
+        str(market_symbol).strip().upper(),
+        str(demo_symbol).strip().upper()
+    )
+
+
+def unit15_configuration_check():
+
+    market_symbol, demo_symbol = (
+        unit15_active_symbols()
+    )
+
+    print(
+        'UNIT 15 MARKET SYMBOL =',
+        market_symbol,
+        flush=True
+    )
+
+    print(
+        'UNIT 15 DEMO SYMBOL =',
+        demo_symbol,
+        flush=True
+    )
+
+    return bool(market_symbol and demo_symbol)
+
+
+# ============================================================
+# SHARED AUTHENTICATED EXCHANGE READ INTERFACE
+# ============================================================
+
+def unit15_get(path, query=''):
+
+    if isinstance(query, str):
+
+        params = _u15_url.parse_qsl(
+            query,
+            keep_blank_values=True
+        )
+
+    else:
+
+        params = query
+
+    return unit_13_v4_signed_request(
+        'GET',
+        path,
+        params or None
+    )
+
+
+# ============================================================
+# SQLITE CONNECTION AND ONE-TIME INITIALIZATION
+# ============================================================
+
+def unit15_db():
+
+    global _UNIT15_DB_INITIALIZED
+
+    directory = _u15_os.path.dirname(
+        _UNIT15_DB_PATH
+    )
+
+    if directory:
+
+        _u15_os.makedirs(
+            directory,
+            exist_ok=True
+        )
+
+    db = _u15_sql.connect(
+        _UNIT15_DB_PATH,
+        timeout=30,
+        isolation_level=None
+    )
+
+    try:
+
+        db.row_factory = _u15_sql.Row
+
+        db.execute(
+            'PRAGMA busy_timeout=30000'
+        )
+
+        with _UNIT15_DB_INIT_LOCK:
+
+            if not _UNIT15_DB_INITIALIZED:
+
+                db.execute(
+                    'PRAGMA journal_mode=WAL'
+                )
+
+                # Persistent runtime state.
+
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS
+                    unit15_runtime (
+                        state_key TEXT PRIMARY KEY,
+                        state_value TEXT,
+                        updated_at INTEGER NOT NULL
+                    )
+                """)
+
+                # Previously encountered symbols.
+
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS
+                    unit15_symbols (
+                        demo_symbol TEXT PRIMARY KEY,
+                        market_symbol TEXT,
+                        first_seen INTEGER NOT NULL,
+                        last_seen INTEGER NOT NULL
+                    )
+                """)
+
+                # Historical account equity.
+
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS
+                    unit15_equity (
+                        time_ms INTEGER PRIMARY KEY,
+                        equity TEXT NOT NULL,
+                        field TEXT NOT NULL
+                    )
+                """)
+
+                # Automatic and on-demand reports.
+
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS
+                    unit15_report_delivery (
+                        report_key TEXT PRIMARY KEY,
+                        report_hours INTEGER NOT NULL,
+                        notification TEXT NOT NULL,
+                        window_end INTEGER NOT NULL,
+                        state TEXT NOT NULL,
+                        attempts INTEGER NOT NULL DEFAULT 0,
+                        message_id TEXT,
+                        last_error TEXT,
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL
+                    )
+                """)
+
+                # Telegram command history.
+
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS
+                    unit15_commands (
+                        update_id INTEGER PRIMARY KEY,
+                        command TEXT NOT NULL,
+                        report_hours INTEGER NOT NULL,
+                        state TEXT NOT NULL,
+                        received_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL
+                    )
+                """)
+
+                # Persistent notification queue.
+
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS
+                    unit15_notifications (
+                        notification_id TEXT PRIMARY KEY,
+                        message TEXT NOT NULL,
+                        state TEXT NOT NULL,
+                        attempts INTEGER NOT NULL DEFAULT 0,
+                        message_id TEXT,
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL
+                    )
+                """)
+
+                _UNIT15_DB_INITIALIZED = True
+
+        return db
+
+    except Exception:
+
+        db.close()
+
+        raise
+
+
+# ============================================================
+# PERSISTENT RUNTIME STATE
+# ============================================================
+
+def unit15_state_get(key, default=None):
+
+    db = unit15_db()
+
+    try:
+
+        row = db.execute("""
+            SELECT state_value
+            FROM unit15_runtime
+            WHERE state_key = ?
+        """, (key,)).fetchone()
+
+        if row is None:
+            return default
+
+        return _u15_json.loads(
+            row['state_value']
+        )
+
+    finally:
+
+        db.close()
+
+
+def unit15_state_set(key, value):
+
+    db = unit15_db()
+
+    try:
+
+        db.execute("""
+            INSERT INTO unit15_runtime (
+                state_key,
+                state_value,
+                updated_at
+            )
+            VALUES (?, ?, ?)
+
+            ON CONFLICT(state_key)
+            DO UPDATE SET
+                state_value = excluded.state_value,
+                updated_at = excluded.updated_at
+        """, (
+            key,
+            _u15_json.dumps(
+                value,
+                default=str
+            ),
+            unit15_now_ms()
+        ))
+
+    finally:
+
+        db.close()
+
+    return value
+
+
+# ============================================================
+# PERSISTENT MULTI-SYMBOL REGISTRATION
+# ============================================================
+
+def unit15_register_symbol():
+
+    market, demo = unit15_active_symbols()
+
+    if not demo:
+        return None
+
+    now = unit15_now_ms()
+
+    db = unit15_db()
+
+    try:
+
+        db.execute("""
+            INSERT INTO unit15_symbols (
+                demo_symbol,
+                market_symbol,
+                first_seen,
+                last_seen
+            )
+            VALUES (?, ?, ?, ?)
+
+            ON CONFLICT(demo_symbol)
+            DO UPDATE SET
+                market_symbol = excluded.market_symbol,
+                last_seen = excluded.last_seen
+        """, (
+            demo,
+            market,
+            now,
+            now
+        ))
+
+    finally:
+
+        db.close()
+
+    return demo
+
+
+def unit15_registered_symbols():
+
+    unit15_register_symbol()
+
+    db = unit15_db()
+
+    try:
+
+        rows = db.execute("""
+            SELECT demo_symbol
+            FROM unit15_symbols
+            ORDER BY first_seen
+        """).fetchall()
+
+        return [
+            row['demo_symbol']
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# END UNIT 15 V7
+# END PART 1 OF 3
+#
+# NEXT:
+# EXCHANGE ORDER HISTORY
+# EQUITY SNAPSHOTS
+# LONG AND SHORT ACCOUNTING
+# PROFIT AND LOSS REPORT GENERATION
+# ============================================================
+
+
+
 # ============================================================
 # COMPLETE UNIT 15 V6 REPLACEMENT
 # PART 1 OF 3
