@@ -16511,6 +16511,76 @@ def unit_13_logical_inventory(
         ),
         D("0"),
     )
+def unit_13_logical_executable_quantity(
+    entry,
+    stage,
+    exchange_position_size,
+    entry_reserved_quantity,
+    side_reserved_quantity,
+    quantity_step,
+    minimum_quantity,
+):
+
+    D = unit_13_v4_D
+
+    stage = str(stage).upper()
+
+    if stage not in (
+        "TP1",
+        "TP2",
+        "TP3",
+        "BE-C",
+    ):
+        raise ValueError(
+            "INVALID LOGICAL TP STAGE"
+        )
+
+    remaining = D(
+        entry["remaining_quantity"]
+    )
+
+    entry_available = max(
+        D("0"),
+        remaining
+        - D(entry_reserved_quantity),
+    )
+
+    exchange_available = max(
+        D("0"),
+        D(exchange_position_size)
+        - D(side_reserved_quantity),
+    )
+
+    if stage == "BE-C":
+
+        target = remaining
+
+    else:
+
+        outstanding = (
+            unit_13_logical_tp_outstanding(
+                entry,
+                quantity_step,
+                minimum_quantity,
+            )
+        )
+
+        target = outstanding[stage]
+
+    executable = unit_13_floor(
+        min(
+            target,
+            entry_available,
+            exchange_available,
+        ),
+        D(quantity_step),
+    )
+
+    if executable < D(minimum_quantity):
+
+        return D("0")
+
+    return executable
 def unit_13_cycle_id(position):
 
     symbol = str(
