@@ -18199,7 +18199,6 @@ def unit_13_execute_stage(
 
     return outcome
 
-
 def unit_13_stage_executable_quantity(
     planned,
     confirmed,
@@ -18208,13 +18207,31 @@ def unit_13_stage_executable_quantity(
     step,
 ):
 
-    return unit_13_remaining_quantity(
-        planned,
-        confirmed,
-        active_size,
-        step,
+    D = unit_13_v4_D
+
+    planned = D(planned)
+    confirmed = D(confirmed)
+    unresolved = D(unresolved)
+    active_size = D(active_size)
+    step = D(step)
+
+    outstanding = max(
+        D("0"),
+        planned - confirmed - unresolved,
     )
 
+    available = max(
+        D("0"),
+        active_size - unresolved,
+    )
+
+    return unit_13_floor(
+        min(
+            outstanding,
+            available,
+        ),
+        step,
+    )
 
 # ============================================================
 # 13.35 PERSISTENT TP EXECUTION ACTIVATION
