@@ -15815,6 +15815,264 @@ def unit_13_apply_confirmed_conversion(
     finally:
 
         db.close()
+def unit_13_apply_logical_tp_fill(
+    entry_id,
+    exchange_order_id,
+    stage,
+    cumulative_quantity,
+    cumulative_price,
+):
+
+    D = unit_13_v4_D
+
+    stage = str(stage).upper()
+    order_id = str(exchange_order_id or "")
+    quantity = D(cumulative_quantity)
+    price = D(cumulative_price)
+
+    stage_fields = {
+        "TP1": "tp1_filled",
+        "TP2": "tp2_filled",
+        "TP3": "tp3_filled",
+        "BE-C": None,
+    }
+
+    if (
+        stage not in stage_fields
+        or not order_id
+        or not quantity.is_finite()
+        or not price.is_finite()
+        or quantity <= 0
+        or price <= 0
+    ):
+        raise ValueError(
+            "INVALID CONFIRMED LOGICAL TP FILL"
+        )
+
+    now = int(time.time() * 1000)
+
+    db = unit_13_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        entry = db.execute("""
+            SELECT *
+            FROM unit13_logical_entries
+            WHERE entry_id = ?
+        """, (
+            entry_id,
+        )).fetchone()
+
+        if entry is None:
+            raise RuntimeError(
+                "LOGICAL TP ENTRY NOT FOUND"
+            )
+
+        previous = db.execute("""
+            SELECT *
+            FROM unit13_closing_fills
+            WHERE symbol = ?
+              AND position_side = ?
+              AND exchange_order_id = ?
+        """, (
+            entry["symbol"],
+            entry["position_side"],
+            order_id,
+        )).fetchone()
+
+        movement_type = (
+            stage + ":" + entry_id
+        )
+
+        if previous and (
+            previous["movement_type"]
+            != movement_type
+            or previous["lifecycle_id"]
+            != entry["lifecycle_id"]
+        ):
+            raise RuntimeError(
+                "LOGICAL TP ORDER IDENTITY MISMATCH"
+            )
+
+        previous_qty = (
+            D(previous["cumulative_quantity"])
+            if previous else D("0")
+        )
+
+        previous_value = (
+            D(previous["cumulative_value"])
+            if previous else D("0")
+        )
+
+        cumulative_value = quantity * price
+
+        added_qty = quantity - previous_qty
+
+        added_value = (
+            cumulative_value - previous_value
+        )
+
+        if added_qty < 0:
+            raise RuntimeError(
+                "LOGICAL TP QUANTITY REGRESSION"
+            )
+
+        if added_qty == 0:
+
+            db.rollback()
+
+            return {
+                "status": "ALREADY_ACCOUNTED",
+                "closed_quantity": "0",
+            }
+
+        remaining = D(
+            entry["remaining_quantity"]
+        )
+
+        if added_qty > remaining:
+            raise RuntimeError(
+                "TP FILL EXCEEDS LOGICAL INVENTORY"
+            )
+
+        if added_value <= 0:
+            raise RuntimeError(
+                "INVALID LOGICAL TP FILL VALUE"
+            )
+
+        remaining -= added_qty
+
+        execution_price = (
+            added_value / added_qty
+        )
+
+        tp1 = D(entry["tp1_filled"])
+        tp2 = D(entry["tp2_filled"])
+        tp3 = D(entry["tp3_filled"])
+
+        if stage == "TP1":
+            tp1 += added_qty
+
+        elif stage == "TP2":
+            tp2 += added_qty
+
+        elif stage == "TP3":
+            tp3 += added_qty
+
+        status = (
+            "CLOSED"
+            if remaining == 0
+            else "ACTIVE"
+        )
+
+        db.execute("""
+            UPDATE unit13_logical_entries
+            SET remaining_quantity = ?,
+                tp1_filled = ?,
+                tp2_filled = ?,
+                tp3_filled = ?,
+                status = ?,
+                updated_at = ?
+            WHERE entry_id = ?
+        """, (
+            str(remaining),
+            str(tp1),
+            str(tp2),
+            str(tp3),
+            status,
+            now,
+            entry_id,
+        ))
+
+        db.execute("""
+            INSERT INTO unit13_closing_fills (
+                symbol,
+                position_side,
+                exchange_order_id,
+                lifecycle_id,
+                movement_type,
+                cumulative_quantity,
+                cumulative_value,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (
+                symbol,
+                position_side,
+                exchange_order_id
+            )
+            DO UPDATE SET
+                cumulative_quantity =
+                    excluded.cumulative_quantity,
+                cumulative_value =
+                    excluded.cumulative_value,
+                updated_at =
+                    excluded.updated_at
+        """, (
+            entry["symbol"],
+            entry["position_side"],
+            order_id,
+            entry["lifecycle_id"],
+            movement_type,
+            str(quantity),
+            str(cumulative_value),
+            now,
+        ))
+
+        movement_id = (
+            entry_id
+            + ":"
+            + order_id
+            + ":"
+            + stage
+            + ":"
+            + unit_13_amount(quantity)
+        )
+
+        db.execute("""
+            INSERT INTO unit13_logical_movements (
+                movement_id,
+                entry_id,
+                exchange_order_id,
+                movement_type,
+                quantity,
+                execution_price,
+                created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            movement_id,
+            entry_id,
+            order_id,
+            stage,
+            str(added_qty),
+            str(execution_price),
+            now,
+        ))
+
+        db.commit()
+
+        return {
+            "entry_id": entry_id,
+            "stage": stage,
+            "closed_quantity": str(added_qty),
+            "remaining_quantity": str(remaining),
+            "tp1_filled": str(tp1),
+            "tp2_filled": str(tp2),
+            "tp3_filled": str(tp3),
+            "status": status,
+        }
+
+    except Exception:
+
+        db.rollback()
+        raise
+
+    finally:
+
+        db.close()
 def unit_13_cycle_id(position):
 
     symbol = str(
