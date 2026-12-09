@@ -15475,6 +15475,80 @@ def unit_13_register_backup_fill(
 
         db.close()
         
+def unit_13_backup_tp_quantities(
+    backup,
+    quantity_step,
+    minimum_quantity,
+):
+
+    D = unit_13_v4_D
+
+    step = D(quantity_step)
+
+    minimum = D(minimum_quantity)
+
+    remaining = D(
+        backup["remaining_quantity"]
+    )
+
+    if (
+        step <= 0
+        or minimum <= 0
+        or remaining < 0
+    ):
+
+        raise ValueError(
+            "INVALID BACKUP TP QUANTITY"
+        )
+
+    available = unit_13_floor(
+        remaining,
+        step,
+    )
+
+    quantities = {}
+
+    for stage in ("tp1", "tp2", "tp3"):
+
+        planned = D(
+            backup[stage + "_quantity"]
+        )
+
+        filled = D(
+            backup[stage + "_filled"]
+        )
+
+        outstanding = max(
+            D("0"),
+            planned - filled,
+        )
+
+        executable = unit_13_floor(
+            min(
+                outstanding,
+                available,
+            ),
+            step,
+        )
+
+        if executable < minimum:
+
+            executable = D("0")
+
+        quantities[stage.upper()] = (
+            executable
+        )
+
+        available -= executable
+
+    quantities["unallocated"] = (
+        remaining
+        - quantities["TP1"]
+        - quantities["TP2"]
+        - quantities["TP3"]
+    )
+
+    return quantities
 def unit_13_cycle_id(position):
 
     symbol = str(
