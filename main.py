@@ -29326,6 +29326,1291 @@ def unit15_registered_symbols():
 # ============================================================
 
 
+# ============================================================
+# UNIT 15 V7 RECONSTRUCTION
+# PART 2 OF 3
+# HISTORY / EQUITY / PERFORMANCE REPORTING
+# ============================================================
+
+
+def unit15_history(demo_symbol=None):
+    if demo_symbol is None:
+        _, demo_symbol = unit15_active_symbols()
+
+    demo_symbol = str(demo_symbol).strip().upper()
+    orders = {}
+    complete = False
+    previous_page = None
+
+    for page in range(20):
+        query = _u15_url.urlencode({
+            'symbol': demo_symbol,
+            'limit': 1000,
+            'page': page
+        })
+
+        batch = unit15_get(_UNIT15_HISTORY, query)
+
+        if not isinstance(batch, list):
+            raise RuntimeError(
+                'UNIT 15 HISTORY RESPONSE INVALID'
+            )
+
+        page_ids = []
+
+        for order in batch:
+            if not isinstance(order, dict):
+                continue
+
+            oid = unit15_value(
+                order, 'orderId', 'id', 'clientOrderId'
+            )
+
+            if oid is None:
+                continue
+
+            oid = str(oid)
+
+            symbol = str(
+                order.get('symbol') or demo_symbol
+            ).upper()
+
+            if symbol != demo_symbol:
+                continue
+
+            key = (symbol, oid)
+            page_ids.append(key)
+
+            record = dict(order)
+            record['symbol'] = symbol
+
+            old = orders.get(key)
+
+            if old is None:
+                orders[key] = record
+                continue
+
+            old_qty = unit15_num(unit15_value(
+                old, 'executedQty', 'filledQty', 'filledSize'
+            )) or _U15_D(0)
+
+            new_qty = unit15_num(unit15_value(
+                record, 'executedQty', 'filledQty', 'filledSize'
+            )) or _U15_D(0)
+
+            old_time = unit15_ms(unit15_value(
+                old, 'updateTime', 'updatedAt', 'createdTime'
+            )) or 0
+
+            new_time = unit15_ms(unit15_value(
+                record, 'updateTime', 'updatedAt', 'createdTime'
+            )) or 0
+
+            if (new_qty, new_time) >= (old_qty, old_time):
+                orders[key] = record
+
+        signature = tuple(sorted(page_ids))
+
+        if len(batch) < 1000:
+            complete = True
+            break
+
+        if signature == previous_page:
+            print(
+                'UNIT 15 REPEATED HISTORY PAGE =',
+                page, flush=True
+            )
+            break
+
+        previous_page = signature
+
+    print('UNIT 15 HISTORY SYMBOL =', demo_symbol, flush=True)
+    print('UNIT 15 HISTORY RECORDS =', len(orders), flush=True)
+    print('UNIT 15 HISTORY COMPLETE =', complete, flush=True)
+
+    return list(orders.values()), complete
+
+
+# ============================================================
+# MULTI-SYMBOL ORDER HISTORY
+# ============================================================
+
+def unit15_all_history():
+    combined = []
+    complete = True
+    failures = {}
+
+    symbols = unit15_registered_symbols()
+
+    for symbol in symbols:
+        try:
+            orders, verified = unit15_history(symbol)
+
+            combined.extend(orders)
+
+            if not verified:
+                complete = False
+
+        except Exception as exc:
+            complete = False
+            failures[symbol] = str(exc)
+
+            print(
+                'UNIT 15 SYMBOL HISTORY ERROR =',
+                symbol, type(exc).__name__,
+                flush=True
+            )
+
+    return {
+        'orders': combined,
+        'complete': complete,
+        'symbols': symbols,
+        'failures': failures
+    }
+
+
+# ============================================================
+# PERSISTENT EQUITY SNAPSHOTS
+# ============================================================
+
+def unit15_save_equity(equity, field, time_ms=None):
+    if time_ms is None:
+        time_ms = unit15_now_ms()
+
+    equity = unit15_num(equity)
+
+    if equity is None or equity < 0:
+        raise ValueError('UNIT 15 INVALID EQUITY')
+
+    db = unit15_db()
+
+    try:
+        db.execute("""
+            INSERT OR REPLACE INTO unit15_equity (
+                time_ms, equity, field
+            )
+            VALUES (?, ?, ?)
+        """, (
+            int(time_ms), str(equity), str(field)
+        ))
+
+    finally:
+        db.close()
+
+    return {
+        'time_ms': int(time_ms),
+        'equity': equity,
+        'field': str(field)
+    }
+
+
+def unit15_equity_boundary(boundary_ms, tolerance_ms=360000):
+    db = unit15_db()
+
+    try:
+        row = db.execute("""
+            SELECT time_ms, equity, field
+            FROM unit15_equity
+            WHERE time_ms BETWEEN ? AND ?
+            ORDER BY ABS(time_ms - ?)
+            LIMIT 1
+        """, (
+            boundary_ms - tolerance_ms,
+            boundary_ms + tolerance_ms,
+            boundary_ms
+        )).fetchone()
+
+        if row is None:
+            return None
+
+        return {
+            'time_ms': row['time_ms'],
+            'equity': _U15_D(row['equity']),
+            'field': row['field']
+        }
+
+    finally:
+        db.close()
+
+
+# ============================================================
+# PERSISTENT REPORT DELIVERY RECORDS
+# ============================================================
+
+def unit15_register_report(
+    report_key, hours, notification, window_end
+):
+    now = unit15_now_ms()
+    db = unit15_db()
+
+    try:
+        db.execute("""
+            INSERT OR IGNORE INTO unit15_report_delivery (
+                report_key,
+                report_hours,
+                notification,
+                window_end,
+                state,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, 'PENDING', ?, ?)
+        """, (
+            report_key,
+            int(hours),
+            notification,
+            int(window_end),
+            now,
+            now
+        ))
+
+    finally:
+        db.close()
+
+    return report_key
+
+
+def unit15_report_record(report_key):
+    db = unit15_db()
+
+    try:
+        row = db.execute("""
+            SELECT *
+            FROM unit15_report_delivery
+            WHERE report_key = ?
+        """, (report_key,)).fetchone()
+
+        return dict(row) if row is not None else None
+
+    finally:
+        db.close()
+
+
+def unit15_report_delivered(report_key):
+    record = unit15_report_record(report_key)
+
+    return bool(
+        record and record['state'] == 'DELIVERED'
+    )
+
+
+def unit15_update_delivery(
+    report_key, delivered, message_id=None, error=None
+):
+    db = unit15_db()
+
+    try:
+        db.execute("""
+            UPDATE unit15_report_delivery
+            SET
+                state = ?,
+                attempts = attempts + 1,
+                message_id = COALESCE(?, message_id),
+                last_error = ?,
+                updated_at = ?
+            WHERE report_key = ?
+            AND state != 'DELIVERED'
+        """, (
+            'DELIVERED' if delivered else 'PENDING',
+            message_id,
+            error,
+            unit15_now_ms(),
+            report_key
+        ))
+
+    finally:
+        db.close()
+
+
+# ============================================================
+# PERSISTENT TELEGRAM COMMAND RECORDS
+# ============================================================
+
+def unit15_store_command(update_id, command, hours):
+    now = unit15_now_ms()
+    db = unit15_db()
+
+    try:
+        db.execute("""
+            INSERT OR IGNORE INTO unit15_commands (
+                update_id,
+                command,
+                report_hours,
+                state,
+                received_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, 'PENDING', ?, ?)
+        """, (
+            int(update_id),
+            command,
+            int(hours),
+            now,
+            now
+        ))
+
+    finally:
+        db.close()
+
+
+def unit15_pending_commands():
+    db = unit15_db()
+
+    try:
+        rows = db.execute("""
+            SELECT *
+            FROM unit15_commands
+            WHERE state = 'PENDING'
+            ORDER BY update_id
+        """).fetchall()
+
+        return [dict(row) for row in rows]
+
+    finally:
+        db.close()
+
+
+def unit15_complete_command(update_id):
+    db = unit15_db()
+
+    try:
+        db.execute("""
+            UPDATE unit15_commands
+            SET
+                state = 'DELIVERED',
+                updated_at = ?
+            WHERE update_id = ?
+        """, (
+            unit15_now_ms(),
+            int(update_id)
+        ))
+
+    finally:
+        db.close()
+
+
+# ============================================================
+# PERSISTENT NOTIFICATION QUEUE
+# CONFIGURATION AND EXECUTION NOTIFICATIONS
+# ============================================================
+
+def unit15_queue_notification(notification_id, message):
+    now = unit15_now_ms()
+    db = unit15_db()
+
+    try:
+        db.execute("""
+            INSERT OR IGNORE INTO unit15_notifications (
+                notification_id,
+                message,
+                state,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, 'PENDING', ?, ?)
+        """, (
+            str(notification_id),
+            str(message),
+            now,
+            now
+        ))
+
+    finally:
+        db.close()
+
+    return notification_id
+
+
+def unit15_pending_notifications():
+    db = unit15_db()
+
+    try:
+        rows = db.execute("""
+            SELECT *
+            FROM unit15_notifications
+            WHERE state = 'PENDING'
+            ORDER BY created_at
+        """).fetchall()
+
+        return [dict(row) for row in rows]
+
+    finally:
+        db.close()
+
+
+def unit15_update_notification(
+    notification_id, delivered, message_id=None
+):
+    db = unit15_db()
+
+    try:
+        db.execute("""
+            UPDATE unit15_notifications
+            SET
+                state = ?,
+                attempts = attempts + 1,
+                message_id = COALESCE(?, message_id),
+                updated_at = ?
+            WHERE notification_id = ?
+            AND state != 'DELIVERED'
+        """, (
+            'DELIVERED' if delivered else 'PENDING',
+            message_id,
+            unit15_now_ms(),
+            str(notification_id)
+        ))
+
+    finally:
+        db.close()
+
+
+# ============================================================
+# EXCHANGE ORDER NORMALIZATION
+# CONFIRMED FULL AND PARTIAL FILLS
+# ============================================================
+
+def unit15_parse_order(order):
+    D = _U15_D
+
+    status = str(unit15_value(
+        order, 'status', 'state', 'orderStatus'
+    ) or '').upper()
+
+    qty = unit15_num(unit15_value(
+        order,
+        'executedQty',
+        'filledQty',
+        'filledSize',
+        'executedQuantity',
+        'dealSize'
+    ))
+
+    if qty is None or qty <= 0:
+        return None, 'NO_CONFIRMED_FILL'
+
+    price = unit15_num(unit15_value(
+        order,
+        'avgPrice',
+        'averagePrice',
+        'fillPrice',
+        'priceAvg',
+        'executedPrice'
+    ))
+
+    if price is None or price <= 0:
+        return None, 'INVALID_PRICE'
+
+    ts = unit15_ms(unit15_value(
+        order,
+        'lastFillTime',
+        'fillTime',
+        'updateTime',
+        'updatedAt',
+        'createdTime',
+        'createTime',
+        'cTime',
+        'ctime',
+        'createdAt',
+        'timestamp',
+        'time'
+    ))
+
+    if ts is None:
+        return None, 'INVALID_TIMESTAMP'
+
+    oid = unit15_value(
+        order,
+        'orderId',
+        'id',
+        'clientOrderId',
+        'newClientOrderId'
+    )
+
+    if oid is None:
+        return None, 'MISSING_ORDER_ID'
+
+    symbol = str(
+        order.get('symbol') or ''
+    ).strip().upper()
+
+    if not symbol:
+        return None, 'MISSING_SYMBOL'
+
+    side = str(unit15_value(
+        order, 'side', 'orderSide'
+    ) or '').upper()
+
+    direction = str(unit15_value(
+        order, 'positionSide', 'holdSide', 'posSide'
+    ) or '').upper()
+
+    action = str(unit15_value(
+        order, 'tradeSide', 'tradeType', 'offset'
+    ) or '').upper()
+
+    if (
+        direction in ('LONG', 'SHORT')
+        and action not in ('OPEN', 'CLOSE')
+        and side in ('BUY', 'SELL')
+    ):
+        action = (
+            'OPEN'
+            if (direction == 'LONG') == (side == 'BUY')
+            else 'CLOSE'
+        )
+
+    if (
+        direction not in ('LONG', 'SHORT')
+        or action not in ('OPEN', 'CLOSE')
+    ):
+        return None, 'UNRESOLVED_DIRECTION'
+
+    fully_filled = status in (
+        'FILLED',
+        'FULLY_FILLED',
+        'FULL_FILLED',
+        'FULLFILL'
+    )
+
+    client_id = str(unit15_value(
+        order,
+        'clientOrderId',
+        'newClientOrderId',
+        'clientOid'
+    ) or '')
+
+    return {
+        'id': str(oid),
+        'client_id': client_id,
+        'symbol': symbol,
+        'time': ts,
+        'qty': qty,
+        'price': price,
+        'direction': direction,
+        'action': action,
+        'status': status,
+        'fully_filled': fully_filled,
+        'partial_fill': not fully_filled
+    }, None
+
+
+# ============================================================
+# UNIVERSAL CONTRACT MULTIPLIER
+# ============================================================
+
+def unit15_contract_multiplier(symbol):
+    config = FRESH_RECONSTRUCTION_CONFIG
+
+    exchange = config.get('exchange', {})
+
+    active = str(
+        exchange.get('demo_order_symbol', '')
+    ).upper()
+
+    if symbol == active:
+        precision = config.get('market_precision', {})
+
+        multiplier = unit15_num(
+            precision.get('contract_multiplier')
+        )
+
+        if multiplier is not None and multiplier > 0:
+            unit15_state_set(
+                'MULTIPLIER:' + symbol,
+                str(multiplier)
+            )
+
+            return multiplier
+
+    saved = unit15_state_get(
+        'MULTIPLIER:' + symbol, None
+    )
+
+    multiplier = unit15_num(saved)
+
+    if multiplier is not None and multiplier > 0:
+        return multiplier
+
+    return None
+
+
+# ============================================================
+# TRADING PERFORMANCE ANALYSIS
+# INDEPENDENT LONG AND SHORT ACCOUNTING
+# FRACTIONAL QUANTITIES PRESERVED
+# ============================================================
+
+def unit15_analyze(
+    orders, history_complete, start_ms, end_ms
+):
+    D = _U15_D
+
+    reasons = _U15_Counter()
+    normalized = {}
+
+    for order in orders:
+        if not isinstance(order, dict):
+            reasons['INVALID_RECORD'] += 1
+            continue
+
+        fill, error = unit15_parse_order(order)
+
+        if fill is None:
+            reasons[error] += 1
+            continue
+
+        key = (fill['symbol'], fill['id'])
+
+        previous = normalized.get(key)
+
+        if (
+            previous is None
+            or (fill['qty'], fill['time'])
+            >= (previous['qty'], previous['time'])
+        ):
+            normalized[key] = fill
+
+    fills = sorted(
+        normalized.values(),
+        key=lambda x: (x['time'], x['id'])
+    )
+
+    positions = {}
+    cycles = []
+    unmatched = 0
+
+    unknown_multiplier = set()
+    multipliers = {}
+    symbol_results = {}
+
+    realized_window = D(0)
+
+    window_fills = 0
+    window_full = 0
+    window_partial = 0
+
+    for fill in fills:
+        if fill['time'] >= end_ms:
+            continue
+
+        symbol = fill['symbol']
+        direction = fill['direction']
+
+        key = (symbol, direction)
+
+        qty = fill['qty']
+        price = fill['price']
+
+        inside_window = (
+            start_ms <= fill['time'] < end_ms
+        )
+
+        if inside_window:
+            window_fills += 1
+
+            if fill['fully_filled']:
+                window_full += 1
+            else:
+                window_partial += 1
+
+        if symbol not in multipliers:
+            multipliers[symbol] = (
+                unit15_contract_multiplier(symbol)
+            )
+
+        multiplier = multipliers[symbol]
+
+        if multiplier is None:
+            unknown_multiplier.add(symbol)
+
+        if key not in positions:
+            positions[key] = {
+                'qty': D(0),
+                'cost': D(0),
+                'pnl': D(0),
+                'unknown': False
+            }
+
+        p = positions[key]
+
+        # OPEN POSITION OR INCREASE POSITION.
+
+        if fill['action'] == 'OPEN':
+            p['qty'] += qty
+            p['cost'] += qty * price
+            continue
+
+        # UNMATCHED CLOSE RECORD.
+
+        if p['qty'] <= 0 or qty > p['qty']:
+            unmatched += 1
+
+            p['unknown'] = True
+            p['qty'] = D(0)
+            p['cost'] = D(0)
+            p['pnl'] = D(0)
+
+            continue
+
+        average = p['cost'] / p['qty']
+
+        # LONG AND SHORT GROSS P&L.
+
+        raw_pnl = (
+            (price - average) * qty
+            if direction == 'LONG'
+            else (average - price) * qty
+        )
+
+        if multiplier is None:
+            pnl = None
+            p['unknown'] = True
+
+        else:
+            pnl = raw_pnl * multiplier
+            p['pnl'] += pnl
+
+            if inside_window and not p['unknown']:
+                realized_window += pnl
+
+        # UPDATE REMAINING POSITION.
+
+        p['qty'] -= qty
+        p['cost'] -= average * qty
+
+        # COMPLETE POSITION CYCLE.
+
+        if p['qty'] == 0:
+            if inside_window and not p['unknown']:
+                cycles.append({
+                    'symbol': symbol,
+                    'direction': direction,
+                    'pnl': p['pnl'],
+                    'closed_at': fill['time']
+                })
+
+            p.update({
+                'qty': D(0),
+                'cost': D(0),
+                'pnl': D(0),
+                'unknown': False
+            })
+
+    # ========================================================
+    # COMPLETED CYCLE PROFIT AND LOSS
+    # ========================================================
+
+    profit = sum(
+        (
+            item['pnl']
+            for item in cycles
+            if item['pnl'] > 0
+        ),
+        D(0)
+    )
+
+    loss = sum(
+        (
+            -item['pnl']
+            for item in cycles
+            if item['pnl'] < 0
+        ),
+        D(0)
+    )
+
+    # ========================================================
+    # INDIVIDUAL SYMBOL PERFORMANCE
+    # ========================================================
+
+    for item in cycles:
+        symbol = item['symbol']
+
+        if symbol not in symbol_results:
+            symbol_results[symbol] = {
+                'cycles': 0,
+                'wins': 0,
+                'losses': 0,
+                'breakeven': 0,
+                'gross_pnl': D(0)
+            }
+
+        summary = symbol_results[symbol]
+
+        summary['cycles'] += 1
+        summary['gross_pnl'] += item['pnl']
+
+        if item['pnl'] > 0:
+            summary['wins'] += 1
+
+        elif item['pnl'] < 0:
+            summary['losses'] += 1
+
+        else:
+            summary['breakeven'] += 1
+
+    provisional = bool(
+        not history_complete
+        or unmatched > 0
+        or unknown_multiplier
+        or any(
+            count > 0
+            for name, count in reasons.items()
+            if name != 'NO_CONFIRMED_FILL'
+        )
+    )
+
+    return {
+        'orders': len(orders),
+        'executed_orders': window_fills,
+        'fully_filled': window_full,
+        'partially_filled': window_partial,
+
+        'cycles': len(cycles),
+
+        'wins': sum(
+            item['pnl'] > 0 for item in cycles
+        ),
+
+        'losses': sum(
+            item['pnl'] < 0 for item in cycles
+        ),
+
+        'breakeven': sum(
+            item['pnl'] == 0 for item in cycles
+        ),
+
+        'gross_profit': profit,
+        'gross_loss': loss,
+        'gross_pnl': profit - loss,
+
+        'realized_window_pnl': realized_window,
+
+        'unmatched': unmatched,
+
+        'history_complete': bool(history_complete),
+
+        'provisional': provisional,
+
+        'unknown_multiplier': sorted(
+            unknown_multiplier
+        ),
+
+        'symbol_results': symbol_results,
+
+        'diagnostics': dict(reasons)
+    }
+
+
+# ============================================================
+# EXCHANGE ACCOUNT EQUITY
+# ============================================================
+
+def unit15_equity_snapshot():
+    rows = unit15_get(_UNIT15_BALANCE)
+
+    if not isinstance(rows, list):
+        raise RuntimeError(
+            'UNIT 15 BALANCE RESPONSE INVALID'
+        )
+
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+
+        asset = str(
+            row.get('asset', '')
+        ).upper()
+
+        if asset != 'SUSDT':
+            continue
+
+        for field in (
+            'equity',
+            'accountEquity',
+            'totalEquity',
+            'marginBalance'
+        ):
+            value = unit15_num(row.get(field))
+
+            if value is not None and value >= 0:
+                snapshot = unit15_save_equity(
+                    value, field
+                )
+
+                return snapshot
+
+    raise RuntimeError(
+        'UNIT 15 EQUITY FIELD UNAVAILABLE'
+    )
+
+
+# ============================================================
+# EQUITY CHANGE AND ROI
+# ============================================================
+
+def unit15_equity_change(start_ms, end_ms):
+    a = unit15_equity_boundary(start_ms)
+    b = unit15_equity_boundary(end_ms)
+
+    if a is None or b is None:
+        return None
+
+    if a['field'] != b['field']:
+        return None
+
+    if a['time_ms'] >= b['time_ms']:
+        return None
+
+    change = b['equity'] - a['equity']
+
+    roi = (
+        change * _U15_D(100) / a['equity']
+        if a['equity'] > 0
+        else None
+    )
+
+    return {
+        'starting': a['equity'],
+        'ending': b['equity'],
+        'change': change,
+        'roi': roi,
+        'starting_time_ms': a['time_ms'],
+        'ending_time_ms': b['time_ms'],
+        'field': a['field']
+    }
+
+
+# ============================================================
+# TELEGRAM PERFORMANCE REPORT FORMAT
+# ============================================================
+
+def unit15_format_report(
+    hours, notification, start, end,
+    summary, equity, symbols
+):
+    count = summary['cycles']
+    wins = summary['wins']
+
+    winrate = (
+        f'{wins * 100 / count:.2f}%'
+        if count else 'N/A'
+    )
+
+    lines = [
+        'WEEX DEMO TRADING PERFORMANCE',
+        '================================',
+
+        f'Notification: {notification}',
+        f'Period: {hours}h',
+
+        f'Window: {start:%Y-%m-%d %H:%M} '
+        f'to {end:%Y-%m-%d %H:%M} WAT',
+
+        'Symbols: ' + (
+            ', '.join(symbols)
+            if symbols else 'N/A'
+        ),
+
+        '',
+        'EXECUTION SUMMARY',
+
+        'History orders scanned: '
+        + str(summary['orders']),
+
+        'Executed orders: '
+        + str(summary['executed_orders']),
+
+        'Fully filled: '
+        + str(summary['fully_filled']),
+
+        'Partially filled: '
+        + str(summary['partially_filled']),
+
+        '',
+        'COMPLETED POSITION CYCLES',
+
+        f'Completed cycles: {count}',
+        f'Winning cycles: {wins}',
+
+        'Losing cycles: '
+        + str(summary['losses']),
+
+        'Break-even: '
+        + str(summary['breakeven']),
+
+        f'Gross win rate: {winrate}',
+
+        f"Gross profit: "
+        f"{summary['gross_profit']:.4f} SUSDT",
+
+        f"Gross loss: "
+        f"{summary['gross_loss']:.4f} SUSDT",
+
+        f"Gross cycle P&L: "
+        f"{summary['gross_pnl']:+.4f} SUSDT",
+
+        f"Realized gross P&L in window: "
+        f"{summary['realized_window_pnl']:+.4f} SUSDT",
+
+        'Unmatched closes: '
+        + str(summary['unmatched']),
+
+        'History complete: '
+        + str(summary['history_complete']),
+
+        'Provisional: '
+        + str(summary['provisional']),
+
+        'Fees/funding: Unverified',
+        'Net trading P&L: Unverified'
+    ]
+
+    if summary['unknown_multiplier']:
+        lines.append(
+            'Missing contract multiplier: '
+            + ', '.join(summary['unknown_multiplier'])
+        )
+
+    # PER-SYMBOL REPORT.
+
+    if summary['symbol_results']:
+        lines.extend([
+            '',
+            'PER-SYMBOL PERFORMANCE',
+            '================================'
+        ])
+
+        for symbol, item in (
+            summary['symbol_results'].items()
+        ):
+            lines.append(
+                f"{symbol}: "
+                f"{item['cycles']} cycles | "
+                f"W:{item['wins']} "
+                f"L:{item['losses']} | "
+                f"{item['gross_pnl']:+.4f} SUSDT"
+            )
+
+    # EQUITY REPORT.
+
+    lines.extend([
+        '',
+        'EQUITY-BASED PERFORMANCE',
+        '================================'
+    ])
+
+    if equity is None:
+        lines.extend([
+            'Starting equity: N/A',
+            'Ending equity: N/A',
+            'Equity change: N/A',
+            'Equity ROI: N/A',
+            'Comparable snapshots unavailable'
+        ])
+
+    else:
+        roi = (
+            f"{equity['roi']:+.2f}%"
+            if equity['roi'] is not None
+            else 'N/A'
+        )
+
+        lines.extend([
+            f"Starting equity: "
+            f"{equity['starting']:.4f} SUSDT",
+
+            f"Ending equity: "
+            f"{equity['ending']:.4f} SUSDT",
+
+            f"Equity change: "
+            f"{equity['change']:+.4f} SUSDT",
+
+            f'Equity ROI: {roi}',
+
+            'Deposits/withdrawals: Unverified'
+        ])
+
+    return '\n'.join(lines)
+
+
+# ============================================================
+# COMPLETE REPORT GENERATION
+# AUTOMATIC AND ON-DEMAND
+# ============================================================
+
+def unit15_report(
+    hours=8,
+    notification='ON_DEMAND',
+    end=None,
+    report_key=None
+):
+    global _UNIT15_LAST_REPORT
+
+    if hours not in (1, 8, 24):
+        raise ValueError(
+            'UNIT 15 INVALID REPORT HOURS'
+        )
+
+    if not _UNIT15_LOCK.acquire(blocking=False):
+        print(
+            'UNIT 15 REPORT ALREADY RUNNING',
+            flush=True
+        )
+
+        return False
+
+    try:
+        end = end or unit15_now()
+        start = end - _U15_TD(hours=hours)
+
+        start_ms = int(start.timestamp() * 1000)
+        end_ms = int(end.timestamp() * 1000)
+
+        if report_key is None:
+            report_key = (
+                str(notification)
+                + ':'
+                + str(hours)
+                + ':'
+                + str(end_ms)
+            )
+
+        unit15_register_report(
+            report_key,
+            hours,
+            notification,
+            end_ms
+        )
+
+        if unit15_report_delivered(report_key):
+            return True
+
+        history = unit15_all_history()
+
+        summary = unit15_analyze(
+            history['orders'],
+            history['complete'],
+            start_ms,
+            end_ms
+        )
+
+        equity = unit15_equity_change(
+            start_ms,
+            end_ms
+        )
+
+        report = unit15_format_report(
+            hours,
+            notification,
+            start,
+            end,
+            summary,
+            equity,
+            history['symbols']
+        )
+
+        if history['failures']:
+            report += (
+                '\n\nUnavailable symbol history: '
+                + ', '.join(history['failures'])
+            )
+
+        print(report, flush=True)
+
+        # TELEGRAM MESSAGE LENGTH MANAGEMENT.
+
+        messages = []
+        current = ''
+
+        for line in report.splitlines():
+            if len(current) + len(line) + 1 > 3500:
+                if current:
+                    messages.append(current)
+
+                current = ''
+
+            current += (
+                '\n' if current else ''
+            ) + line
+
+        if current:
+            messages.append(current)
+
+        delivery = {
+            'delivered': True,
+            'message_id': None,
+            'error': None
+        }
+
+        for message in messages:
+            delivery = unit15_send_message(message)
+
+            if not delivery['delivered']:
+                break
+
+        unit15_update_delivery(
+            report_key,
+            delivery['delivered'],
+            delivery.get('message_id'),
+            delivery.get('error')
+        )
+
+        if delivery['delivered']:
+            _UNIT15_LAST_REPORT = summary
+
+            unit15_state_set(
+                'LAST_REPORT',
+                summary
+            )
+
+        print(
+            'UNIT 15 TELEGRAM SENT =',
+            delivery['delivered'],
+            flush=True
+        )
+
+        return bool(delivery['delivered'])
+
+    except Exception as exc:
+        print(
+            'UNIT 15 REPORT ERROR =',
+            type(exc).__name__,
+            str(exc)[:150],
+            flush=True
+        )
+
+        if report_key is not None:
+            try:
+                unit15_update_delivery(
+                    report_key,
+                    False,
+                    error=str(exc)[:150]
+                )
+
+            except Exception:
+                pass
+
+        return False
+
+    finally:
+        _UNIT15_LOCK.release()
+
+
+# ============================================================
+# END UNIT 15 V7
+# END PART 2 OF 3
+#
+# NEXT:
+# TELEGRAM API
+# POLLING ERROR CORRECTION
+# STARTUP NOTIFICATION DEDUPLICATION
+# AUTOMATIC REPORT SCHEDULING
+# WORKER SUPERVISION
+# UNIT 14 AND CONTINUOUS SCAN HANDOVER
+# ============================================================
+
+
+
 
 # ============================================================
 # COMPLETE UNIT 15 V6 REPLACEMENT
