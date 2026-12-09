@@ -14999,6 +14999,39 @@ def unit_13_initialize_database():
 # 13.17 INDEPENDENT POSITION CYCLE IDENTITY
 # ============================================================
 
+def unit_13_backup_identity(
+    lifecycle_id,
+    symbol,
+    side,
+    backup_stage,
+):
+
+    import hashlib
+
+    stage = str(backup_stage).upper()
+
+    if stage not in (
+        "B1",
+        "B2",
+        "B3",
+        "B4",
+        "B5",
+    ):
+
+        raise ValueError(
+            "INVALID BACKUP STAGE"
+        )
+
+    identity = "|".join((
+        str(lifecycle_id),
+        str(symbol).upper(),
+        str(side).upper(),
+        stage,
+    ))
+
+    return hashlib.sha256(
+        identity.encode("utf-8")
+    ).hexdigest()[:32]
 def unit_13_cycle_id(position):
 
     symbol = str(
