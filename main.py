@@ -15083,6 +15083,312 @@ def unit_13_register_logical_entry(
         "allocation": allocation,
         "status": "ACTIVE",
     }
+def unit_13_persist_logical_entry(
+    record,
+    quantity_step,
+    minimum_quantity,
+    config,
+):
+
+    D = unit_13_v4_D
+
+    entry_id = record["entry_id"]
+    order_id = record["opening_order_id"]
+
+    cumulative_qty = D(
+        record["opened_quantity"]
+    )
+
+    cumulative_price = D(
+        record["entry_price"]
+    )
+
+    cumulative_value = (
+        cumulative_qty * cumulative_price
+    )
+
+    if (
+        not cumulative_qty.is_finite()
+        or not cumulative_price.is_finite()
+        or cumulative_qty <= 0
+        or cumulative_price <= 0
+    ):
+        raise ValueError(
+            "INVALID CONFIRMED OPENING FILL"
+        )
+
+    now = int(time.time() * 1000)
+
+    db = unit_13_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        previous = db.execute("""
+            SELECT *
+            FROM unit13_opening_fills
+            WHERE entry_id = ?
+              AND exchange_order_id = ?
+        """, (
+            entry_id,
+            order_id,
+        )).fetchone()
+
+        previous_qty = (
+            D(previous["cumulative_quantity"])
+            if previous else D("0")
+        )
+
+        previous_value = (
+            D(previous["cumulative_value"])
+            if previous else D("0")
+        )
+
+        added_qty = (
+            cumulative_qty - previous_qty
+        )
+
+        added_value = (
+            cumulative_value - previous_value
+        )
+
+        if added_qty < 0:
+
+            raise RuntimeError(
+                "OPENING FILL QUANTITY REGRESSION"
+            )
+
+        if added_qty == 0:
+
+            db.rollback()
+
+            return {
+                "entry_id": entry_id,
+                "added_quantity": "0",
+                "status": "ALREADY_REGISTERED",
+            }
+
+        if added_value <= 0:
+
+            raise RuntimeError(
+                "INVALID INCREMENTAL FILL VALUE"
+            )
+
+        added_price = (
+            added_value / added_qty
+        )
+
+        existing = db.execute("""
+            SELECT *
+            FROM unit13_logical_entries
+            WHERE entry_id = ?
+        """, (
+            entry_id,
+        )).fetchone()
+
+        if existing:
+
+            for field in (
+                "lifecycle_id",
+                "symbol",
+                "position_side",
+                "entry_stage",
+                "hedge_cycle",
+            ):
+
+                if str(existing[field]) != str(
+                    record[field]
+                ):
+                    raise RuntimeError(
+                        "LOGICAL ENTRY IDENTITY MISMATCH"
+                    )
+
+            old_opened = D(
+                existing["opened_quantity"]
+            )
+
+            old_remaining = D(
+                existing["remaining_quantity"]
+            )
+
+            old_price = D(
+                existing["entry_price"]
+            )
+
+            opened = old_opened + added_qty
+
+            remaining = (
+                old_remaining + added_qty
+            )
+
+            entry_price = (
+                old_opened * old_price
+                + added_value
+            ) / opened
+
+        else:
+
+            opened = added_qty
+            remaining = added_qty
+            entry_price = added_price
+
+        strategy = config["strategy"]
+
+        tp1, tp2, tp3 = unit_13_v4_allocation(
+            opened,
+            quantity_step,
+            strategy["tp1_allocation_percent"],
+            strategy["tp2_allocation_percent"],
+            minimum_quantity,
+        )
+
+        if existing:
+
+            db.execute("""
+                UPDATE unit13_logical_entries
+                SET entry_price = ?,
+                    opened_quantity = ?,
+                    remaining_quantity = ?,
+                    tp1_quantity = ?,
+                    tp2_quantity = ?,
+                    tp3_quantity = ?,
+                    status = 'ACTIVE',
+                    updated_at = ?
+                WHERE entry_id = ?
+            """, (
+                str(entry_price),
+                str(opened),
+                str(remaining),
+                str(tp1),
+                str(tp2),
+                str(tp3),
+                now,
+                entry_id,
+            ))
+
+        else:
+
+            db.execute("""
+                INSERT INTO unit13_logical_entries (
+                    entry_id,
+                    lifecycle_id,
+                    symbol,
+                    position_side,
+                    entry_stage,
+                    hedge_cycle,
+                    opening_order_id,
+                    entry_price,
+                    leverage,
+                    opened_quantity,
+                    remaining_quantity,
+                    tp1_quantity,
+                    tp2_quantity,
+                    tp3_quantity,
+                    status,
+                    created_at,
+                    updated_at
+                )
+                VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?, ?, ?
+                )
+            """, (
+                entry_id,
+                record["lifecycle_id"],
+                record["symbol"],
+                record["position_side"],
+                record["entry_stage"],
+                record["hedge_cycle"],
+                order_id,
+                str(entry_price),
+                record["leverage"],
+                str(opened),
+                str(remaining),
+                str(tp1),
+                str(tp2),
+                str(tp3),
+                "ACTIVE",
+                now,
+                now,
+            ))
+
+        db.execute("""
+            INSERT INTO unit13_opening_fills (
+                entry_id,
+                exchange_order_id,
+                cumulative_quantity,
+                cumulative_value,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (
+                entry_id,
+                exchange_order_id
+            )
+            DO UPDATE SET
+                cumulative_quantity =
+                    excluded.cumulative_quantity,
+                cumulative_value =
+                    excluded.cumulative_value,
+                updated_at =
+                    excluded.updated_at
+        """, (
+            entry_id,
+            order_id,
+            str(cumulative_qty),
+            str(cumulative_value),
+            now,
+        ))
+
+        movement_id = (
+            entry_id
+            + ":"
+            + order_id
+            + ":OPEN:"
+            + unit_13_amount(cumulative_qty)
+        )
+
+        db.execute("""
+            INSERT INTO unit13_logical_movements (
+                movement_id,
+                entry_id,
+                exchange_order_id,
+                movement_type,
+                quantity,
+                execution_price,
+                created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            movement_id,
+            entry_id,
+            order_id,
+            "OPEN",
+            str(added_qty),
+            str(added_price),
+            now,
+        ))
+
+        db.commit()
+
+        return {
+            "entry_id": entry_id,
+            "added_quantity": str(added_qty),
+            "opened_quantity": str(opened),
+            "remaining_quantity": str(remaining),
+            "entry_price": str(entry_price),
+            "status": "REGISTERED",
+        }
+
+    except Exception:
+
+        db.rollback()
+        raise
+
+    finally:
+
+        db.close()      
 def unit_13_cycle_id(position):
 
     symbol = str(
