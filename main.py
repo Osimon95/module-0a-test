@@ -1,1 +1,23346 @@
-a
+
+
+    
+    
+   
+
+# ============================================================
+# COMPLETE UNIT 13 V9
+# PART 1 OF 3
+# DIRECT DEMO EXECUTION FOUNDATION
+# ZERO INDENTATION
+# ============================================================
+
+import os
+import json
+import time
+import hmac
+import base64
+import hashlib
+import sqlite3
+import uuid
+import urllib.request
+import urllib.parse
+import urllib.error
+
+from decimal import Decimal, ROUND_DOWN, ROUND_UP
+
+
+UNIT13_V9_VERSION = "V9"
+
+
+def unit_13_v4_D(
+    value,
+    name="NUMBER",
+    allow_zero=False,
+):
+    return Decimal(str(value))
+
+
+def unit_13_floor(quantity, step):
+
+    quantity = Decimal(str(quantity))
+    step = Decimal(str(step))
+
+    return (
+        quantity / step
+    ).to_integral_value(
+        rounding=ROUND_DOWN
+    ) * step
+
+
+def unit_13_amount(value):
+
+    return format(
+        Decimal(str(value)),
+        "f",
+    )
+
+
+# ============================================================
+# 13.2 STEP-AWARE TP ALLOCATION
+# ============================================================
+
+# ============================================================
+# 13.2 EXCHANGE-EXECUTABLE TP ALLOCATION
+# ============================================================
+
+def unit_13_v4_allocation(
+    total,
+    step,
+    pct1=10,
+    pct2=20,
+    minimum=None,
+):
+
+    D = unit_13_v4_D
+
+    total = D(total)
+    step = D(step)
+
+    pct1 = D(pct1)
+    pct2 = D(pct2)
+
+    minimum = (
+        D(minimum)
+        if minimum is not None
+        else step
+    )
+
+    total_steps = int(
+        total / step
+    )
+
+    minimum_steps = max(
+        1,
+        int(
+            (minimum / step).to_integral_value(
+                rounding=ROUND_UP
+            )
+        ),
+    )
+
+    tp1_steps = 0
+    tp2_steps = 0
+    tp3_steps = total_steps
+
+    # Allocate executable TP1, TP2 and TP3
+    # whenever all three can be supported.
+
+    if total_steps >= 3 * minimum_steps:
+
+        tp1_steps = max(
+            minimum_steps,
+            int(
+                D(total_steps)
+                * pct1
+                / D("100")
+            ),
+        )
+
+        tp1_steps = min(
+            tp1_steps,
+            total_steps - 2 * minimum_steps,
+        )
+
+        tp2_steps = max(
+            minimum_steps,
+            int(
+                D(total_steps)
+                * pct2
+                / D("100")
+            ),
+        )
+
+        tp2_steps = min(
+            tp2_steps,
+            total_steps
+            - tp1_steps
+            - minimum_steps,
+        )
+
+        tp3_steps = (
+            total_steps
+            - tp1_steps
+            - tp2_steps
+        )
+
+    # Smaller position:
+    # executable TP1 and TP2,
+    # without a remaining TP3 quantity.
+
+    elif total_steps >= 2 * minimum_steps:
+
+        tp1_steps = minimum_steps
+
+        tp2_steps = (
+            total_steps - tp1_steps
+        )
+
+        tp3_steps = 0
+
+    # Single executable position:
+    # close through actual TP1 execution.
+
+    elif total_steps >= minimum_steps:
+
+        tp1_steps = total_steps
+
+        tp2_steps = 0
+
+        tp3_steps = 0
+
+    return (
+        D(tp1_steps) * step,
+        D(tp2_steps) * step,
+        D(tp3_steps) * step,
+    )
+
+# ============================================================
+# 13.3 NET ROI TARGET CALCULATION
+# PRESERVE BASELINE TARGET FORMULA
+# ============================================================
+
+def unit_13_v4_targets(
+    entry,
+    leverage,
+    side,
+    price_step,
+    tp1_floor,
+    tp2_floor,
+    taker_fee,
+):
+
+    D = unit_13_v4_D
+
+    entry = D(entry)
+    leverage = D(leverage)
+    price_step = D(price_step)
+
+    tp1_floor = D(tp1_floor)
+    tp2_floor = D(tp2_floor)
+    taker_fee = D(taker_fee)
+
+    side = str(side).upper()
+
+    fee_roi = (
+        Decimal("2")
+        * taker_fee
+        * leverage
+    )
+
+    move1 = (
+        tp1_floor + fee_roi
+    ) / leverage
+
+    move2 = (
+        tp2_floor + fee_roi
+    ) / leverage
+
+    if side == "LONG":
+
+        raw1 = entry * (
+            Decimal("1")
+            + move1 / Decimal("100")
+        )
+
+        raw2 = entry * (
+            Decimal("1")
+            + move2 / Decimal("100")
+        )
+
+        target1 = (
+            raw1 / price_step
+        ).to_integral_value(
+            rounding=ROUND_UP
+        ) * price_step
+
+        target2 = (
+            raw2 / price_step
+        ).to_integral_value(
+            rounding=ROUND_UP
+        ) * price_step
+
+        if target2 <= target1:
+
+            target2 = (
+                target1 + price_step
+            )
+
+    else:
+
+        raw1 = entry * (
+            Decimal("1")
+            - move1 / Decimal("100")
+        )
+
+        raw2 = entry * (
+            Decimal("1")
+            - move2 / Decimal("100")
+        )
+
+        target1 = (
+            raw1 / price_step
+        ).to_integral_value(
+            rounding=ROUND_DOWN
+        ) * price_step
+
+        target2 = (
+            raw2 / price_step
+        ).to_integral_value(
+            rounding=ROUND_DOWN
+        ) * price_step
+
+        if target2 >= target1:
+
+            target2 = (
+                target1 - price_step
+            )
+
+    return target1, target2
+
+
+# ============================================================
+# 13.4 INCLUSIVE TP TARGET CONDITIONS
+# NO FRESH CROSSING REQUIREMENT
+# ============================================================
+
+def unit_13_target_reached(
+    side,
+    mark,
+    target,
+):
+
+    mark = Decimal(str(mark))
+    target = Decimal(str(target))
+
+    if str(side).upper() == "LONG":
+
+        return mark >= target
+
+    return mark <= target
+
+
+# ============================================================
+# 13.5 DIRECT WEEX SIGNED REQUEST
+# ORIGINAL AUTHENTICATION MECHANISM
+# ============================================================
+
+def unit_13_v4_signed_request(
+    method,
+    path,
+    payload=None,
+):
+
+    method = str(method).upper()
+
+    key = os.getenv(
+        "WEEX_API_KEY"
+    )
+
+    secret = os.getenv(
+        "WEEX_API_SECRET"
+    )
+
+    phrase = os.getenv(
+        "WEEX_API_PASSPHRASE"
+    )
+
+    query = (
+        urllib.parse.urlencode(payload)
+        if method == "GET" and payload
+        else ""
+    )
+
+    request_path = path + (
+        "?" + query
+        if query
+        else ""
+    )
+
+    body = (
+        json.dumps(
+            payload,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        if method == "POST"
+        and payload is not None
+        else ""
+    )
+
+    timestamp = str(
+        int(time.time() * 1000)
+    )
+
+    message = (
+        timestamp
+        + method
+        + request_path
+        + body
+    )
+
+    signature = base64.b64encode(
+        hmac.new(
+            secret.encode("utf-8"),
+            message.encode("utf-8"),
+            hashlib.sha256,
+        ).digest()
+    ).decode("utf-8")
+
+    request = urllib.request.Request(
+
+        UNIT13_V4_BASE + request_path,
+
+        method=method,
+
+        data=(
+            body.encode("utf-8")
+            if method == "POST"
+            else None
+        ),
+
+        headers={
+            "ACCESS-KEY": key,
+            "ACCESS-SIGN": signature,
+            "ACCESS-TIMESTAMP": timestamp,
+            "ACCESS-PASSPHRASE": phrase,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+    )
+
+    try:
+
+        with urllib.request.urlopen(
+            request,
+            timeout=15,
+        ) as response:
+
+            raw = response.read().decode(
+                "utf-8",
+                errors="replace",
+            )
+
+    except urllib.error.HTTPError as exc:
+
+        detail = exc.read().decode(
+            "utf-8",
+            errors="replace",
+        )
+
+        print(
+            "UNIT 13 WEEX HTTP STATUS =",
+            exc.code,
+            flush=True,
+        )
+
+        print(
+            "UNIT 13 WEEX HTTP RESPONSE =",
+            detail,
+            flush=True,
+        )
+
+        error = RuntimeError(
+            "UNIT 13 WEEX HTTP "
+            + str(exc.code)
+            + ": "
+            + detail
+        )
+
+        error.http_status = exc.code
+
+        error.exchange_response = detail
+
+        raise error from exc
+
+    return json.loads(raw)
+
+
+# ============================================================
+# 13.6 UNIVERSAL ACTIVE SYMBOL HANDOVER
+# NO HARDCODED MARKET OR DEMO SYMBOL
+# ============================================================
+
+def unit_13_14_active_symbols():
+
+    exchange = (
+        FRESH_RECONSTRUCTION_CONFIG["exchange"]
+    )
+
+    market = str(
+        exchange["market_symbol"]
+    ).strip().upper()
+
+    demo = str(
+        exchange["demo_order_symbol"]
+    ).strip().upper()
+
+    return market, demo
+
+
+# ============================================================
+# 13.7 CURRENT MARKET PRICE
+# ============================================================
+
+def unit_13_v4_mark_price():
+
+    market_symbol, _ = (
+        unit_13_14_active_symbols()
+    )
+
+    query = urllib.parse.urlencode({
+        "symbol": market_symbol,
+        "priceType": "MARK",
+    })
+
+    request = urllib.request.Request(
+
+        UNIT13_V4_BASE
+        + "/capi/v3/market/symbolPrice?"
+        + query,
+
+        method="GET",
+    )
+
+    with urllib.request.urlopen(
+        request,
+        timeout=15,
+    ) as response:
+
+        market = json.loads(
+            response.read().decode("utf-8")
+        )
+
+    return Decimal(
+        str(market["price"])
+    )
+
+
+# ============================================================
+# 13.8 EXCHANGE RESPONSE RECORDS
+# SUPPORT DIRECT AND WRAPPED RESPONSES
+# ============================================================
+
+def unit_13_response_records(response):
+
+    if isinstance(response, list):
+
+        return response
+
+    if isinstance(response, dict):
+
+        for key in (
+            "data",
+            "list",
+            "rows",
+            "records",
+            "positions",
+            "orders",
+            "orderList",
+        ):
+
+            value = response.get(key)
+
+            if isinstance(value, list):
+
+                return value
+
+            if isinstance(value, dict):
+
+                try:
+
+                    return (
+                        unit_13_response_records(
+                            value
+                        )
+                    )
+
+                except ValueError:
+
+                    continue
+
+    raise ValueError(
+        "UNIT 13 UNRECOGNIZED EXCHANGE RESPONSE: "
+        + str(response)
+    )
+
+
+# ============================================================
+# 13.9 CURRENT ACTIVE EXCHANGE POSITIONS
+# INDEPENDENT LONG AND SHORT MANAGEMENT
+# ============================================================
+
+def unit_13_v4_positions():
+
+    _, demo_symbol = (
+        unit_13_14_active_symbols()
+    )
+
+    response = unit_13_v4_signed_request(
+        "GET",
+        UNIT13_V4_POSITION,
+    )
+
+    records = unit_13_response_records(
+        response
+    )
+
+    return [
+        position
+
+        for position in records
+
+        if str(
+            position.get("symbol") or ""
+        ).upper() == demo_symbol
+
+        and Decimal(
+            str(position.get("size") or 0)
+        ) > 0
+    ]
+
+
+def unit_13_current_position(side):
+
+    side = str(side).upper()
+
+    positions = unit_13_v4_positions()
+
+    return next(
+        (
+            position
+
+            for position in positions
+
+            if str(
+                position.get("side") or ""
+            ).upper() == side
+        ),
+        None,
+    )
+
+
+# ============================================================
+# 13.10 EXCHANGE ORDER HISTORY
+# ============================================================
+
+def unit_13_v4_history(symbol):
+
+    response = unit_13_v4_signed_request(
+        "GET",
+        UNIT13_V4_HISTORY,
+        {
+            "symbol": symbol,
+            "limit": 500,
+            "page": 0,
+        },
+    )
+
+    return unit_13_response_records(
+        response
+    )
+
+
+# ============================================================
+# 13.11 DIRECT TP MARKET CLOSE EXECUTOR
+#
+# NO AVAILABLE BALANCE CHECK
+# NO REQUIRED OPENING MARGIN CHECK
+# NO UNIT 12 ENTRY ELIGIBILITY CHECK
+# NO BOT_MODE CHECK
+# NO HEDGE STAGE CHECK
+# ============================================================
+
+def unit_13_submit_close(
+    symbol,
+    side,
+    quantity,
+    client_id,
+):
+
+    side = str(side).upper()
+
+    close_side = (
+        "SELL"
+        if side == "LONG"
+        else "BUY"
+    )
+
+    payload = {
+
+        "symbol": symbol,
+
+        "side": close_side,
+
+        "positionSide": side,
+
+        "type": "MARKET",
+
+        "quantity": unit_13_amount(
+            quantity
+        ),
+
+        "newClientOrderId": client_id,
+    }
+
+    print(
+        "UNIT 13 DIRECT CLOSE PAYLOAD =",
+        payload,
+        flush=True,
+    )
+
+    return unit_13_v4_signed_request(
+        "POST",
+        UNIT13_V4_ORDER,
+        payload,
+    )
+
+
+# ============================================================
+# 13.12 OUTSTANDING TP QUANTITY
+# ACTUAL REMAINING POSITION QUANTITY
+# ============================================================
+
+def unit_13_remaining_quantity(
+    planned,
+    confirmed,
+    active_size,
+    step,
+):
+
+    planned = Decimal(str(planned))
+
+    confirmed = Decimal(str(confirmed))
+
+    active_size = Decimal(str(active_size))
+
+    outstanding = max(
+        Decimal("0"),
+        planned - confirmed,
+    )
+
+    executable = min(
+        outstanding,
+        active_size,
+    )
+
+    return unit_13_floor(
+        executable,
+        step,
+    )
+
+
+# ============================================================
+# 13.13 DIRECT EXCHANGE RESPONSE DETAILS
+# NO ASSUMED FILLS
+# ============================================================
+
+def unit_13_response_details(response):
+
+    record = (
+        response
+        if isinstance(response, dict)
+        else {}
+    )
+
+    nested = record.get("data")
+
+    if isinstance(nested, dict):
+
+        details = dict(record)
+
+        details.update(nested)
+
+        record = details
+
+    exchange_id = (
+        record.get("orderId")
+        or record.get("order_id")
+    )
+
+    status = str(
+        record.get("status")
+        or record.get("orderStatus")
+        or ""
+    ).upper()
+
+    raw_filled = record.get(
+        "executedQty"
+    )
+
+    if raw_filled is None:
+
+        raw_filled = record.get(
+            "filledQty"
+        )
+
+    filled = Decimal(
+        str(raw_filled or 0)
+    )
+
+    if status == "REJECTED":
+
+        execution_status = "REJECTED"
+
+    elif status in (
+        "CANCELED",
+        "CANCELLED",
+        "EXPIRED",
+    ):
+
+        execution_status = status
+
+    elif status == "FILLED" and filled > 0:
+
+        execution_status = "FILLED"
+
+    elif filled > 0:
+
+        execution_status = "PARTIALLY_FILLED"
+
+    elif status == "FILLED":
+
+        execution_status = (
+            "FILL_QUANTITY_UNREPORTED"
+        )
+
+    elif exchange_id:
+
+        execution_status = "ACKNOWLEDGED"
+
+    else:
+
+        execution_status = (
+            "SUBMISSION_UNCERTAIN"
+        )
+
+    return {
+
+        "order_id": exchange_id,
+
+        "status": execution_status,
+
+        "filled_quantity": str(filled),
+
+        "exchange_status": status,
+
+        "exchange_response": response,
+    }
+
+
+# ============================================================
+# 13.14 BASE RESULT
+# PRESERVE UNIT 12 AND UNIT 14 INTERFACES
+# ============================================================
+
+def unit_13_v4_base_result(
+    unit_12_result,
+    status,
+    reason,
+):
+
+    unit_12_result = (
+        unit_12_result or {}
+    )
+
+    return {
+
+        "unit": 13,
+
+        "version": UNIT13_V9_VERSION,
+
+        "status": status,
+
+        "reason": reason,
+
+        "skip_reason": reason,
+
+        "read_only": False,
+
+        "unit_12_status":
+            unit_12_result.get("status"),
+
+        "active_position_exists": False,
+
+        "position_exists": False,
+
+        "active_position_count": 0,
+
+        "position_results": [],
+
+        "tp_management_required": False,
+
+        "tp_execution_attempted": False,
+
+        "tp_execution_completed": False,
+
+        "tp_execution_results": [],
+
+        "tp1_completed": False,
+
+        "tp2_completed": False,
+
+        "tp3_armed": False,
+
+        "tp1_pending": False,
+
+        "tp2_pending": False,
+
+        "tp_history_unresolved": False,
+
+        "tp_legacy_closures_unattributed": False,
+
+        "tp1_verified_filled_quantity": "0",
+
+        "tp2_verified_filled_quantity": "0",
+
+        "tp_action": "NONE",
+
+        "demo_order_executed": False,
+
+        "sl_execution_attempted": False,
+
+        "backup_execution_attempted": False,
+
+        "real_submission_attempted": False,
+
+        "exchange_write": False,
+
+        "position_management_independent_of_bot_mode":
+            True,
+    }
+
+
+# ============================================================
+# END COMPLETE UNIT 13 V9
+# PART 1 OF 3
+# ZERO INDENTATION
+# ============================================================
+
+# ============================================================
+# COMPLETE UNIT 13 V9
+# PART 2 OF 3
+# TRANSACTION DATABASE
+# DIRECT TP EXECUTION AND FILL ACCOUNTING
+# ZERO INDENTATION
+# ============================================================
+
+UNIT13_V9_DB_PATH = (
+    "/var/data/unit13_execution_v8.sqlite3"
+)
+
+
+# ============================================================
+# 13.15 SQLITE EXECUTION DATABASE
+# ============================================================
+
+def unit_13_db():
+
+    directory = os.path.dirname(
+        UNIT13_V9_DB_PATH
+    )
+
+    if directory:
+
+        os.makedirs(
+            directory,
+            exist_ok=True,
+        )
+
+    db = sqlite3.connect(
+        UNIT13_V9_DB_PATH,
+        timeout=30,
+    )
+
+    db.row_factory = sqlite3.Row
+
+    db.execute(
+        "PRAGMA journal_mode=WAL"
+    )
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS unit13_tp_orders (
+            client_id TEXT PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            position_side TEXT NOT NULL,
+            cycle_id TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            quantity TEXT NOT NULL,
+            filled_quantity TEXT NOT NULL DEFAULT '0',
+            exchange_order_id TEXT,
+            status TEXT NOT NULL,
+            exchange_response TEXT,
+            execution_error TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+    """)
+
+    db.execute("""
+        CREATE INDEX IF NOT EXISTS
+        unit13_tp_cycle_index
+        ON unit13_tp_orders (
+            symbol,
+            position_side,
+            cycle_id,
+            stage
+        )
+    """)
+
+    db.execute("""
+        CREATE INDEX IF NOT EXISTS
+        unit13_exchange_order_index
+        ON unit13_tp_orders (
+            exchange_order_id
+        )
+    """)
+
+    db.commit()
+
+    return db
+
+
+# ============================================================
+# 13.16 INITIALIZE EXECUTION DATABASE
+# PRESERVE CONFIRMED V8 TRANSACTIONS
+# ============================================================
+
+def unit_13_initialize_database():
+
+    db = unit_13_db()
+
+    db.close()
+
+    print(
+        "UNIT 13 EXECUTION DATABASE =",
+        UNIT13_V9_DB_PATH,
+        flush=True,
+    )
+
+    return True
+
+
+# ============================================================
+# 13.17 INDEPENDENT POSITION CYCLE IDENTITY
+# ============================================================
+
+def unit_13_cycle_id(position):
+
+    symbol = str(
+        position.get("symbol") or ""
+    ).upper()
+
+    side = str(
+        position.get("side") or ""
+    ).upper()
+
+    position_id = str(
+        position.get("id") or ""
+    )
+
+    opened_at = str(
+        position.get("createdTime")
+        or position.get("openTime")
+        or ""
+    )
+
+    identity = (
+        symbol
+        + ":"
+        + side
+        + ":"
+        + position_id
+        + ":"
+        + opened_at
+    )
+
+    return hashlib.sha256(
+        identity.encode("utf-8")
+    ).hexdigest()[:32]
+
+
+# ============================================================
+# 13.18 UNIQUE EXECUTION TRANSACTION ID
+# ============================================================
+
+def unit_13_new_client_id(stage):
+
+    return (
+        "FR13-"
+        + str(stage)
+        + "-"
+        + uuid.uuid4().hex[:24]
+    )
+
+
+# ============================================================
+# 13.19 RECORD DIRECT EXECUTION ATTEMPT
+# ============================================================
+
+def unit_13_record_order(
+    symbol,
+    side,
+    cycle_id,
+    stage,
+    quantity,
+    client_id,
+):
+
+    now = int(
+        time.time() * 1000
+    )
+
+    db = unit_13_db()
+
+    try:
+
+        db.execute("""
+            INSERT INTO unit13_tp_orders (
+                client_id,
+                symbol,
+                position_side,
+                cycle_id,
+                stage,
+                quantity,
+                filled_quantity,
+                exchange_order_id,
+                status,
+                created_at,
+                updated_at
+            )
+            VALUES (
+                ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?
+            )
+        """, (
+            client_id,
+            str(symbol).upper(),
+            str(side).upper(),
+            cycle_id,
+            stage,
+            unit_13_amount(quantity),
+            "0",
+            None,
+            "SUBMITTING",
+            now,
+            now,
+        ))
+
+        db.commit()
+
+    finally:
+
+        db.close()
+
+    return client_id
+
+
+# ============================================================
+# 13.20 UPDATE ACTUAL TRANSACTION OUTCOME
+# CONFIRMED FILL IS CUMULATIVE
+# ============================================================
+
+def unit_13_update_order(
+    client_id,
+    status,
+    exchange_order_id=None,
+    filled_quantity=None,
+    exchange_response=None,
+    execution_error=None,
+):
+
+    db = unit_13_db()
+
+    try:
+
+        previous = db.execute("""
+            SELECT *
+            FROM unit13_tp_orders
+            WHERE client_id = ?
+        """, (
+            client_id,
+        )).fetchone()
+
+        if previous is None:
+
+            raise RuntimeError(
+                "UNIT 13 TRANSACTION NOT FOUND: "
+                + str(client_id)
+            )
+
+        previous_fill = Decimal(
+            str(
+                previous["filled_quantity"]
+                or 0
+            )
+        )
+
+        confirmed = previous_fill
+
+        if filled_quantity is not None:
+
+            confirmed = max(
+                previous_fill,
+                Decimal(
+                    str(filled_quantity)
+                ),
+            )
+
+        final_status = str(
+            status
+        ).upper()
+
+        if (
+            previous["status"] == "FILLED"
+            and previous_fill >= Decimal(
+                previous["quantity"]
+            )
+        ):
+
+            final_status = "FILLED"
+
+        response_text = (
+            json.dumps(
+                exchange_response,
+                default=str,
+            )
+            if exchange_response is not None
+            else None
+        )
+
+        updated_at = (
+            int(time.time() * 1000)
+            if (
+                confirmed != previous_fill
+                or final_status != previous["status"]
+            )
+            else previous["updated_at"]
+        )
+
+        db.execute("""
+            UPDATE unit13_tp_orders
+
+            SET status = ?,
+
+                exchange_order_id = COALESCE(
+                    ?,
+                    exchange_order_id
+                ),
+
+                filled_quantity = ?,
+
+                exchange_response = COALESCE(
+                    ?,
+                    exchange_response
+                ),
+
+                execution_error = ?,
+
+                updated_at = ?
+
+            WHERE client_id = ?
+        """, (
+
+            final_status,
+
+            (
+                str(exchange_order_id)
+                if exchange_order_id is not None
+                else None
+            ),
+
+            unit_13_amount(confirmed),
+
+            response_text,
+
+            (
+                str(execution_error)
+                if execution_error is not None
+                else None
+            ),
+
+            updated_at,
+
+            client_id,
+        ))
+
+        db.commit()
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 13.21 READ INDEPENDENT TP TRANSACTIONS
+# ============================================================
+
+def unit_13_read_orders(
+    symbol,
+    side,
+    cycle_id,
+    stage=None,
+):
+
+    db = unit_13_db()
+
+    try:
+
+        sql = """
+            SELECT *
+            FROM unit13_tp_orders
+            WHERE symbol = ?
+            AND position_side = ?
+            AND cycle_id = ?
+        """
+
+        arguments = [
+            str(symbol).upper(),
+            str(side).upper(),
+            cycle_id,
+        ]
+
+        if stage is not None:
+
+            sql += " AND stage = ?"
+
+            arguments.append(stage)
+
+        sql += """
+            ORDER BY created_at, client_id
+        """
+
+        rows = db.execute(
+            sql,
+            arguments,
+        ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+def unit_13_read_transaction(client_id):
+
+    db = unit_13_db()
+
+    try:
+
+        row = db.execute("""
+            SELECT *
+            FROM unit13_tp_orders
+            WHERE client_id = ?
+        """, (
+            client_id,
+        )).fetchone()
+
+        return (
+            dict(row)
+            if row is not None
+            else None
+        )
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 13.22 EXCHANGE TERMINAL TRANSACTION STATES
+# STATUS CLASSIFICATION ONLY
+# ============================================================
+
+def unit_13_terminal_status(status):
+
+    return str(status).upper() in (
+        "FILLED",
+        "CANCELED",
+        "CANCELLED",
+        "EXPIRED",
+        "REJECTED",
+        "PARTIAL_TERMINAL",
+        "TERMINAL_UNFILLED",
+    )
+
+
+# ============================================================
+# 13.23 FIND ACTUAL EXCHANGE TRANSACTION
+# ============================================================
+
+def unit_13_find_history_order(
+    order,
+    history,
+):
+
+    client_id = str(
+        order.get("client_id") or ""
+    )
+
+    exchange_id = str(
+        order.get("exchange_order_id")
+        or ""
+    )
+
+    matches = []
+
+    for record in history:
+
+        if not isinstance(record, dict):
+
+            continue
+
+        record_client = str(
+            record.get("clientOrderId")
+            or record.get("newClientOrderId")
+            or ""
+        )
+
+        record_id = str(
+            record.get("orderId")
+            or ""
+        )
+
+        client_match = bool(
+            client_id
+            and record_client == client_id
+        )
+
+        exchange_match = bool(
+            exchange_id
+            and record_id == exchange_id
+        )
+
+        if not (
+            client_match
+            or exchange_match
+        ):
+
+            continue
+
+        if (
+            exchange_id
+            and record_id
+            and exchange_id != record_id
+        ):
+
+            continue
+
+        if (
+            client_id
+            and record_client
+            and client_id != record_client
+        ):
+
+            continue
+
+        record_symbol = str(
+            record.get("symbol") or ""
+        ).upper()
+
+        record_side = str(
+            record.get("positionSide") or ""
+        ).upper()
+
+        if (
+            record_symbol
+            and record_symbol != order["symbol"]
+        ):
+
+            continue
+
+        if (
+            record_side
+            and record_side
+            != order["position_side"]
+        ):
+
+            continue
+
+        matches.append(record)
+
+    if not matches:
+
+        return None
+
+    def history_priority(record):
+
+        quantity = record.get(
+            "executedQty"
+        )
+
+        if quantity is None:
+
+            quantity = record.get(
+                "filledQty"
+            )
+
+        return (
+            Decimal(
+                str(quantity or 0)
+            ),
+            int(
+                record.get("updateTime")
+                or record.get("createdTime")
+                or 0
+            ),
+        )
+
+    return max(
+        matches,
+        key=history_priority,
+    )
+
+
+# ============================================================
+# 13.24 RECONCILE ACTUAL EXCHANGE FILL
+# ============================================================
+
+def unit_13_reconcile_order(
+    order,
+    history,
+):
+
+    record = unit_13_find_history_order(
+        order,
+        history,
+    )
+
+    if record is None:
+
+        return order
+
+    details = unit_13_response_details(
+        record
+    )
+
+    previous = Decimal(
+        str(
+            order.get("filled_quantity")
+            or 0
+        )
+    )
+
+    confirmed = max(
+        previous,
+        Decimal(
+            details["filled_quantity"]
+        ),
+    )
+
+    requested = Decimal(
+        str(order["quantity"])
+    )
+
+    status = details["status"]
+
+    exchange_status = details[
+        "exchange_status"
+    ]
+
+    if confirmed >= requested:
+
+        status = "FILLED"
+
+    elif exchange_status in (
+        "CANCELED",
+        "CANCELLED",
+        "EXPIRED",
+        "REJECTED",
+    ):
+
+        status = (
+            "PARTIAL_TERMINAL"
+            if confirmed > 0
+            else exchange_status
+        )
+
+    elif exchange_status == "FILLED":
+
+        status = (
+            "FILL_QUANTITY_UNREPORTED"
+        )
+
+    elif confirmed > 0:
+
+        status = "PARTIALLY_FILLED"
+
+    exchange_id = (
+        details.get("order_id")
+        or order.get("exchange_order_id")
+    )
+
+    unit_13_update_order(
+        order["client_id"],
+        status,
+        exchange_id,
+        confirmed,
+        exchange_response=record,
+    )
+
+    return unit_13_read_transaction(
+        order["client_id"]
+    )
+
+
+# ============================================================
+# 13.25 INDEPENDENT TP CYCLE ACCOUNTING
+# PENDING STATUS IS TRANSACTION INFORMATION
+# ============================================================
+
+def unit_13_reconcile_cycle(
+    symbol,
+    side,
+    cycle_id,
+    history=None,
+):
+
+    history_error = None
+
+    if history is None:
+
+        try:
+
+            history = unit_13_v4_history(
+                symbol
+            )
+
+        except Exception as exc:
+
+            history = []
+
+            history_error = str(exc)
+
+            print(
+                "UNIT 13 HISTORY RESPONSE =",
+                history_error,
+                flush=True,
+            )
+
+    orders = unit_13_read_orders(
+        symbol,
+        side,
+        cycle_id,
+    )
+
+    totals = {
+        "TP1": Decimal("0"),
+        "TP2": Decimal("0"),
+    }
+
+    pending = {
+        "TP1": False,
+        "TP2": False,
+    }
+
+    unresolved_quantity = {
+        "TP1": Decimal("0"),
+        "TP2": Decimal("0"),
+    }
+
+    reconciled = []
+
+    counted_exchange_ids = set()
+
+    for order in orders:
+
+        try:
+
+            order = unit_13_reconcile_order(
+                order,
+                history,
+            )
+
+        except Exception as exc:
+
+            print(
+                "UNIT 13 TRANSACTION "
+                "RECONCILIATION ERROR =",
+                str(exc),
+                flush=True,
+            )
+
+        reconciled.append(order)
+
+        stage = order["stage"]
+
+        if stage not in totals:
+
+            continue
+
+        exchange_id = str(
+            order.get("exchange_order_id")
+            or ""
+        )
+
+        if exchange_id:
+
+            if exchange_id in counted_exchange_ids:
+
+                continue
+
+            counted_exchange_ids.add(
+                exchange_id
+            )
+
+        confirmed = Decimal(
+            str(
+                order.get("filled_quantity")
+                or 0
+            )
+        )
+
+        totals[stage] += confirmed
+
+        if not unit_13_terminal_status(
+            order["status"]
+        ):
+
+            pending[stage] = True
+
+            outstanding = max(
+                Decimal("0"),
+                Decimal(
+                    order["quantity"]
+                ) - confirmed,
+            )
+
+            unresolved_quantity[stage] += (
+                outstanding
+            )
+
+    return {
+
+        "filled": totals,
+
+        "pending": pending,
+
+        "unresolved_quantity":
+            unresolved_quantity,
+
+        "orders": reconciled,
+
+        "history_error": history_error,
+    }
+
+
+# ============================================================
+# 13.26 CLASSIFY EXCHANGE SUBMISSION ERROR
+# ============================================================
+
+def unit_13_submission_error(exc):
+
+    http_status = getattr(
+        exc,
+        "http_status",
+        None,
+    )
+
+    raw_response = getattr(
+        exc,
+        "exchange_response",
+        None,
+    )
+
+    response = raw_response
+
+    if isinstance(raw_response, str):
+
+        try:
+
+            response = json.loads(
+                raw_response
+            )
+
+        except (
+            ValueError,
+            TypeError,
+        ):
+
+            response = raw_response
+
+    explicit_rejection = False
+
+    if isinstance(response, dict):
+
+        details = unit_13_response_details(
+            response
+        )
+
+        explicit_rejection = (
+            details["status"] == "REJECTED"
+        )
+
+    if http_status in (
+        400,
+        401,
+        403,
+        404,
+        405,
+        422,
+        429,
+    ):
+
+        explicit_rejection = True
+
+    status = (
+        "REJECTED"
+        if explicit_rejection
+        else "SUBMISSION_UNCERTAIN"
+    )
+
+    return {
+
+        "status": status,
+
+        "http_status": http_status,
+
+        "exchange_response": response,
+
+        "error": str(exc),
+    }
+
+
+# ============================================================
+# 13.27 DIRECT TP EXECUTION
+#
+# NO AVAILABLE FUND CHECK
+# NO HEDGE COMPLETION CHECK
+# NO BOT_MODE CHECK
+# NO ENTRY ELIGIBILITY CHECK
+# NO GLOBAL PENDING TRANSACTION CHECK
+# ============================================================
+
+def unit_13_execute_tp(
+    symbol,
+    side,
+    cycle_id,
+    stage,
+    quantity,
+):
+
+    quantity = Decimal(
+        str(quantity)
+    )
+
+    client_id = unit_13_new_client_id(
+        stage
+    )
+
+    unit_13_record_order(
+        symbol,
+        side,
+        cycle_id,
+        stage,
+        quantity,
+        client_id,
+    )
+
+    print(
+        "UNIT 13 TP SUBMISSION =",
+        stage,
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 TP POSITION SIDE =",
+        side,
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 TP QUANTITY =",
+        quantity,
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 TP CLIENT ID =",
+        client_id,
+        flush=True,
+    )
+
+    execution_error = None
+
+    exchange_response = None
+
+    exchange_id = None
+
+    confirmed = Decimal("0")
+
+    status = "SUBMISSION_UNCERTAIN"
+
+    try:
+
+        reply = unit_13_submit_close(
+            symbol,
+            side,
+            quantity,
+            client_id,
+        )
+
+        exchange_response = reply
+
+        details = unit_13_response_details(
+            reply
+        )
+
+        status = details["status"]
+
+        exchange_id = details["order_id"]
+
+        confirmed = Decimal(
+            details["filled_quantity"]
+        )
+
+        if confirmed >= quantity:
+
+            status = "FILLED"
+
+        elif (
+            status == "FILLED"
+            and confirmed < quantity
+        ):
+
+            status = (
+                "FILL_QUANTITY_UNREPORTED"
+            )
+
+    except Exception as exc:
+
+        failure = unit_13_submission_error(
+            exc
+        )
+
+        status = failure["status"]
+
+        exchange_response = failure[
+            "exchange_response"
+        ]
+
+        execution_error = failure["error"]
+
+    unit_13_update_order(
+        client_id,
+        status,
+        exchange_id,
+        confirmed,
+        exchange_response=exchange_response,
+        execution_error=execution_error,
+    )
+
+    print(
+        "UNIT 13 TP EXCHANGE RESPONSE =",
+        exchange_response,
+        flush=True,
+    )
+
+    if execution_error:
+
+        print(
+            "UNIT 13 TP EXECUTION ERROR =",
+            execution_error,
+            flush=True,
+        )
+
+    # --------------------------------------------------------
+    # IMMEDIATE FILL ACCOUNTING
+    # HISTORY FAILURE DOES NOT ERASE CONFIRMED EXECUTION
+    # --------------------------------------------------------
+
+    try:
+
+        history = unit_13_v4_history(
+            symbol
+        )
+
+        current = unit_13_read_transaction(
+            client_id
+        )
+
+        current = unit_13_reconcile_order(
+            current,
+            history,
+        )
+
+    except Exception as exc:
+
+        print(
+            "UNIT 13 TP HISTORY RESPONSE =",
+            str(exc),
+            flush=True,
+        )
+
+        current = unit_13_read_transaction(
+            client_id
+        )
+
+    confirmed = Decimal(
+        str(
+            current.get("filled_quantity")
+            or 0
+        )
+    )
+
+    exchange_id = current.get(
+        "exchange_order_id"
+    )
+
+    status = current["status"]
+
+    completed = (
+        confirmed >= quantity
+    )
+
+    outstanding = max(
+        Decimal("0"),
+        quantity - confirmed,
+    )
+
+    print(
+        "UNIT 13 TP CONFIRMED FILL =",
+        confirmed,
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 TP OUTSTANDING QUANTITY =",
+        outstanding,
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 TP TRANSACTION STATUS =",
+        status,
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 TP EXCHANGE ORDER ID =",
+        exchange_id,
+        flush=True,
+    )
+
+    return {
+
+        "symbol": symbol,
+
+        "position_side": side,
+
+        "cycle_id": cycle_id,
+
+        "stage": stage,
+
+        "client_id": client_id,
+
+        "order_id": exchange_id,
+
+        "status": status,
+
+        "attempted": True,
+
+        "completed": completed,
+
+        "requested_quantity":
+            unit_13_amount(quantity),
+
+        "filled_quantity":
+            unit_13_amount(confirmed),
+
+        "remaining_quantity":
+            unit_13_amount(outstanding),
+
+        "exchange_write": bool(
+            exchange_id
+            or confirmed > 0
+        ),
+
+        "submission_uncertain": (
+            not unit_13_terminal_status(
+                status
+            )
+            and not completed
+        ),
+
+        "retry_available": bool(
+            outstanding > 0
+            and unit_13_terminal_status(
+                status
+            )
+        ),
+
+        "exchange_response":
+            exchange_response,
+
+        "error": execution_error,
+    }
+
+
+# ============================================================
+# 13.28 SHARED CONFIRMED TP TRANSACTIONS
+# UNIT 14 RECOVERY ACCOUNTING INTERFACE
+# ============================================================
+
+def unit_13_confirmed_transactions(
+    symbol,
+    side=None,
+    cycle_id=None,
+    since_ms=None,
+    until_ms=None,
+):
+
+    db = unit_13_db()
+
+    try:
+
+        sql = """
+            SELECT *
+            FROM unit13_tp_orders
+            WHERE symbol = ?
+        """
+
+        arguments = [
+            str(symbol).upper()
+        ]
+
+        if side is not None:
+
+            sql += """
+                AND position_side = ?
+            """
+
+            arguments.append(
+                str(side).upper()
+            )
+
+        if cycle_id is not None:
+
+            sql += """
+                AND cycle_id = ?
+            """
+
+            arguments.append(
+                cycle_id
+            )
+
+        if since_ms is not None:
+
+            sql += """
+                AND updated_at >= ?
+            """
+
+            arguments.append(
+                int(since_ms)
+            )
+
+        if until_ms is not None:
+
+            sql += """
+                AND updated_at <= ?
+            """
+
+            arguments.append(
+                int(until_ms)
+            )
+
+        sql += """
+            ORDER BY created_at, client_id
+        """
+
+        rows = db.execute(
+            sql,
+            arguments,
+        ).fetchall()
+
+        transactions = []
+
+        counted = set()
+
+        for row in rows:
+
+            record = dict(row)
+
+            filled = Decimal(
+                str(
+                    record["filled_quantity"]
+                    or 0
+                )
+            )
+
+            if filled <= 0:
+
+                continue
+
+            identity = (
+                record.get(
+                    "exchange_order_id"
+                )
+                or record["client_id"]
+            )
+
+            if identity in counted:
+
+                continue
+
+            counted.add(identity)
+
+            transactions.append({
+
+                "source_unit": 13,
+
+                "symbol":
+                    record["symbol"],
+
+                "position_side":
+                    record["position_side"],
+
+                "cycle_id":
+                    record["cycle_id"],
+
+                "action":
+                    record["stage"],
+
+                "client_id":
+                    record["client_id"],
+
+                "order_id":
+                    record["exchange_order_id"],
+
+                "requested_quantity":
+                    record["quantity"],
+
+                "confirmed_quantity":
+                    unit_13_amount(filled),
+
+                "status":
+                    record["status"],
+
+                "created_at":
+                    record["created_at"],
+
+                "updated_at":
+                    record["updated_at"],
+            })
+
+        return transactions
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 13.29 SHARED TP CLOSURE QUANTITY
+# ============================================================
+
+def unit_13_confirmed_close_quantity(
+    symbol,
+    side,
+    cycle_id=None,
+    since_ms=None,
+    until_ms=None,
+):
+
+    transactions = (
+        unit_13_confirmed_transactions(
+            symbol,
+            side=side,
+            cycle_id=cycle_id,
+            since_ms=since_ms,
+            until_ms=until_ms,
+        )
+    )
+
+    total = sum(
+        (
+            Decimal(
+                item["confirmed_quantity"]
+            )
+            for item in transactions
+        ),
+        Decimal("0"),
+    )
+
+    return {
+
+        "symbol": symbol,
+
+        "position_side": side,
+
+        "cycle_id": cycle_id,
+
+        "confirmed_close_quantity":
+            unit_13_amount(total),
+
+        "transaction_count":
+            len(transactions),
+
+        "transactions":
+            transactions,
+    }
+
+
+# ============================================================
+# 13.30 TRANSACTION ACCOUNTING HANDOVER
+# NO EXECUTION AUTHORIZATION FIELD
+# NO OWNERSHIP LOCK
+# ============================================================
+
+def unit_13_transaction_handover(
+    symbol,
+    side,
+    cycle_id,
+):
+
+    reconciliation = (
+        unit_13_reconcile_cycle(
+            symbol,
+            side,
+            cycle_id,
+        )
+    )
+
+    confirmed = reconciliation[
+        "filled"
+    ]
+
+    return {
+
+        "symbol": symbol,
+
+        "position_side": side,
+
+        "cycle_id": cycle_id,
+
+        "tp1_confirmed_quantity":
+            unit_13_amount(
+                confirmed["TP1"]
+            ),
+
+        "tp2_confirmed_quantity":
+            unit_13_amount(
+                confirmed["TP2"]
+            ),
+
+        "total_tp_confirmed_quantity":
+            unit_13_amount(
+                confirmed["TP1"]
+                + confirmed["TP2"]
+            ),
+
+        "tp1_pending":
+            reconciliation["pending"]["TP1"],
+
+        "tp2_pending":
+            reconciliation["pending"]["TP2"],
+
+        "transactions":
+            unit_13_confirmed_transactions(
+                symbol,
+                side=side,
+                cycle_id=cycle_id,
+            ),
+
+        "history_error":
+            reconciliation["history_error"],
+    }
+
+
+# ============================================================
+# END COMPLETE UNIT 13 V9
+# PART 2 OF 3
+# ZERO INDENTATION
+# ============================================================
+
+# ============================================================
+# COMPLETE UNIT 13 V9
+# PART 3 OF 3
+# INDEPENDENT TP EXECUTION
+# PERSISTENT TP ACTIVATION
+# EXISTING AND NEW POSITION MANAGEMENT
+# UNIT 14 HANDOVER
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 13.31 POSITION AND STRATEGY DETAILS
+# ============================================================
+
+def unit_13_position_details(
+    config,
+    position,
+):
+
+    D = unit_13_v4_D
+
+    strategy = config.get("strategy", {})
+    precision = config.get("market_precision", {})
+
+    _, symbol = unit_13_14_active_symbols()
+
+    side = str(position["side"]).upper()
+
+    size = D(position["size"])
+
+    leverage = D(position["leverage"])
+
+    entry = D(position["openValue"]) / size
+
+    cumulative_open = max(
+        size,
+        D(position.get("cumOpenSize") or size),
+    )
+
+    cumulative_close = D(
+        position.get("cumCloseSize") or 0
+    )
+
+    step = D(precision["quantity_step"])
+
+    minimum = D(precision["minimum_quantity"])
+
+    price_step = D(precision["price_step"])
+
+    pct1 = D(
+        strategy.get("tp1_allocation_percent", 10)
+    )
+
+    pct2 = D(
+        strategy.get("tp2_allocation_percent", 20)
+    )
+
+    pct3 = Decimal("100") - pct1 - pct2
+
+    tp1_floor = D(
+        strategy.get(
+            "tp1_net_roi_floor_percent", 20
+        )
+    )
+
+    tp2_floor = D(
+        strategy.get(
+            "tp2_net_roi_floor_percent", 40
+        )
+    )
+
+    fee = D(
+        strategy.get(
+            "futures_taker_fee_percent", "0.08"
+        )
+    )
+
+    trail_ref = D(
+        strategy.get(
+            "tp3_trailing_reference_percent", "0.20"
+        )
+    )
+
+    trail_min = D(
+        strategy.get(
+            "tp3_trailing_min_percent", "0.10"
+        )
+    )
+
+    trail_max = D(
+        strategy.get(
+            "tp3_trailing_max_percent", "0.40"
+        )
+    )
+
+    q1, q2, q3 = unit_13_v4_allocation(
+        cumulative_open,
+        step,
+        pct1,
+        pct2,
+        minimum=minimum,
+    )
+
+    t1, t2 = unit_13_v4_targets(
+        entry,
+        leverage,
+        side,
+        price_step,
+        tp1_floor,
+        tp2_floor,
+        fee,
+    )
+
+    return {
+        "symbol": symbol,
+        "side": side,
+        "cycle_id": unit_13_cycle_id(position),
+        "size": size,
+        "entry": entry,
+        "leverage": leverage,
+        "cumulative_open": cumulative_open,
+        "cumulative_close": cumulative_close,
+        "step": step,
+        "minimum": minimum,
+        "price_step": price_step,
+        "pct1": pct1,
+        "pct2": pct2,
+        "pct3": pct3,
+        "tp1_floor": tp1_floor,
+        "tp2_floor": tp2_floor,
+        "fee": fee,
+        "q1": q1,
+        "q2": q2,
+        "q3": q3,
+        "t1": t1,
+        "t2": t2,
+        "trail_ref": trail_ref,
+        "trail_min": trail_min,
+        "trail_max": trail_max,
+    }
+
+
+# ============================================================
+# 13.32 TP STAGE COMPLETION
+# ACTUAL CONFIRMED QUANTITY
+# ============================================================
+
+# ============================================================
+# 13.32 ACTUAL TP EXECUTION COMPLETION
+# ZERO ALLOCATION IS NOT EXECUTION
+# ============================================================
+
+def unit_13_stage_completed(
+    planned,
+    confirmed,
+):
+
+    planned = Decimal(str(planned))
+
+    confirmed = Decimal(str(confirmed))
+
+    return (
+        planned > Decimal("0")
+        and confirmed >= planned
+    )
+
+
+# ============================================================
+# 13.33 CURRENT POSITION QUANTITY
+# ============================================================
+
+def unit_13_active_size(
+    side,
+    cycle_id=None,
+):
+
+    current = unit_13_current_position(side)
+
+    if current is None:
+
+        return Decimal("0")
+
+    if cycle_id is not None:
+
+        current_cycle = unit_13_cycle_id(current)
+
+        if current_cycle != cycle_id:
+
+            print(
+                "UNIT 13 POSITION CYCLE CHANGED =",
+                current_cycle,
+                flush=True,
+            )
+
+            return Decimal("0")
+
+    return Decimal(
+        str(current.get("size") or 0)
+    )
+
+
+# ============================================================
+# 13.34 OUTSTANDING TP EXECUTION QUANTITY
+#
+# CORRECTION INCORPORATED
+# NO UNRESOLVED QUANTITY RESERVATION
+# NO AVAILABLE BALANCE REQUIREMENT
+# ============================================================
+
+def unit_13_execute_stage(
+    details,
+    stage,
+    mark,
+    reconciliation,
+):
+
+    D = unit_13_v4_D
+
+    symbol = details["symbol"]
+    side = details["side"]
+    cycle_id = details["cycle_id"]
+    step = details["step"]
+    minimum = details["minimum"]
+
+    if stage == "TP1":
+
+        planned = details["q1"]
+        target = details["t1"]
+
+    else:
+
+        planned = details["q2"]
+        target = details["t2"]
+
+    confirmed = reconciliation[
+        "filled"
+    ][stage]
+
+    unresolved = reconciliation.get(
+        "unresolved_quantity",
+        {},
+    ).get(
+        stage,
+        Decimal("0"),
+    )
+
+    reached = unit_13_target_reached(
+        side,
+        mark,
+        target,
+    )
+
+    completed = unit_13_stage_completed(
+        planned,
+        confirmed,
+    )
+
+    outcome = {
+
+        "stage": stage,
+
+        "symbol": symbol,
+
+        "position_side": side,
+
+        "cycle_id": cycle_id,
+
+        "target_price":
+            unit_13_amount(target),
+
+        "target_reached": reached,
+
+        "planned_quantity":
+            unit_13_amount(planned),
+
+        "confirmed_quantity":
+            unit_13_amount(confirmed),
+
+        "unresolved_quantity":
+            unit_13_amount(unresolved),
+
+        "completed": completed,
+
+        "attempted": False,
+
+        "exchange_write": False,
+
+        "status": "MONITORING",
+
+        "execution": None,
+    }
+
+    # ZERO ALLOCATION IS NOT EXECUTION
+
+    if planned <= 0:
+
+        outcome["status"] = (
+            "STAGE_NOT_ALLOCATED"
+        )
+
+        outcome["completed"] = False
+
+        return outcome
+
+    if completed:
+
+        outcome["status"] = (
+            "STAGE_COMPLETED"
+        )
+
+        return outcome
+
+    # PERSISTENT EXECUTION ACTIVATION
+
+    activated = unit_13_activate_stage(
+        symbol,
+        side,
+        cycle_id,
+        stage,
+        reached or confirmed > 0 or unresolved > 0,
+    )
+
+    outcome["execution_activated"] = activated
+
+    if not activated:
+
+        outcome["status"] = (
+            "TARGET_NOT_REACHED"
+        )
+
+        return outcome
+
+    # CURRENT EXCHANGE POSITION
+
+    active_size = unit_13_active_size(
+        side,
+        cycle_id,
+    )
+
+    outcome["active_size"] = (
+        unit_13_amount(active_size)
+    )
+
+    if active_size <= 0:
+
+        outcome["status"] = (
+            "NO_REMAINING_POSITION"
+        )
+
+        return outcome
+
+    # EXECUTABLE OUTSTANDING QUANTITY
+
+    quantity = (
+        unit_13_stage_executable_quantity(
+            planned,
+            confirmed,
+            unresolved,
+            active_size,
+            step,
+        )
+    )
+
+    outcome["executable_quantity"] = (
+        unit_13_amount(quantity)
+    )
+
+    if quantity < minimum or quantity <= 0:
+
+        outcome["status"] = (
+            "BELOW_EXCHANGE_MINIMUM"
+        )
+
+        print(
+            "UNIT 13",
+            stage,
+            "EXECUTABLE QUANTITY =",
+            quantity,
+            flush=True,
+        )
+
+        print(
+            "UNIT 13",
+            stage,
+            "STATUS =",
+            outcome["status"],
+            flush=True,
+        )
+
+        return outcome
+
+    # DIRECT EXCHANGE EXECUTION
+
+    execution = unit_13_execute_tp(
+        symbol,
+        side,
+        cycle_id,
+        stage,
+        quantity,
+    )
+
+    new_fill = D(
+        execution.get(
+            "filled_quantity",
+            "0",
+        )
+    )
+
+    confirmed += new_fill
+
+    completed = unit_13_stage_completed(
+        planned,
+        confirmed,
+    )
+
+    outcome.update({
+
+        "confirmed_quantity":
+            unit_13_amount(confirmed),
+
+        "completed": completed,
+
+        "attempted": True,
+
+        "exchange_write":
+            execution.get(
+                "exchange_write",
+                False,
+            ),
+
+        "status":
+            execution["status"],
+
+        "execution":
+            execution,
+    })
+
+    return outcome
+
+
+def unit_13_stage_executable_quantity(
+    planned,
+    confirmed,
+    unresolved,
+    active_size,
+    step,
+):
+
+    return unit_13_remaining_quantity(
+        planned,
+        confirmed,
+        active_size,
+        step,
+    )
+
+
+# ============================================================
+# 13.35 PERSISTENT TP EXECUTION ACTIVATION
+#
+# REPLICATE BE-C AND TP3-C ACTIVATION MECHANISM
+# INDEPENDENT LONG AND SHORT ACTIVATION
+# INDEPENDENT TP1 AND TP2 ACTIVATION
+# ============================================================
+
+def unit_13_activate_stage(
+    symbol,
+    side,
+    cycle_id,
+    stage,
+    reached,
+):
+
+    db = unit_13_db()
+
+    try:
+
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS
+            unit13_tp_activation (
+
+                symbol TEXT NOT NULL,
+
+                side TEXT NOT NULL,
+
+                cycle_id TEXT NOT NULL,
+
+                stage TEXT NOT NULL,
+
+                PRIMARY KEY (
+                    symbol,
+                    side,
+                    cycle_id,
+                    stage
+                )
+            )
+        """)
+
+        key = (
+            symbol,
+            side,
+            cycle_id,
+            stage,
+        )
+
+        if reached:
+
+            db.execute("""
+                INSERT OR IGNORE INTO
+                unit13_tp_activation
+
+                VALUES (?, ?, ?, ?)
+            """, key)
+
+        active = db.execute("""
+            SELECT 1
+
+            FROM unit13_tp_activation
+
+            WHERE symbol = ?
+
+            AND side = ?
+
+            AND cycle_id = ?
+
+            AND stage = ?
+        """, key).fetchone()
+
+        db.commit()
+
+        return active is not None
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 13.35A INDEPENDENT TP STAGE EXECUTOR
+#
+# NO TP1 DEPENDENCY FOR TP2
+# NO HEDGE COMPLETION DEPENDENCY
+# NO AVAILABLE FUND RESTRICTION
+# NO FRESH CROSSING AFTER ACTIVATION
+# ============================================================
+
+    if planned <= 0:
+
+        outcome["status"] = (
+            "STAGE_NOT_ALLOCATED"
+        )
+
+        outcome["completed"] = False
+
+        return outcome
+
+    if completed:
+
+        outcome["status"] = (
+            "STAGE_COMPLETED"
+        )
+
+        return outcome
+
+    # --------------------------------------------------------
+    # PERSISTENT ACTIVATION
+    # --------------------------------------------------------
+
+    activated = unit_13_activate_stage(
+        symbol,
+        side,
+        cycle_id,
+        stage,
+        reached or confirmed > 0 or unresolved > 0,
+    )
+
+    outcome["execution_activated"] = activated
+
+    print(
+        "UNIT 13",
+        stage,
+        "EXECUTION ACTIVATED =",
+        activated,
+        flush=True,
+    )
+
+    if not activated:
+
+        outcome["status"] = "TARGET_NOT_REACHED"
+
+        return outcome
+
+    # --------------------------------------------------------
+    # ACTUAL REMAINING POSITION
+    # --------------------------------------------------------
+
+    active_size = unit_13_active_size(
+        side,
+        cycle_id,
+    )
+
+    outcome["active_size"] = (
+        unit_13_amount(active_size)
+    )
+
+    if active_size <= 0:
+
+        outcome["status"] = (
+            "NO_REMAINING_POSITION"
+        )
+
+        return outcome
+
+    # --------------------------------------------------------
+    # PROGRESSIVE OUTSTANDING QUANTITY
+    # --------------------------------------------------------
+
+    quantity = unit_13_stage_executable_quantity(
+        planned,
+        confirmed,
+        unresolved,
+        active_size,
+        step,
+    )
+
+    outcome["executable_quantity"] = (
+        unit_13_amount(quantity)
+    )
+
+    print(
+        "UNIT 13",
+        stage,
+        "PLANNED =", planned,
+        "CONFIRMED =", confirmed,
+        "ACTIVE SIZE =", active_size,
+        "EXECUTABLE =", quantity,
+        flush=True,
+    )
+
+    if quantity < minimum or quantity <= 0:
+
+        outcome["status"] = (
+            "BELOW_EXCHANGE_MINIMUM"
+        )
+
+        return outcome
+
+    # --------------------------------------------------------
+    # DIRECT EXCHANGE EXECUTION
+    # --------------------------------------------------------
+
+    execution = unit_13_execute_tp(
+        symbol,
+        side,
+        cycle_id,
+        stage,
+        quantity,
+    )
+
+    new_fill = D(
+        execution.get(
+            "filled_quantity",
+            "0",
+        )
+    )
+
+    confirmed += new_fill
+
+    completed = unit_13_stage_completed(
+        planned,
+        confirmed,
+    )
+
+    outcome.update({
+
+        "confirmed_quantity":
+            unit_13_amount(confirmed),
+
+        "completed": completed,
+
+        "attempted": True,
+
+        "exchange_write":
+            execution.get(
+                "exchange_write",
+                False,
+            ),
+
+        "status":
+            execution["status"],
+
+        "execution":
+            execution,
+    })
+
+    return outcome
+
+
+# ============================================================
+# 13.36 POSITION PROFIT AND ROI
+# ============================================================
+
+def unit_13_position_profit(
+    side,
+    size,
+    entry,
+    mark,
+    leverage,
+    multiplier="1",
+):
+
+    D = unit_13_v4_D
+
+    size = D(size)
+
+    entry = D(entry)
+
+    mark = D(mark)
+
+    leverage = D(leverage)
+
+    multiplier = D(multiplier)
+
+    direction = (
+        Decimal("1")
+        if side == "LONG"
+        else Decimal("-1")
+    )
+
+    unrealized_pnl = (
+        (mark - entry)
+        * size
+        * multiplier
+        * direction
+    )
+
+    margin = (
+        entry
+        * size
+        * multiplier
+        / leverage
+    )
+
+    roi = (
+        unrealized_pnl
+        / margin
+        * Decimal("100")
+        if margin > 0
+        else Decimal("0")
+    )
+
+    return unrealized_pnl, roi
+
+
+# ============================================================
+# 13.37 MANAGE ONE ACTIVE POSITION
+#
+# TP1 AND TP2 CAN EXECUTE IN SAME SCAN
+# TP3 HANDOVER INDEPENDENT OF HEDGE STATUS
+# ============================================================
+
+def unit_13_manage_position(
+    config,
+    unit_12_result,
+    position,
+    mark,
+    history=None,
+):
+
+    D = unit_13_v4_D
+
+    details = unit_13_position_details(
+        config,
+        position,
+    )
+
+    symbol = details["symbol"]
+
+    side = details["side"]
+
+    cycle_id = details["cycle_id"]
+
+    entry = details["entry"]
+
+    leverage = details["leverage"]
+
+    q1 = details["q1"]
+
+    q2 = details["q2"]
+
+    q3 = details["q3"]
+
+    t1 = details["t1"]
+
+    t2 = details["t2"]
+
+    mark = D(mark)
+
+    reconciliation = unit_13_reconcile_cycle(
+        symbol,
+        side,
+        cycle_id,
+        history,
+    )
+
+    stage_results = []
+
+    execution_results = []
+
+    # --------------------------------------------------------
+    # INDEPENDENT TP1 AND TP2 EXECUTION
+    # --------------------------------------------------------
+
+    for stage in ("TP1", "TP2"):
+
+        try:
+
+            stage_result = unit_13_execute_stage(
+                details,
+                stage,
+                mark,
+                reconciliation,
+            )
+
+            stage_results.append(stage_result)
+
+            execution = stage_result.get("execution")
+
+            if execution is not None:
+
+                execution_results.append(execution)
+
+                reconciliation = (
+                    unit_13_reconcile_cycle(
+                        symbol,
+                        side,
+                        cycle_id,
+                    )
+                )
+
+        except Exception as exc:
+
+            stage_results.append({
+
+                "stage": stage,
+
+                "status": "EXECUTION_ERROR",
+
+                "error": str(exc),
+
+                "exchange_write": False,
+            })
+
+            print(
+                "UNIT 13",
+                stage,
+                "EXECUTION ERROR =",
+                str(exc),
+                flush=True,
+            )
+
+    # --------------------------------------------------------
+    # FINAL CONFIRMED TRANSACTION ACCOUNTING
+    # --------------------------------------------------------
+
+    reconciliation = unit_13_reconcile_cycle(
+        symbol,
+        side,
+        cycle_id,
+    )
+
+    tp1_filled = reconciliation["filled"]["TP1"]
+
+    tp2_filled = reconciliation["filled"]["TP2"]
+
+    pending = reconciliation["pending"]
+
+    done1 = unit_13_stage_completed(
+        q1,
+        tp1_filled,
+    )
+
+    done2 = unit_13_stage_completed(
+        q2,
+        tp2_filled,
+    )
+
+    # --------------------------------------------------------
+    # ACTUAL REMAINING EXCHANGE POSITION
+    # --------------------------------------------------------
+
+    current = unit_13_current_position(side)
+
+    if (
+        current is not None
+        and unit_13_cycle_id(current) == cycle_id
+    ):
+
+        size = D(current["size"])
+
+        current_entry = (
+            D(current["openValue"]) / size
+        )
+
+        current_leverage = D(
+            current["leverage"]
+        )
+
+    else:
+
+        size = Decimal("0")
+
+        current_entry = entry
+
+        current_leverage = leverage
+
+    reached1 = unit_13_target_reached(
+        side,
+        mark,
+        t1,
+    )
+
+    reached2 = unit_13_target_reached(
+        side,
+        mark,
+        t2,
+    )
+
+    # --------------------------------------------------------
+    # TP3 ARMING
+    # ACTUAL REMAINING POSITION
+    # --------------------------------------------------------
+
+    armed = bool(
+        done1
+        and done2
+        and size > 0
+    )
+
+    # --------------------------------------------------------
+    # POSITION PROFIT REPORT
+    # --------------------------------------------------------
+
+    multiplier = config.get(
+        "market_precision",
+        {},
+    ).get(
+        "contract_multiplier",
+        "1",
+    )
+
+    unrealized_pnl, roi = unit_13_position_profit(
+        side,
+        size,
+        current_entry,
+        mark,
+        current_leverage,
+        multiplier,
+    )
+
+    # --------------------------------------------------------
+    # EXECUTION STATUS
+    # --------------------------------------------------------
+
+    attempted = bool(execution_results)
+
+    exchange_write = any(
+        execution.get("exchange_write", False)
+        for execution in execution_results
+    )
+
+    executed = any(
+        D(
+            execution.get("filled_quantity", "0")
+        ) > 0
+        for execution in execution_results
+    )
+
+    completed_execution = any(
+        execution.get("completed", False)
+        for execution in execution_results
+    )
+
+    actions = [
+        execution["stage"]
+        for execution in execution_results
+    ]
+
+    action = (
+        "+".join(actions)
+        if actions
+        else "NONE"
+    )
+
+    status = "MONITORING"
+
+    reason = "DYNAMIC_TP_TARGET_NOT_REACHED"
+
+    if attempted:
+
+        latest = execution_results[-1]
+
+        status = (
+            latest["stage"]
+            + "_"
+            + latest["status"]
+        )
+
+        reason = "EXCHANGE_EXECUTION_RESPONSE"
+
+    elif reached1 or reached2:
+
+        reason = "TP_TARGET_CONDITIONS_EVALUATED"
+
+    if armed:
+
+        status = "TP3_ARMED"
+
+        reason = "DYNAMIC_TP3_RUNTIME_REQUIRED"
+
+    if size <= 0:
+
+        status = "POSITION_CLOSED"
+
+        reason = "NO_REMAINING_CYCLE_POSITION"
+
+    # --------------------------------------------------------
+    # SHARED CONFIRMED TP TRANSACTIONS
+    # --------------------------------------------------------
+
+    transactions = unit_13_confirmed_transactions(
+        symbol,
+        side=side,
+        cycle_id=cycle_id,
+    )
+
+    # --------------------------------------------------------
+    # EXISTING UNIT 14 HANDOVER INTERFACE
+    # --------------------------------------------------------
+
+    result = unit_13_v4_base_result(
+        unit_12_result,
+        status,
+        reason,
+    )
+
+    result.update({
+
+        "symbol": symbol,
+
+        "cycle_id": cycle_id,
+
+        "position_side": side,
+
+        "position_size":
+            float(size),
+
+        "active_position_exists":
+            size > 0,
+
+        "position_exists":
+            size > 0,
+
+        "tp_management_required":
+            size > 0,
+
+        "average_entry_price":
+            float(current_entry),
+
+        "position_entry_price":
+            float(current_entry),
+
+        "mark_price":
+            float(mark),
+
+        "position_mark_price":
+            float(mark),
+
+        "position_leverage":
+            float(current_leverage),
+
+        "position_unrealized_pnl":
+            float(unrealized_pnl),
+
+        "position_roi_percent":
+            float(roi),
+
+        "position_cumulative_open_quantity":
+            float(details["cumulative_open"]),
+
+        "position_cumulative_close_quantity":
+            float(details["cumulative_close"]),
+
+        "tp_target_allocation": [
+
+            float(details["pct1"]),
+
+            float(details["pct2"]),
+
+            float(details["pct3"]),
+        ],
+
+        "tp1_target_price":
+            float(t1),
+
+        "tp2_target_price":
+            float(t2),
+
+        "tp1_quantity":
+            float(q1),
+
+        "tp2_quantity":
+            float(q2),
+
+        "tp3_quantity":
+            float(size),
+
+        "tp3_planned_quantity":
+            float(q3),
+
+        "tp1_verified_filled_quantity":
+            unit_13_amount(tp1_filled),
+
+        "tp2_verified_filled_quantity":
+            unit_13_amount(tp2_filled),
+
+        "tp1_completed":
+            done1,
+
+        "tp2_completed":
+            done2,
+
+        "tp3_armed":
+            armed,
+
+        "tp1_target_reached":
+            reached1,
+
+        "tp2_target_reached":
+            reached2,
+
+        "tp1_pending":
+            pending["TP1"],
+
+        "tp2_pending":
+            pending["TP2"],
+
+        "tp_history_unresolved":
+            bool(
+                pending["TP1"]
+                or pending["TP2"]
+            ),
+
+        "tp_legacy_closures_unattributed":
+            False,
+
+        "tp1_unresolved_quantity":
+            unit_13_amount(
+                reconciliation[
+                    "unresolved_quantity"
+                ]["TP1"]
+            ),
+
+        "tp2_unresolved_quantity":
+            unit_13_amount(
+                reconciliation[
+                    "unresolved_quantity"
+                ]["TP2"]
+            ),
+
+        "tp3_trailing_percent":
+            float(details["trail_ref"]),
+
+        "tp3_trailing_reference_percent":
+            float(details["trail_ref"]),
+
+        "tp3_trailing_min_percent":
+            float(details["trail_min"]),
+
+        "tp3_trailing_max_percent":
+            float(details["trail_max"]),
+
+        "tp3_trailing_dynamic":
+            True,
+
+        "tp1_net_roi_floor_percent":
+            float(details["tp1_floor"]),
+
+        "tp2_net_roi_floor_percent":
+            float(details["tp2_floor"]),
+
+        "tp_action":
+            action,
+
+        "tp_execution_attempted":
+            attempted,
+
+        "tp_execution_completed":
+            completed_execution,
+
+        "tp_execution_results":
+            execution_results,
+
+        "tp_stage_results":
+            stage_results,
+
+        "tp_confirmed_transactions":
+            transactions,
+
+        "tp_total_confirmed_close_quantity":
+            unit_13_amount(
+                tp1_filled + tp2_filled
+            ),
+
+        "tp_history_error":
+            reconciliation.get("history_error"),
+
+        "demo_order_executed":
+            executed,
+
+        "exchange_write":
+            exchange_write,
+
+        "position_management_independent_of_bot_mode":
+            True,
+
+        "real_submission_attempted":
+            False,
+    })
+
+    # --------------------------------------------------------
+    # SINGLE EXECUTION REPORT INTERFACE
+    # --------------------------------------------------------
+
+    if execution_results:
+
+        latest = execution_results[-1]
+
+        result.update({
+
+            "tp_order_id":
+                latest.get("order_id"),
+
+            "tp_client_order_id":
+                latest.get("client_id"),
+
+            "tp_close_quantity":
+                latest.get(
+                    "requested_quantity",
+                    "0",
+                ),
+
+            "tp_execution_status":
+                latest["status"],
+
+            "tp_execution_filled_quantity":
+                latest.get(
+                    "filled_quantity",
+                    "0",
+                ),
+        })
+
+    # --------------------------------------------------------
+    # EXECUTION LOG
+    # --------------------------------------------------------
+
+    diagnostics = (
+
+        ("SYMBOL", symbol),
+
+        ("POSITION SIDE", side),
+
+        ("POSITION CYCLE", cycle_id),
+
+        ("POSITION SIZE", size),
+
+        ("ENTRY PRICE", current_entry),
+
+        ("MARK PRICE", mark),
+
+        ("LEVERAGE", current_leverage),
+
+        ("TP ALLOCATION",
+         result["tp_target_allocation"]),
+
+        ("TP1 TARGET", t1),
+
+        ("TP2 TARGET", t2),
+
+        ("TP1 QUANTITY", q1),
+
+        ("TP2 QUANTITY", q2),
+
+        ("TP3 QUANTITY", size),
+
+        ("TP1 TARGET REACHED", reached1),
+
+        ("TP2 TARGET REACHED", reached2),
+
+        ("TP1 VERIFIED FILLED", tp1_filled),
+
+        ("TP2 VERIFIED FILLED", tp2_filled),
+
+        ("TP1 COMPLETED", done1),
+
+        ("TP2 COMPLETED", done2),
+
+        ("TP3 ARMED", armed),
+
+        ("TP ACTION", action),
+
+        ("TP EXECUTION COUNT",
+         len(execution_results)),
+
+        ("STATUS", status),
+
+        ("REASON", reason),
+
+        ("EXCHANGE WRITE", exchange_write),
+    )
+
+    for name, value in diagnostics:
+
+        print(
+            "UNIT 13",
+            name,
+            "=",
+            value,
+            flush=True,
+        )
+
+    return result
+
+
+# ============================================================
+# 13.38 MAIN UNIT 13 EXECUTION
+#
+# MANAGE ALL ACTIVE LONG AND SHORT POSITIONS
+# INDEPENDENT OF NEW ENTRY SIGNALS
+# ============================================================
+
+def fresh_reconstruction_unit_13(
+    config,
+    unit_12_result,
+):
+
+    print(
+        "=" * 80,
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 V9 DIRECT EXECUTION START",
+        flush=True,
+    )
+
+    unit_13_initialize_database()
+
+    positions = unit_13_v4_positions()
+
+    if not positions:
+
+        result = unit_13_v4_base_result(
+            unit_12_result,
+            "IDLE_NO_POSITION",
+            "NO_ACTIVE_DEMO_POSITION",
+        )
+
+        print(
+            "UNIT 13 ACTIVE POSITION COUNT = 0",
+            flush=True,
+        )
+
+        print(
+            "UNIT 13 STATUS = IDLE_NO_POSITION",
+            flush=True,
+        )
+
+        return result
+
+    _, symbol = unit_13_14_active_symbols()
+
+    mark = unit_13_v4_mark_price()
+
+    try:
+
+        history = unit_13_v4_history(symbol)
+
+    except Exception as exc:
+
+        history = []
+
+        print(
+            "UNIT 13 HISTORY RESPONSE =",
+            str(exc),
+            flush=True,
+        )
+
+    results = []
+
+    # --------------------------------------------------------
+    # INDEPENDENT POSITION MANAGEMENT
+    # --------------------------------------------------------
+
+    for position in positions:
+
+        try:
+
+            result = unit_13_manage_position(
+                config,
+                unit_12_result,
+                position,
+                mark,
+                history,
+            )
+
+        except Exception as exc:
+
+            result = unit_13_v4_base_result(
+                unit_12_result,
+                "ERROR",
+                str(exc),
+            )
+
+            result.update({
+
+                "symbol": symbol,
+
+                "cycle_id":
+                    unit_13_cycle_id(position),
+
+                "position_side":
+                    str(
+                        position.get("side") or ""
+                    ).upper(),
+
+                "position_size":
+                    float(
+                        position.get("size") or 0
+                    ),
+
+                "active_position_exists":
+                    True,
+
+                "position_exists":
+                    True,
+
+                "execution_error":
+                    str(exc),
+            })
+
+            print(
+                "UNIT 13 POSITION EXECUTION ERROR =",
+                str(exc),
+                flush=True,
+            )
+
+        results.append(result)
+
+    # --------------------------------------------------------
+    # PRESERVE SINGLE RESULT INTERFACE
+    # INCLUDE ALL POSITION RESULTS
+    # --------------------------------------------------------
+
+    primary = next(
+
+        (
+            result
+            for result in results
+            if result.get("active_position_exists")
+            and result.get("status") != "ERROR"
+        ),
+
+        results[0],
+    )
+
+    output = dict(primary)
+
+    output["position_results"] = results
+
+    output["active_position_count"] = sum(
+
+        1
+
+        for result in results
+
+        if result.get("active_position_exists")
+    )
+
+    output["active_position_exists"] = bool(
+        output["active_position_count"]
+    )
+
+    output["position_exists"] = (
+        output["active_position_exists"]
+    )
+
+    output["exchange_write"] = any(
+
+        result.get("exchange_write", False)
+
+        for result in results
+    )
+
+    output["tp_execution_attempted"] = any(
+
+        result.get(
+            "tp_execution_attempted",
+            False,
+        )
+
+        for result in results
+    )
+
+    output["tp_execution_completed"] = any(
+
+        result.get(
+            "tp_execution_completed",
+            False,
+        )
+
+        for result in results
+    )
+
+    output["demo_order_executed"] = any(
+
+        result.get(
+            "demo_order_executed",
+            False,
+        )
+
+        for result in results
+    )
+
+    output["tp_execution_results"] = [
+
+        execution
+
+        for result in results
+
+        for execution in result.get(
+            "tp_execution_results",
+            [],
+        )
+    ]
+
+    output["tp_confirmed_transactions"] = [
+
+        transaction
+
+        for result in results
+
+        for transaction in result.get(
+            "tp_confirmed_transactions",
+            [],
+        )
+    ]
+
+    output["tp_execution_count"] = len(
+        output["tp_execution_results"]
+    )
+
+    print(
+        "UNIT 13 ACTIVE POSITION COUNT =",
+        output["active_position_count"],
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 TOTAL TP EXECUTIONS =",
+        output["tp_execution_count"],
+        flush=True,
+    )
+
+    print(
+        "UNIT 13 POSITION MANAGEMENT COMPLETE",
+        flush=True,
+    )
+
+    print(
+        "=" * 80,
+        flush=True,
+    )
+
+    return output
+
+
+# ============================================================
+# 13.39 ORIGINAL HYBRID ADAPTER INTERFACE
+# ============================================================
+
+def fresh_unit_13_hybrid_adapter(
+    config,
+    unit_12_result,
+):
+
+    try:
+
+        return fresh_reconstruction_unit_13(
+            config,
+            unit_12_result,
+        )
+
+    except Exception as exc:
+
+        print(
+            "UNIT 13 EXECUTION ERROR =",
+            str(exc),
+            flush=True,
+        )
+
+        result = unit_13_v4_base_result(
+            unit_12_result,
+            "ERROR",
+            str(exc),
+        )
+
+        result["execution_error"] = str(exc)
+
+        return result
+
+
+# ============================================================
+# 13.40 NONBLOCKING LOCAL DIAGNOSTICS
+#
+# DIAGNOSTICS DO NOT AUTHORIZE EXECUTION
+# ============================================================
+
+def unit_13_validation_v5():
+
+    checks = {}
+
+    D = unit_13_v4_D
+
+    # --------------------------------------------------------
+    # DATABASE INITIALIZATION
+    # --------------------------------------------------------
+
+    try:
+
+        db = unit_13_db()
+
+        db.close()
+
+        checks["SQLITE"] = "PASS"
+
+    except Exception as exc:
+
+        checks["SQLITE"] = "FAIL: " + str(exc)
+
+    # --------------------------------------------------------
+    # TP ALLOCATION
+    # --------------------------------------------------------
+
+    try:
+
+        allocation = unit_13_v4_allocation(
+            D("12"),
+            D("1"),
+            10,
+            20,
+        )
+
+        assert allocation == (
+            D("1"),
+            D("2"),
+            D("9"),
+        )
+
+        checks["TP_ALLOCATION"] = "PASS"
+
+    except Exception as exc:
+
+        checks["TP_ALLOCATION"] = (
+            "FAIL: " + str(exc)
+        )
+
+    # --------------------------------------------------------
+    # LONG TARGET CALCULATION
+    # --------------------------------------------------------
+
+    try:
+
+        t1, t2 = unit_13_v4_targets(
+            D("100"),
+            D("10"),
+            "LONG",
+            D("0.01"),
+            D("20"),
+            D("40"),
+            D("0.08"),
+        )
+
+        assert t2 > t1 > D("100")
+
+        checks["LONG_TP_TARGETS"] = "PASS"
+
+    except Exception as exc:
+
+        checks["LONG_TP_TARGETS"] = (
+            "FAIL: " + str(exc)
+        )
+
+    # --------------------------------------------------------
+    # SHORT TARGET CALCULATION
+    # --------------------------------------------------------
+
+    try:
+
+        t1, t2 = unit_13_v4_targets(
+            D("100"),
+            D("10"),
+            "SHORT",
+            D("0.01"),
+            D("20"),
+            D("40"),
+            D("0.08"),
+        )
+
+        assert t2 < t1 < D("100")
+
+        checks["SHORT_TP_TARGETS"] = "PASS"
+
+    except Exception as exc:
+
+        checks["SHORT_TP_TARGETS"] = (
+            "FAIL: " + str(exc)
+        )
+
+    # --------------------------------------------------------
+    # INCLUSIVE TARGET CONDITIONS
+    # --------------------------------------------------------
+
+    try:
+
+        assert unit_13_target_reached(
+            "LONG",
+            D("102"),
+            D("102"),
+        )
+
+        assert unit_13_target_reached(
+            "LONG",
+            D("105"),
+            D("102"),
+        )
+
+        assert unit_13_target_reached(
+            "SHORT",
+            D("98"),
+            D("98"),
+        )
+
+        assert unit_13_target_reached(
+            "SHORT",
+            D("95"),
+            D("98"),
+        )
+
+        checks["INCLUSIVE_TP_TARGETS"] = "PASS"
+
+    except Exception as exc:
+
+        checks["INCLUSIVE_TP_TARGETS"] = (
+            "FAIL: " + str(exc)
+        )
+
+    # --------------------------------------------------------
+    # OUTSTANDING QUANTITY WITHOUT RESERVATION
+    # --------------------------------------------------------
+
+    try:
+
+        quantity = (
+            unit_13_stage_executable_quantity(
+                D("6"),
+                D("2"),
+                D("1"),
+                D("10"),
+                D("1"),
+            )
+        )
+
+        assert quantity == D("4")
+
+        checks["PARTIAL_FILL_ACCOUNTING"] = "PASS"
+
+    except Exception as exc:
+
+        checks["PARTIAL_FILL_ACCOUNTING"] = (
+            "FAIL: " + str(exc)
+        )
+
+    # --------------------------------------------------------
+    # ZERO ALLOCATION COMPLETION
+    # --------------------------------------------------------
+
+    try:
+
+        assert not unit_13_stage_completed(
+            D("0"),
+            D("0"),
+        )
+
+        assert not unit_13_stage_completed(
+            D("1"),
+            D("0"),
+        )
+
+        assert unit_13_stage_completed(
+            D("1"),
+            D("1"),
+        )
+
+        assert unit_13_v4_allocation(
+            D("9"),
+            D("1"),
+            10,
+            20,
+        ) == (
+            D("1"),
+            D("1"),
+            D("7"),
+        )
+
+        checks["ZERO_ALLOCATION"] = "PASS"
+
+    except Exception as exc:
+
+        checks["ZERO_ALLOCATION"] = (
+            "FAIL: " + str(exc)
+        )
+
+    # --------------------------------------------------------
+    # DIAGNOSTIC REPORT
+    # --------------------------------------------------------
+
+    passed = all(
+        value == "PASS"
+        for value in checks.values()
+    )
+
+    for name, value in checks.items():
+
+        print(
+            "UNIT 13 TEST:",
+            name,
+            "=",
+            value,
+            flush=True,
+        )
+
+    print(
+        "UNIT 13 LOCAL DIAGNOSTICS =",
+        "PASS" if passed else "FAIL",
+        flush=True,
+    )
+
+    return {
+
+        "unit": 13,
+
+        "version": "V9",
+
+        "passed": passed,
+
+        "checks": checks,
+    }
+
+
+# ============================================================
+# 13.41 ORIGINAL INITIALIZATION AND HANDOVER VARIABLES
+# ============================================================
+
+FRESH_UNIT_13_VALIDATION_READY = (
+    unit_13_validation_v5()
+)
+
+FRESH_RECONSTRUCTION_UNIT_13_RESULT = (
+    fresh_unit_13_hybrid_adapter(
+        FRESH_RECONSTRUCTION_CONFIG,
+        FRESH_RECONSTRUCTION_UNIT_12_RESULT,
+    )
+)
+
+print(
+    "FRESH RECONSTRUCTION UNIT 13 V9 READY =",
+    FRESH_UNIT_13_VALIDATION_READY,
+    flush=True,
+)
+
+
+# ============================================================
+# END COMPLETE UNIT 13 V9
+# END PART 3 OF 3
+# NEXT SECTION: UNIT 14
+# ZERO INDENTATION
+# ============================================================
+
+
+
+# ============================================================
+# COMPLETE UNIT 14 V6 RECONSTRUCTION
+# PART 1 OF 4
+# DIRECT EXCHANGE EXECUTION FOUNDATION
+# COMPATIBLE WITH UNIT 13 V8 HANDOVER
+# ZERO INDENTATION
+# ============================================================
+
+import os
+import json
+import time
+import uuid
+import hashlib
+import sqlite3
+import urllib.parse
+
+from decimal import Decimal, ROUND_DOWN
+
+
+# ============================================================
+# 14.01 EXCHANGE ENDPOINTS
+# ============================================================
+
+UNIT14_V3_BASE = "https://api-contract.weex.com"
+
+UNIT14_V3_POSITION = "/capi/v3/sim/position/allPosition"
+
+UNIT14_V3_BALANCE = "/capi/v3/sim/balance"
+
+UNIT14_V3_HISTORY = "/capi/v3/sim/order/history"
+
+UNIT14_V3_ORDER = "/capi/v3/sim/order"
+
+
+UNIT14_HEDGE_ACTIONS = (
+    "H1-C",
+    "H1-H",
+    "H2-C",
+    "H2-H",
+    "R1-C",
+    "R1-O",
+    "R2-C",
+    "R2-O",
+)
+
+UNIT14_BACKUP_ACTIONS = (
+    "B1",
+    "B2",
+    "B3",
+    "B4",
+    "B5",
+)
+
+UNIT14_PROFIT_ACTIONS = (
+    "BE-C",
+    "TP3-C",
+)
+
+UNIT14_STAGE_ACTIONS = (
+    UNIT14_HEDGE_ACTIONS
+    + UNIT14_BACKUP_ACTIONS
+    + UNIT14_PROFIT_ACTIONS
+)
+
+
+# ============================================================
+# 14.02 DECIMAL AND QUANTITY UTILITIES
+# ============================================================
+
+def unit_14_v3_D(
+    value,
+    name="VALUE",
+    zero=False,
+):
+
+    return Decimal(str(value))
+
+
+def unit_14_amount(value):
+
+    return format(
+        Decimal(str(value)),
+        "f",
+    )
+
+
+def unit_14_v3_floor(value, step):
+
+    value = Decimal(str(value))
+
+    step = Decimal(str(step))
+
+    return (
+        value / step
+    ).to_integral_value(
+        rounding=ROUND_DOWN
+    ) * step
+
+
+def unit_14_opposite_side(side):
+
+    return {
+        "LONG": "SHORT",
+        "SHORT": "LONG",
+    }[str(side).upper()]
+
+
+# ============================================================
+# 14.03 UNIVERSAL ACTIVE SYMBOL
+# EXISTING RENDER SYMBOL HANDOVER
+# ============================================================
+
+def unit_14_active_symbols():
+
+    return unit_13_14_active_symbols()
+
+
+# ============================================================
+# 14.04 SHARED AUTHENTICATED EXCHANGE REQUEST
+# ============================================================
+
+def unit_14_v3_signed_request(
+    method,
+    path,
+    query="",
+    payload=None,
+):
+
+    if method.upper() == "GET":
+
+        params = (
+
+            urllib.parse.parse_qsl(
+                query,
+                keep_blank_values=True,
+            )
+
+            if isinstance(query, str)
+
+            else query
+        )
+
+        return unit_13_v4_signed_request(
+
+            method,
+
+            path,
+
+            params or None,
+        )
+
+    return unit_13_v4_signed_request(
+
+        method,
+
+        path,
+
+        payload,
+    )
+
+
+# ============================================================
+# 14.05 EXCHANGE RESPONSE RECORDS
+# ============================================================
+
+def unit_14_response_records(response):
+
+    if isinstance(response, list):
+
+        return response
+
+    if isinstance(response, dict):
+
+        for key in (
+
+            "data",
+            "list",
+            "rows",
+            "records",
+            "orders",
+            "positions",
+            "balances",
+            "orderList",
+        ):
+
+            if key in response:
+
+                return unit_14_response_records(
+                    response[key]
+                )
+
+    raise RuntimeError(
+
+        "UNIT 14 UNRECOGNIZED EXCHANGE RESPONSE: "
+
+        + str(response)
+    )
+
+
+# ============================================================
+# 14.06 CURRENT EXCHANGE POSITIONS
+# LONG AND SHORT
+# ============================================================
+
+def unit_14_v3_positions():
+
+    _, symbol = unit_14_active_symbols()
+
+    response = unit_14_v3_signed_request(
+
+        "GET",
+
+        UNIT14_V3_POSITION,
+    )
+
+    rows = unit_14_response_records(
+        response
+    )
+
+    positions = {}
+
+    for position in rows:
+
+        current_symbol = str(
+
+            position.get("symbol")
+            or ""
+
+        ).upper()
+
+        if current_symbol != symbol.upper():
+
+            continue
+
+        size = Decimal(
+
+            str(
+                position.get("size")
+                or 0
+            )
+        )
+
+        side = str(
+
+            position.get("side")
+            or ""
+
+        ).upper()
+
+        if size > 0 and side in (
+            "LONG",
+            "SHORT",
+        ):
+
+            positions[side] = position
+
+    return positions
+
+
+def unit_14_v3_position(side=None):
+
+    positions = unit_14_v3_positions()
+
+    if side is not None:
+
+        return positions.get(
+            str(side).upper()
+        )
+
+    if len(positions) == 1:
+
+        return next(
+            iter(positions.values())
+        )
+
+    return None
+
+
+def unit_14_position_quantities():
+
+    positions = unit_14_v3_positions()
+
+    return {
+
+        side: Decimal(
+
+            str(
+
+                positions.get(
+                    side,
+                    {},
+                ).get("size")
+
+                or 0
+            )
+        )
+
+        for side in (
+            "LONG",
+            "SHORT",
+        )
+    }
+
+
+# ============================================================
+# 14.07 AVAILABLE EXCHANGE BALANCE
+# USED FOR PROGRESSIVE OPENING QUANTITY
+# NOT FOR POSITION CLOSURES
+# ============================================================
+
+def unit_14_v3_balance():
+
+    response = unit_14_v3_signed_request(
+
+        "GET",
+
+        UNIT14_V3_BALANCE,
+    )
+
+    rows = unit_14_response_records(
+        response
+    )
+
+    for row in rows:
+
+        if str(
+
+            row.get("asset")
+            or ""
+
+        ).upper() == "SUSDT":
+
+            return Decimal(
+
+                str(
+                    row["availableBalance"]
+                )
+            )
+
+    raise RuntimeError(
+        "UNIT 14 SUSDT BALANCE MISSING"
+    )
+
+
+# ============================================================
+# 14.08 EXCHANGE ORDER HISTORY
+# TRANSACTION ACCOUNTING
+# ============================================================
+
+def unit_14_v3_history(
+    demo_symbol=None,
+    start_time=None,
+    end_time=None,
+):
+
+    if demo_symbol is None:
+
+        _, demo_symbol = (
+            unit_14_active_symbols()
+        )
+
+    orders = []
+
+    for page in range(20):
+
+        params = {
+
+            "symbol": demo_symbol,
+
+            "limit": 1000,
+
+            "page": page,
+        }
+
+        if start_time is not None:
+
+            params["startTime"] = int(
+                start_time
+            )
+
+        if end_time is not None:
+
+            params["endTime"] = int(
+                end_time
+            )
+
+        response = (
+            unit_14_v3_signed_request(
+
+                "GET",
+
+                UNIT14_V3_HISTORY,
+
+                params,
+            )
+        )
+
+        batch = (
+            unit_14_response_records(
+                response
+            )
+        )
+
+        orders.extend(batch)
+
+        if len(batch) < 1000:
+
+            break
+
+    return orders
+
+
+# ============================================================
+# 14.09 CURRENT MARK AND DYNAMIC ATR
+# ============================================================
+
+def unit_14_v3_mark():
+
+    return Decimal(
+
+        str(
+            unit_13_v4_mark_price()
+        )
+    )
+
+
+def unit_14_current_atr():
+
+    return Decimal(
+
+        str(
+
+            FRESH_RECONSTRUCTION_ANALYSIS_SNAPSHOT[
+                "atr14"
+            ]
+        )
+    )
+
+
+# ============================================================
+# 14.10 POSITION IDENTITY AND DETAILS
+# ============================================================
+
+def unit_14_v3_trade_key(position):
+
+    return unit_13_cycle_id(
+        position
+    )
+
+
+def unit_14_position_details(position):
+
+    D = unit_14_v3_D
+
+    size = D(
+        position["size"]
+    )
+
+    return {
+
+        "symbol": str(
+            position["symbol"]
+        ).upper(),
+
+        "side": str(
+            position["side"]
+        ).upper(),
+
+        "size": size,
+
+        "entry": (
+            D(position["openValue"])
+            / size
+        ),
+
+        "leverage": D(
+            position["leverage"]
+        ),
+
+        "liquidation": D(
+
+            position.get(
+                "liquidationPrice"
+            )
+
+            or 0
+        ),
+
+        "cycle_id":
+            unit_14_v3_trade_key(
+                position
+            ),
+
+        "position": position,
+    }
+
+
+# ============================================================
+# 14.11 CONTRACT QUANTITY AND PRICE PRECISION
+# ============================================================
+
+def unit_14_contract_details(config):
+
+    D = unit_14_v3_D
+
+    precision = config[
+        "market_precision"
+    ]
+
+    return {
+
+        "step": D(
+            precision["quantity_step"]
+        ),
+
+        "minimum": D(
+            precision["minimum_quantity"]
+        ),
+
+        "price_step": D(
+            precision["price_step"]
+        ),
+
+        "multiplier": D(
+
+            precision.get(
+                "contract_multiplier",
+                "1",
+            )
+        ),
+    }
+
+
+# ============================================================
+# 14.12 SYMMETRICAL HEDGE AND RECOVERY QUANTITIES
+#
+# FRACTIONAL HALF WHERE EXCHANGE SUPPORTS IT
+# INTEGER REMAINDER PRESERVED WHERE REQUIRED
+# ============================================================
+
+def unit_14_symmetrical_quantities(
+    original_quantity,
+    quantity_step,
+):
+
+    D = unit_14_v3_D
+
+    total = unit_14_v3_floor(
+
+        D(original_quantity),
+
+        D(quantity_step),
+    )
+
+    half = unit_14_v3_floor(
+
+        total / D(2),
+
+        D(quantity_step),
+    )
+
+    remainder = total - half
+
+    return {
+
+        "original_quantity": total,
+
+        "h1_quantity": half,
+
+        "h2_quantity": remainder,
+
+        "r1_after_h1_quantity": half,
+
+        "r1_after_h2_quantity": remainder,
+
+        "r2_quantity": half,
+
+        "symmetrical_step":
+
+            D(quantity_step) * D(2),
+
+        "exact_half_supported":
+
+            half == remainder,
+    }
+
+
+# ============================================================
+# 14.13 EXPECTED POSITION DISTRIBUTION
+# ============================================================
+
+def unit_14_stage_distribution(
+    original_quantity,
+    quantity_step,
+    stage,
+    recovered_before_h2=False,
+):
+
+    quantities = (
+        unit_14_symmetrical_quantities(
+
+            original_quantity,
+
+            quantity_step,
+        )
+    )
+
+    total = quantities[
+        "original_quantity"
+    ]
+
+    half = quantities[
+        "h1_quantity"
+    ]
+
+    remainder = quantities[
+        "h2_quantity"
+    ]
+
+    distributions = {
+
+        "E0": (
+            total,
+            Decimal("0"),
+        ),
+
+        "H1": (
+            remainder,
+            half,
+        ),
+
+        "H2": (
+            Decimal("0"),
+            total,
+        ),
+
+        "R1": (
+
+            (
+                total,
+                Decimal("0"),
+            )
+
+            if recovered_before_h2
+
+            else (
+                remainder,
+                half,
+            )
+        ),
+
+        "R2": (
+            total,
+            Decimal("0"),
+        ),
+    }
+
+    original, opposite = (
+        distributions[stage]
+    )
+
+    return {
+
+        "original_quantity": original,
+
+        "opposite_quantity": opposite,
+
+        "total_quantity":
+
+            original + opposite,
+
+        "baseline_quantity": total,
+    }
+
+
+# ============================================================
+# 14.14 SIGNED DYNAMIC ATR REFERENCES
+#
+# H1 >= +1
+# H2 >= +2
+# R1 <= -1
+# R2 <= -2
+#
+# HEDGE REFERENCE: ORIGINAL ENTRY
+# RECOVERY REFERENCE: ADVERSE PEAK
+# ============================================================
+
+# ============================================================
+# ADJUSTABLE H1 H2 R1 R2 RENDER CONFIGURATION
+# ============================================================
+
+UNIT14_ATR_CONFIG_PATH = (
+    "/var/data/unit14_atr_configuration.sqlite3"
+)
+
+UNIT14_ATR_LAST_INPUT = None
+UNIT14_ATR_ACCEPTED = None
+UNIT14_ATR_PENDING_NOTICE = None
+
+
+def unit_14_parse_atr_thresholds(raw):
+
+    values = tuple(
+        Decimal(value.strip())
+        for value in str(raw).split(",")
+    )
+
+    if len(values) != 4:
+        raise ValueError(
+            "Expected four ATR thresholds"
+        )
+
+    if not all(
+        value.is_finite()
+        for value in values
+    ):
+        raise ValueError(
+            "ATR thresholds must be finite"
+        )
+
+    h1, h2, r1, r2 = values
+
+    if not (
+        Decimal("0") < h1 < h2
+        and r2 < r1 < Decimal("0")
+    ):
+        raise ValueError(
+            "Required: H2 > H1 > 0; "
+            "R2 < R1 < 0"
+        )
+
+    return values
+
+
+def unit_14_atr_thresholds(config=None):
+
+    global UNIT14_ATR_LAST_INPUT
+    global UNIT14_ATR_ACCEPTED
+    global UNIT14_ATR_PENDING_NOTICE
+
+    raw = os.getenv(
+        "HEDGE_ATR_THRESHOLDS",
+        "5,10,-5,-10",
+    ).strip()
+
+    if (
+        raw == UNIT14_ATR_LAST_INPUT
+        and UNIT14_ATR_ACCEPTED is not None
+    ):
+        return UNIT14_ATR_ACCEPTED.copy()
+
+    db = sqlite3.connect(
+        UNIT14_ATR_CONFIG_PATH,
+        timeout=10,
+    )
+
+    try:
+
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS
+            accepted_atr_configuration (
+                id INTEGER PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
+
+        row = db.execute("""
+            SELECT value
+            FROM accepted_atr_configuration
+            WHERE id = 1
+        """).fetchone()
+
+        previous = (
+            unit_14_parse_atr_thresholds(row[0])
+            if row
+            else unit_14_parse_atr_thresholds(
+                "5,10,-5,-10"
+            )
+        )
+
+        try:
+
+            accepted = (
+                unit_14_parse_atr_thresholds(raw)
+            )
+
+            status = "ACCEPTED"
+            reason = "VALID_CONFIGURATION"
+
+        except Exception as exc:
+
+            accepted = previous
+            status = "REJECTED"
+            reason = str(exc)
+
+        accepted_text = ",".join(
+            str(value)
+            for value in accepted
+        )
+
+        db.execute("""
+            INSERT INTO accepted_atr_configuration
+                (id, value)
+            VALUES (1, ?)
+            ON CONFLICT(id)
+            DO UPDATE SET value = excluded.value
+        """, (accepted_text,))
+
+        db.commit()
+
+    finally:
+
+        db.close()
+
+    h1, h2, r1, r2 = accepted
+
+    UNIT14_ATR_ACCEPTED = {
+        "h1": h1,
+        "h2": h2,
+        "r1": r1,
+        "r2": r2,
+    }
+
+    UNIT14_ATR_LAST_INPUT = raw
+
+    message = (
+        f"HEDGE ATR CONFIGURATION {status}\n"
+        f"Requested: {raw}\n"
+        f"H1: {h1:+f} ATR\n"
+        f"H2: {h2:+f} ATR\n"
+        f"R1: {r1:+f} ATR\n"
+        f"R2: {r2:+f} ATR\n"
+        f"Reason: {reason}"
+    )
+
+    UNIT14_ATR_PENDING_NOTICE = message
+
+    print(
+        "UNIT 14 ATR CONFIGURATION STATUS =",
+        status,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 REQUESTED ATR THRESHOLDS =",
+        raw,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 ACCEPTED ATR THRESHOLDS =",
+        accepted_text,
+        flush=True,
+    )
+
+    return UNIT14_ATR_ACCEPTED.copy()
+
+# ============================================================
+# UNIFIED DYNAMIC ATR EXECUTION REFERENCES
+# ============================================================
+
+def unit_14_atr_references(
+    original_side,
+    original_entry,
+    adverse_peak,
+    mark,
+    atr,
+):
+
+    D = Decimal
+
+    side = str(original_side).upper()
+
+    entry = D(str(original_entry))
+    peak = D(str(adverse_peak))
+    mark = D(str(mark))
+    atr = D(str(atr))
+
+    thresholds = unit_14_atr_thresholds()
+
+    h1 = thresholds["h1"]
+    h2 = thresholds["h2"]
+    r1 = thresholds["r1"]
+    r2 = thresholds["r2"]
+
+    if atr <= 0:
+        raise ValueError(
+            "Dynamic ATR must be positive"
+        )
+
+    if side == "LONG":
+
+        adverse_atr = (
+            entry - mark
+        ) / atr
+
+        recovery_atr = (
+            peak - mark
+        ) / atr
+
+        h1_price = entry - h1 * atr
+        h2_price = entry - h2 * atr
+
+        r1_price = peak - r1 * atr
+        r2_price = peak - r2 * atr
+
+    elif side == "SHORT":
+
+        adverse_atr = (
+            mark - entry
+        ) / atr
+
+        recovery_atr = (
+            mark - peak
+        ) / atr
+
+        h1_price = entry + h1 * atr
+        h2_price = entry + h2 * atr
+
+        r1_price = peak + r1 * atr
+        r2_price = peak + r2 * atr
+
+    else:
+
+        raise ValueError(
+            "Invalid original position side"
+        )
+
+    return {
+
+        "side": side,
+
+        "entry": entry,
+
+        "peak": peak,
+
+        "mark": mark,
+
+        "atr": atr,
+
+        "adverse_atr": adverse_atr,
+
+        "recovery_atr": recovery_atr,
+
+        "h1_price": h1_price,
+
+        "h2_price": h2_price,
+
+        "r1_price": r1_price,
+
+        "r2_price": r2_price,
+
+        "h1_reached": adverse_atr >= h1,
+
+        "h2_reached": adverse_atr >= h2,
+
+        "r1_reached": recovery_atr <= r1,
+
+        "r2_reached": recovery_atr <= r2,
+
+        "h1_threshold": h1,
+
+        "h2_threshold": h2,
+
+        "r1_threshold": r1,
+
+        "r2_threshold": r2,
+
+    }
+
+# ============================================================
+# 14.15 UPDATE ADVERSE PRICE PEAK
+# ============================================================
+
+def unit_14_update_adverse_peak(
+    original_side,
+    previous_peak,
+    mark,
+):
+
+    D = unit_14_v3_D
+
+    mark = D(mark)
+
+    if previous_peak is None:
+
+        return mark
+
+    peak = D(previous_peak)
+
+    if str(original_side).upper() == "LONG":
+
+        return min(
+            peak,
+            mark,
+        )
+
+    return max(
+        peak,
+        mark,
+    )
+
+
+# ============================================================
+# 14.16 UNIQUE ORDER ATTEMPT ID
+# ============================================================
+
+def unit_14_stage_client_id(
+    cycle_id,
+    action,
+):
+
+    digest = hashlib.sha256(
+
+        (
+
+            str(cycle_id)
+
+            + "|"
+
+            + str(action)
+
+            + "|"
+
+            + uuid.uuid4().hex
+
+        ).encode("utf-8")
+
+    ).hexdigest()[:20]
+
+    return (
+
+        "U14-"
+
+        + str(action).upper()
+
+        + "-"
+
+        + digest
+    )
+
+
+def unit_14_v3_backup_id(
+    stage,
+    key,
+):
+
+    return (
+
+        "FR-B"
+
+        + str(stage)
+
+        + "-"
+
+        + str(key)
+
+    )[:36]
+
+
+# ============================================================
+# 14.17 DIRECT MARKET ORDER SUBMISSION
+#
+# NO ATR VERIFICATION INSIDE SUBMISSION
+# NO BOT_MODE CONDITION
+# NO OWNERSHIP LOCK
+# NO AVAILABLE BALANCE CHECK INSIDE CLOSE
+# ============================================================
+
+def unit_14_submit_order(
+    symbol,
+    position_side,
+    quantity,
+    client_id,
+    is_close=False,
+):
+
+    position_side = str(
+        position_side
+    ).upper()
+
+    if is_close:
+
+        order_side = {
+
+            "LONG": "SELL",
+
+            "SHORT": "BUY",
+
+        }[position_side]
+
+    else:
+
+        order_side = {
+
+            "LONG": "BUY",
+
+            "SHORT": "SELL",
+
+        }[position_side]
+
+    payload = {
+
+        "symbol": symbol,
+
+        "side": order_side,
+
+        "positionSide": position_side,
+
+        "type": "MARKET",
+
+        "quantity":
+            unit_14_amount(quantity),
+
+        "newClientOrderId":
+            client_id,
+    }
+
+    print(
+
+        "UNIT 14 DIRECT ORDER SUBMISSION =",
+
+        payload,
+
+        flush=True,
+    )
+
+    response = unit_14_v3_signed_request(
+
+        "POST",
+
+        UNIT14_V3_ORDER,
+
+        payload=payload,
+    )
+
+    print(
+
+        "UNIT 14 EXCHANGE RESPONSE =",
+
+        response,
+
+        flush=True,
+    )
+
+    return response
+
+
+def unit_14_submit_close(
+    symbol,
+    side,
+    quantity,
+    client_id,
+):
+
+    return unit_14_submit_order(
+
+        symbol,
+
+        side,
+
+        quantity,
+
+        client_id,
+
+        is_close=True,
+    )
+
+
+def unit_14_submit_open(
+    symbol,
+    side,
+    quantity,
+    client_id,
+):
+
+    return unit_14_submit_order(
+
+        symbol,
+
+        side,
+
+        quantity,
+
+        client_id,
+
+        is_close=False,
+    )
+
+
+# ============================================================
+# 14.18 EXCHANGE RESPONSE ACCOUNTING
+# NO ASSUMED FILLS
+# ============================================================
+
+def unit_14_response_details(response):
+
+    D = unit_14_v3_D
+
+    if not isinstance(response, dict):
+
+        return {
+
+            "state": "SUBMISSION_UNCERTAIN",
+
+            "exchange_order_id": None,
+
+            "confirmed_filled": "0",
+
+            "response": response,
+        }
+
+    data = response.get("data")
+
+    order = (
+
+        data
+
+        if isinstance(data, dict)
+
+        else response
+    )
+
+    exchange_id = (
+
+        order.get("orderId")
+
+        or order.get("order_id")
+    )
+
+    status = str(
+
+        order.get("status")
+
+        or order.get("state")
+
+        or ""
+
+    ).upper()
+
+    filled = D(
+
+        order.get("executedQty")
+
+        or order.get("filledQty")
+
+        or 0
+    )
+
+    if status == "FILLED":
+
+        state = (
+
+            "FILLED"
+
+            if filled > 0
+
+            else "FILL_QUANTITY_UNREPORTED"
+        )
+
+    elif status in (
+
+        "REJECTED",
+        "CANCELED",
+        "CANCELLED",
+        "EXPIRED",
+    ):
+
+        state = (
+
+            "PARTIAL_TERMINAL"
+
+            if filled > 0
+
+            else status
+        )
+
+    elif response.get("success") is False:
+
+        state = (
+
+            "PARTIAL_TERMINAL"
+
+            if filled > 0
+
+            else "REJECTED"
+        )
+
+    elif filled > 0:
+
+        state = "PARTIALLY_FILLED"
+
+    elif exchange_id:
+
+        state = "SUBMITTED"
+
+    else:
+
+        state = "SUBMISSION_UNCERTAIN"
+
+    return {
+
+        "state": state,
+
+        "exchange_order_id":
+
+            str(exchange_id)
+
+            if exchange_id is not None
+
+            else None,
+
+        "confirmed_filled":
+            unit_14_amount(filled),
+
+        "response": response,
+    }
+
+
+# ============================================================
+# 14.19 REQUIRED OPENING MARGIN
+# CALCULATION ONLY
+# ============================================================
+
+def unit_14_required_margin(
+    quantity,
+    mark,
+    leverage,
+    contract_multiplier="1",
+    buffer_percent="0",
+):
+
+    D = unit_14_v3_D
+
+    return (
+
+        D(quantity)
+
+        * D(mark)
+
+        * D(contract_multiplier)
+
+        / D(leverage)
+
+    ) * (
+
+        D(1)
+
+        + D(buffer_percent) / D(100)
+    )
+
+
+# ============================================================
+# 14.20 PROGRESSIVE AFFORDABLE QUANTITY
+#
+# EXECUTE AFFORDABLE PORTION
+# RETAIN OUTSTANDING PORTION
+# NO FULL-TARGET FUNDING REQUIREMENT
+# ============================================================
+
+def unit_14_affordable_quantity(
+    available,
+    outstanding,
+    mark,
+    leverage,
+    quantity_step,
+    contract_multiplier="1",
+    buffer_percent="0",
+):
+
+    D = unit_14_v3_D
+
+    available = max(
+
+        D(0),
+
+        D(available),
+    )
+
+    outstanding = max(
+
+        D(0),
+
+        D(outstanding),
+    )
+
+    margin_per_contract = (
+        unit_14_required_margin(
+
+            D(1),
+
+            mark,
+
+            leverage,
+
+            contract_multiplier,
+
+            buffer_percent,
+        )
+    )
+
+    affordable = (
+
+        available
+
+        / margin_per_contract
+    )
+
+    executable = unit_14_v3_floor(
+
+        min(
+
+            outstanding,
+
+            affordable,
+        ),
+
+        quantity_step,
+    )
+
+    remaining = max(
+
+        D(0),
+
+        outstanding - executable,
+    )
+
+    return {
+
+        "available": available,
+
+        "outstanding": outstanding,
+
+        "affordable": affordable,
+
+        "executable": executable,
+
+        "remaining": remaining,
+
+        "required_margin":
+
+            executable * margin_per_contract,
+    }
+
+
+# ============================================================
+# 14.21 BACKUP ALLOCATION QUANTITY
+# ============================================================
+
+def unit_14_balance_quantity(
+    balance,
+    allocation_percent,
+    mark,
+    leverage,
+    quantity_step,
+    contract_multiplier="1",
+):
+
+    D = unit_14_v3_D
+
+    allocation = (
+
+        D(balance)
+
+        * D(allocation_percent)
+
+        / D(100)
+    )
+
+    quantity = (
+
+        allocation
+
+        * D(leverage)
+
+        / (
+
+            D(mark)
+
+            * D(contract_multiplier)
+        )
+    )
+
+    return unit_14_v3_floor(
+
+        quantity,
+
+        quantity_step,
+    )
+
+
+# ============================================================
+# 14.22 EXISTING RENDER LEVERAGE CONNECTION
+# ============================================================
+
+def unit_14_opening_leverage(
+    config,
+    side,
+    fallback=None,
+):
+
+    side = str(side).upper()
+
+    exchange = config.get(
+        "exchange",
+        {},
+    )
+
+    if side == "LONG":
+
+        value = (
+
+            exchange.get("leverage_long")
+
+            or os.getenv(
+                "WEEX_DEMO_LONG_LEVERAGE"
+            )
+
+            or fallback
+        )
+
+    else:
+
+        value = (
+
+            exchange.get("leverage_short")
+
+            or os.getenv(
+                "WEEX_DEMO_SHORT_LEVERAGE"
+            )
+
+            or fallback
+        )
+
+    return Decimal(str(value))
+
+
+# ============================================================
+# 14.23 EXISTING BACKUP RENDER VARIABLES
+# NO NEW ENVIRONMENT VARIABLES
+# ============================================================
+
+def unit_14_backup_configuration(config):
+
+    strategy = config.get(
+        "strategy",
+        {},
+    )
+
+    enabled = os.getenv(
+        "BACKUP_EXECUTION_ENABLED"
+    )
+
+    if enabled is None:
+
+        enabled = strategy.get(
+
+            "backup_execution_enabled",
+
+            True,
+        )
+
+    enabled = str(
+        enabled
+    ).strip().upper() in (
+
+        "TRUE",
+        "1",
+        "YES",
+        "ON",
+        "ENABLED",
+    )
+
+    margin_percent = Decimal(
+
+        str(
+
+            os.getenv(
+                "BACKUP_MARGIN_PERCENT"
+            )
+
+            or strategy.get(
+
+                "backup_available_balance_percent",
+
+                "0.5",
+            )
+        )
+    )
+
+    buffer_percent = Decimal(
+
+        str(
+
+            os.getenv(
+                "BACKUP_BUFFER_PERCENT"
+            )
+
+            or strategy.get(
+
+                "backup_buffer_percent",
+
+                "0.3",
+            )
+        )
+    )
+
+    exposure_cap = Decimal(
+
+        str(
+
+            os.getenv(
+                "EXPOSURE_CAP_PERCENT"
+            )
+
+            or strategy.get(
+
+                "exposure_cap_percent",
+
+                "100",
+            )
+        )
+    )
+
+    return {
+
+        "enabled": enabled,
+
+        "margin_percent":
+            margin_percent,
+
+        "buffer_percent":
+            buffer_percent,
+
+        "exposure_cap_percent":
+            exposure_cap,
+    }
+
+
+# ============================================================
+# 14.24 LIQUIDATION BUFFER TRIGGER
+# EXISTING BASELINE FORMULA
+# ============================================================
+
+def unit_14_v3_trigger(
+    side,
+    liquidation,
+    mark,
+    buffer_pct,
+):
+
+    D = unit_14_v3_D
+
+    liquidation = D(liquidation)
+
+    mark = D(mark)
+
+    fraction = (
+        D(buffer_pct) / D(100)
+    )
+
+    if liquidation <= 0:
+
+        return D(0), False
+
+    if str(side).upper() == "LONG":
+
+        trigger = liquidation * (
+
+            D(1) + fraction
+        )
+
+        reached = mark <= trigger
+
+    else:
+
+        trigger = liquidation * (
+
+            D(1) - fraction
+        )
+
+        reached = mark >= trigger
+
+    return trigger, reached
+
+
+# ============================================================
+# 14.25 UNIT 13 V8 INDEPENDENT POSITION HANDOVER
+# ============================================================
+
+def unit_14_tp_position_result(
+    unit_13_result,
+    side,
+):
+
+    side = str(side).upper()
+
+    for result in unit_13_result.get(
+
+        "position_results",
+
+        [],
+    ):
+
+        if str(
+
+            result.get("position_side")
+
+            or ""
+
+        ).upper() == side:
+
+            return result
+
+    if str(
+
+        unit_13_result.get(
+            "position_side"
+        )
+
+        or ""
+
+    ).upper() == side:
+
+        return unit_13_result
+
+    return {}
+
+
+def unit_14_tp_transactions(
+    unit_13_result,
+    side=None,
+    cycle_id=None,
+):
+
+    transactions = unit_13_result.get(
+
+        "tp_confirmed_transactions",
+
+        [],
+    )
+
+    selected = []
+
+    for transaction in transactions:
+
+        transaction_side = str(
+
+            transaction.get("position_side")
+
+            or transaction.get("side")
+
+            or ""
+
+        ).upper()
+
+        if side is not None:
+
+            if transaction_side != str(side).upper():
+
+                continue
+
+        if cycle_id is not None:
+
+            if transaction.get("cycle_id") != cycle_id:
+
+                continue
+
+        selected.append(transaction)
+
+    return selected
+
+
+# ============================================================
+# 14.26 STAGE ACTION IDENTIFICATION
+# ============================================================
+
+def unit_14_pair_actions(stage):
+
+    if stage in (
+        "H1",
+        "H2",
+    ):
+
+        return (
+
+            stage + "-C",
+
+            stage + "-H",
+        )
+
+    return (
+
+        stage + "-C",
+
+        stage + "-O",
+    )
+
+
+def unit_14_terminal_status(status):
+
+    return str(status).upper() in (
+
+        "FILLED",
+
+        "CANCELED",
+
+        "CANCELLED",
+
+        "REJECTED",
+
+        "EXPIRED",
+
+        "TERMINAL_UNFILLED",
+
+        "PARTIAL_TERMINAL",
+    )
+
+
+# ============================================================
+# 14.27 UNIT 15 COMPATIBLE BASE RESULT
+# ============================================================
+
+def unit_14_v3_result(unit_13_result):
+
+    return {
+
+        "unit": 14,
+
+        "version": "V6",
+
+        "status": "MONITORING",
+
+        "unit_13_status":
+
+            unit_13_result.get("status"),
+
+        "position_exists": False,
+
+        "active_position_exists": False,
+
+        "position_results": [],
+
+        "stage_results": [],
+
+        "execution_events": [],
+
+        "backup_maximum": 5,
+
+        "backups_filled": 0,
+
+        "backup_next_stage": None,
+
+        "backup_trigger_reached": False,
+
+        "backup_submission_enabled": True,
+
+        "backup_execution_attempted": False,
+
+        "backup_execution_completed": False,
+
+        "hedge_execution_attempted": False,
+
+        "hedge_execution_completed": False,
+
+        "recovery_execution_attempted": False,
+
+        "recovery_execution_completed": False,
+
+        "combined_h1_h2_execution": False,
+
+        "combined_r1_r2_execution": False,
+
+        "breakeven_armed": False,
+
+        "breakeven_execution_attempted": False,
+
+        "breakeven_execution_completed": False,
+
+        "tp3_armed": False,
+
+        "tp3_execution_attempted": False,
+
+        "tp3_execution_completed": False,
+
+        "real_submission_attempted": False,
+
+        "sl_execution_attempted": False,
+
+        "exchange_write": False,
+
+        "position_management_independent_of_bot_mode":
+
+            True,
+
+        "skip_reason": "NONE",
+    }
+
+
+# ============================================================
+# END COMPLETE UNIT 14 V6
+# PART 1 OF 4
+# NEXT: FRESH DATABASES AND TRANSACTION EXECUTOR
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# COMPLETE UNIT 14 V6 RECONSTRUCTION
+# PART 2 OF 4
+# FRESH DATABASES AND DIRECT TRANSACTION EXECUTION
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 14.28 FRESH INDEPENDENT EXECUTION DATABASES
+# NO LEGACY IMPORT
+# ============================================================
+
+UNIT14_DB_PATH = (
+    "/var/data/unit14_execution_v6.sqlite3"
+)
+
+UNIT14_BACKUP_DB_PATH = (
+    "/var/data/unit14_backup_v6.sqlite3"
+)
+
+UNIT14_BE_DB_PATH = (
+    "/var/data/unit14_breakeven_v6.sqlite3"
+)
+
+UNIT14_TP3_DB_PATH = (
+    "/var/data/unit14_tp3_v6.sqlite3"
+)
+
+UNIT14_ORDER_TABLES = (
+
+    "hedge_orders_v6",
+
+    "backup_orders_v6",
+
+    "breakeven_orders_v6",
+
+    "tp3_orders_v6",
+)
+
+
+# ============================================================
+# 14.29 INDEPENDENT ACTION DATABASE ROUTING
+# ============================================================
+
+def unit_14_order_table(action):
+
+    action = str(action).upper()
+
+    if action == "BE-C":
+
+        return "breakeven_orders_v6"
+
+    if action == "TP3-C":
+
+        return "tp3_orders_v6"
+
+    if action in UNIT14_BACKUP_ACTIONS:
+
+        return "backup_orders_v6"
+
+    return "hedge_orders_v6"
+
+
+def unit_14_table_database(table):
+
+    return {
+
+        "hedge_orders_v6":
+            UNIT14_DB_PATH,
+
+        "backup_orders_v6":
+            UNIT14_BACKUP_DB_PATH,
+
+        "breakeven_orders_v6":
+            UNIT14_BE_DB_PATH,
+
+        "tp3_orders_v6":
+            UNIT14_TP3_DB_PATH,
+
+    }[table]
+
+
+# ============================================================
+# 14.30 SQLITE CONNECTION
+# ============================================================
+
+def unit_14_open_database(path):
+
+    directory = os.path.dirname(path)
+
+    if directory:
+
+        os.makedirs(
+
+            directory,
+
+            exist_ok=True,
+        )
+
+    db = sqlite3.connect(
+
+        path,
+
+        timeout=30,
+
+        isolation_level=None,
+    )
+
+    db.row_factory = sqlite3.Row
+
+    db.execute(
+        "PRAGMA journal_mode=WAL"
+    )
+
+    return db
+
+
+# ============================================================
+# 14.31 FRESH ORDER ACCOUNTING TABLE
+# ============================================================
+
+def unit_14_create_order_table(
+    db,
+    table,
+):
+
+    db.execute(f"""
+
+        CREATE TABLE IF NOT EXISTS {table} (
+
+            client_id TEXT PRIMARY KEY,
+
+            cycle_id TEXT NOT NULL,
+
+            symbol TEXT NOT NULL,
+
+            position_side TEXT NOT NULL,
+
+            action TEXT NOT NULL,
+
+            is_close INTEGER NOT NULL,
+
+            quantity TEXT NOT NULL,
+
+            state TEXT NOT NULL,
+
+            exchange_order_id TEXT,
+
+            confirmed_filled TEXT NOT NULL
+                DEFAULT '0',
+
+            response TEXT,
+
+            error TEXT,
+
+            created_at TEXT
+                DEFAULT CURRENT_TIMESTAMP,
+
+            updated_at TEXT
+                DEFAULT CURRENT_TIMESTAMP
+        )
+
+    """)
+
+    db.execute(f"""
+
+        CREATE INDEX IF NOT EXISTS
+            {table}_cycle_action
+
+        ON {table} (
+
+            cycle_id,
+
+            action
+        )
+
+    """)
+
+
+# ============================================================
+# 14.32 FRESH HEDGE AND RECOVERY DATABASE
+# ============================================================
+
+def unit_14_stage_db():
+
+    db = unit_14_open_database(
+        UNIT14_DB_PATH
+    )
+
+    db.execute("""
+
+        CREATE TABLE IF NOT EXISTS stage_cycles (
+
+            cycle_id TEXT PRIMARY KEY,
+
+            symbol TEXT NOT NULL,
+
+            original_side TEXT NOT NULL,
+
+            original_quantity TEXT NOT NULL,
+
+            original_entry TEXT NOT NULL,
+
+            frozen_atr TEXT NOT NULL,
+
+            stage TEXT NOT NULL
+                DEFAULT 'READY',
+
+            state TEXT NOT NULL
+                DEFAULT 'ACTIVE',
+
+            created_at TEXT
+                DEFAULT CURRENT_TIMESTAMP
+        )
+
+    """)
+
+    db.execute("""
+
+        CREATE TABLE IF NOT EXISTS
+            unit14_stage_targets (
+
+            cycle_id TEXT NOT NULL,
+
+            action TEXT NOT NULL,
+
+            target_quantity TEXT NOT NULL,
+
+            PRIMARY KEY (
+
+                cycle_id,
+
+                action
+            )
+        )
+
+    """)
+
+    db.execute("""
+
+        CREATE TABLE IF NOT EXISTS
+            unit14_runtime_state (
+
+            cycle_id TEXT NOT NULL,
+
+            state_key TEXT NOT NULL,
+
+            state_value TEXT,
+
+            PRIMARY KEY (
+
+                cycle_id,
+
+                state_key
+            )
+        )
+
+    """)
+
+    db.execute("""
+
+        CREATE TABLE IF NOT EXISTS
+            unit14_external_transactions (
+
+            transaction_id TEXT PRIMARY KEY,
+
+            cycle_id TEXT NOT NULL,
+
+            symbol TEXT NOT NULL,
+
+            position_side TEXT NOT NULL,
+
+            action TEXT NOT NULL,
+
+            quantity TEXT NOT NULL,
+
+            exchange_order_id TEXT,
+
+            created_at TEXT
+                DEFAULT CURRENT_TIMESTAMP
+        )
+
+    """)
+
+    unit_14_create_order_table(
+
+        db,
+
+        "hedge_orders_v6",
+    )
+
+    return db
+
+
+# ============================================================
+# 14.33 INDEPENDENT ORDER DATABASE
+# ============================================================
+
+def unit_14_order_db(action):
+
+    table = unit_14_order_table(action)
+
+    path = unit_14_table_database(table)
+
+    db = unit_14_open_database(path)
+
+    unit_14_create_order_table(
+
+        db,
+
+        table,
+    )
+
+    return db
+
+
+# ============================================================
+# 14.34 INDEPENDENT PROFIT RUNTIME DATABASE
+# ============================================================
+
+def unit_14_profit_db(action):
+
+    path = (
+
+        UNIT14_TP3_DB_PATH
+
+        if action == "TP3-C"
+
+        else UNIT14_BE_DB_PATH
+    )
+
+    db = unit_14_open_database(path)
+
+    db.execute("""
+
+        CREATE TABLE IF NOT EXISTS
+            unit14_profit_runtime (
+
+            cycle_id TEXT NOT NULL,
+
+            state_key TEXT NOT NULL,
+
+            state_value TEXT,
+
+            PRIMARY KEY (
+
+                cycle_id,
+
+                state_key
+            )
+        )
+
+    """)
+
+    return db
+
+
+# ============================================================
+# 14.35 INITIALIZE ALL FOUR FRESH DATABASES
+# INITIALIZATION DOES NOT DELETE RECORDS ON RESTART
+# ============================================================
+
+def unit_14_initialize_databases():
+
+    db = unit_14_stage_db()
+
+    db.close()
+
+    for action in (
+
+        "H1-C",
+
+        "B1",
+
+        "BE-C",
+
+        "TP3-C",
+    ):
+
+        db = unit_14_order_db(action)
+
+        db.close()
+
+    for action in (
+
+        "BE-C",
+
+        "TP3-C",
+    ):
+
+        db = unit_14_profit_db(action)
+
+        db.close()
+
+    print(
+
+        "UNIT 14 V6 HEDGE DATABASE =",
+
+        UNIT14_DB_PATH,
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 14 V6 BACKUP DATABASE =",
+
+        UNIT14_BACKUP_DB_PATH,
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 14 V6 BREAK EVEN DATABASE =",
+
+        UNIT14_BE_DB_PATH,
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 14 V6 TP3 DATABASE =",
+
+        UNIT14_TP3_DB_PATH,
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 14 LEGACY IMPORT = DISABLED",
+
+        flush=True,
+    )
+
+    return True
+
+
+# ============================================================
+# 14.36 CREATE MANAGEMENT CYCLE
+# NEW OR EXISTING EXCHANGE POSITION
+# ============================================================
+
+def unit_14_stage_create_cycle(
+    cycle_id,
+    symbol,
+    original_side,
+    original_quantity,
+    original_entry,
+    frozen_atr,
+):
+
+    db = unit_14_stage_db()
+
+    try:
+
+        db.execute("""
+
+            INSERT OR IGNORE INTO stage_cycles (
+
+                cycle_id,
+
+                symbol,
+
+                original_side,
+
+                original_quantity,
+
+                original_entry,
+
+                frozen_atr,
+
+                stage,
+
+                state
+            )
+
+            VALUES (
+
+                ?, ?, ?, ?, ?, ?,
+
+                'READY',
+
+                'ACTIVE'
+            )
+
+        """, (
+
+            str(cycle_id),
+
+            str(symbol).upper(),
+
+            str(original_side).upper(),
+
+            unit_14_amount(
+                original_quantity
+            ),
+
+            unit_14_amount(
+                original_entry
+            ),
+
+            unit_14_amount(
+                frozen_atr
+            ),
+        ))
+
+    finally:
+
+        db.close()
+
+    return cycle_id
+
+
+# ============================================================
+# 14.37 READ PERSISTENT RUNTIME STATE
+# ============================================================
+
+def unit_14_state_get(
+    cycle_id,
+    key,
+    default=None,
+):
+
+    db = unit_14_stage_db()
+
+    try:
+
+        row = db.execute("""
+
+            SELECT state_value
+
+            FROM unit14_runtime_state
+
+            WHERE cycle_id = ?
+
+            AND state_key = ?
+
+        """, (
+
+            cycle_id,
+
+            key,
+
+        )).fetchone()
+
+        if row is None:
+
+            return default
+
+        return json.loads(
+            row["state_value"]
+        )
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 14.38 WRITE PERSISTENT RUNTIME STATE
+# ============================================================
+
+def unit_14_state_set(
+    cycle_id,
+    key,
+    value,
+):
+
+    db = unit_14_stage_db()
+
+    try:
+
+        db.execute("""
+
+            INSERT INTO unit14_runtime_state (
+
+                cycle_id,
+
+                state_key,
+
+                state_value
+            )
+
+            VALUES (?, ?, ?)
+
+            ON CONFLICT (
+
+                cycle_id,
+
+                state_key
+            )
+
+            DO UPDATE SET
+
+                state_value =
+                    excluded.state_value
+
+        """, (
+
+            cycle_id,
+
+            key,
+
+            json.dumps(
+
+                value,
+
+                default=str,
+            ),
+        ))
+
+    finally:
+
+        db.close()
+
+    return value
+
+
+# ============================================================
+# 14.39 INDEPENDENT PROFIT STATE
+# BE AND TP3 DO NOT SHARE RUNTIME RECORDS
+# ============================================================
+
+def unit_14_profit_state_get(
+    cycle_id,
+    key,
+    default=None,
+    action="TP3-C",
+):
+
+    db = unit_14_profit_db(action)
+
+    try:
+
+        row = db.execute("""
+
+            SELECT state_value
+
+            FROM unit14_profit_runtime
+
+            WHERE cycle_id = ?
+
+            AND state_key = ?
+
+        """, (
+
+            cycle_id,
+
+            key,
+
+        )).fetchone()
+
+        if row is None:
+
+            return default
+
+        return json.loads(
+            row["state_value"]
+        )
+
+    finally:
+
+        db.close()
+
+
+def unit_14_profit_state_set(
+    cycle_id,
+    key,
+    value,
+    action="TP3-C",
+):
+
+    db = unit_14_profit_db(action)
+
+    try:
+
+        db.execute("""
+
+            INSERT INTO unit14_profit_runtime (
+
+                cycle_id,
+
+                state_key,
+
+                state_value
+            )
+
+            VALUES (?, ?, ?)
+
+            ON CONFLICT (
+
+                cycle_id,
+
+                state_key
+            )
+
+            DO UPDATE SET
+
+                state_value =
+                    excluded.state_value
+
+        """, (
+
+            cycle_id,
+
+            key,
+
+            json.dumps(
+
+                value,
+
+                default=str,
+            ),
+        ))
+
+    finally:
+
+        db.close()
+
+    return value
+
+
+# ============================================================
+# 14.40 UPDATE MANAGEMENT CYCLE STAGE
+# RECORDING ONLY
+# ============================================================
+
+def unit_14_set_cycle_stage(
+    cycle_id,
+    stage,
+    state="ACTIVE",
+):
+
+    db = unit_14_stage_db()
+
+    try:
+
+        db.execute("""
+
+            UPDATE stage_cycles
+
+            SET stage = ?,
+
+                state = ?
+
+            WHERE cycle_id = ?
+
+        """, (
+
+            str(stage),
+
+            str(state),
+
+            cycle_id,
+        ))
+
+    finally:
+
+        db.close()
+
+    return stage
+
+
+# ============================================================
+# 14.41 READ ACTUAL ORDER ATTEMPTS
+# ============================================================
+
+def unit_14_stage_orders(
+    cycle_id,
+    action,
+):
+
+    table = unit_14_order_table(action)
+
+    db = unit_14_order_db(action)
+
+    try:
+
+        rows = db.execute(f"""
+
+            SELECT *
+
+            FROM {table}
+
+            WHERE cycle_id = ?
+
+            AND action = ?
+
+            ORDER BY rowid
+
+        """, (
+
+            cycle_id,
+
+            action,
+
+        )).fetchall()
+
+        return [
+
+            dict(row)
+
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 14.42 RECORD EXECUTION TARGET
+# TARGET IS QUANTITY ACCOUNTING
+# NOT A SUBMISSION PERMISSION
+# ============================================================
+
+def unit_14_stage_target(
+    cycle_id,
+    action,
+    quantity=None,
+):
+
+    db = unit_14_stage_db()
+
+    try:
+
+        if quantity is not None:
+
+            db.execute("""
+
+                INSERT OR IGNORE INTO
+                    unit14_stage_targets (
+
+                    cycle_id,
+
+                    action,
+
+                    target_quantity
+                )
+
+                VALUES (?, ?, ?)
+
+            """, (
+
+                cycle_id,
+
+                action,
+
+                unit_14_amount(quantity),
+            ))
+
+        row = db.execute("""
+
+            SELECT target_quantity
+
+            FROM unit14_stage_targets
+
+            WHERE cycle_id = ?
+
+            AND action = ?
+
+        """, (
+
+            cycle_id,
+
+            action,
+
+        )).fetchone()
+
+        if row is None:
+
+            return None
+
+        return Decimal(
+            row["target_quantity"]
+        )
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 14.43 ADJUST TARGET TO ACTUAL EXECUTION REQUIREMENT
+#
+# USED WHEN CONFIRMED INDEPENDENT TP TRANSACTIONS
+# CHANGE THE REMAINING POSITION DISTRIBUTION
+#
+# DOES NOT FABRICATE FILLED QUANTITIES
+# ============================================================
+
+def unit_14_update_stage_target(
+    cycle_id,
+    action,
+    quantity,
+):
+
+    quantity = max(
+
+        Decimal("0"),
+
+        Decimal(str(quantity)),
+    )
+
+    attempts = unit_14_stage_orders(
+
+        cycle_id,
+
+        action,
+    )
+
+    confirmed = sum(
+
+        (
+
+            Decimal(
+                row["confirmed_filled"]
+            )
+
+            for row in attempts
+        ),
+
+        Decimal("0"),
+    )
+
+    quantity = max(
+
+        quantity,
+
+        confirmed,
+    )
+
+    db = unit_14_stage_db()
+
+    try:
+
+        db.execute("""
+
+            INSERT INTO unit14_stage_targets (
+
+                cycle_id,
+
+                action,
+
+                target_quantity
+            )
+
+            VALUES (?, ?, ?)
+
+            ON CONFLICT (
+
+                cycle_id,
+
+                action
+            )
+
+            DO UPDATE SET
+
+                target_quantity =
+                    excluded.target_quantity
+
+        """, (
+
+            cycle_id,
+
+            action,
+
+            unit_14_amount(quantity),
+        ))
+
+    finally:
+
+        db.close()
+
+    print(
+
+        "UNIT 14 TARGET UPDATED",
+
+        "ACTION =", action,
+
+        "TARGET =", quantity,
+
+        "CONFIRMED =", confirmed,
+
+        flush=True,
+    )
+
+    return quantity
+
+
+# ============================================================
+# 14.44 RECORD INDEPENDENT CONFIRMED TP TRANSACTION
+#
+# UNIT 13 TRANSACTION ACCOUNTING
+# DOES NOT CREDIT TP FILLS AS HEDGE OR RECOVERY FILLS
+# ============================================================
+
+def unit_14_record_external_transaction(
+    cycle_id,
+    transaction,
+):
+
+    D = unit_14_v3_D
+
+    exchange_id = (
+
+        transaction.get("exchange_order_id")
+
+        or transaction.get("order_id")
+
+        or transaction.get("orderId")
+    )
+
+    quantity = D(
+
+        transaction.get("confirmed_filled")
+
+        or transaction.get("confirmed_quantity")
+
+        or transaction.get("executedQty")
+
+        or 0
+    )
+
+    if exchange_id is None or quantity <= 0:
+
+        return False
+
+    symbol = str(
+
+        transaction.get("symbol")
+
+        or ""
+    ).upper()
+
+    side = str(
+
+        transaction.get("position_side")
+
+        or transaction.get("side")
+
+        or ""
+    ).upper()
+
+    action = str(
+
+        transaction.get("action")
+
+        or "TP-C"
+    ).upper()
+
+    if not symbol or side not in (
+        "LONG",
+        "SHORT",
+    ):
+
+        return False
+
+    transaction_id = (
+
+        symbol
+
+        + "|"
+
+        + str(exchange_id)
+    )
+
+    db = unit_14_stage_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        previous = db.execute("""
+
+            SELECT quantity
+
+            FROM unit14_external_transactions
+
+            WHERE transaction_id = ?
+
+        """, (
+
+            transaction_id,
+
+        )).fetchone()
+
+        if previous is None:
+
+            db.execute("""
+
+                INSERT INTO
+                    unit14_external_transactions (
+
+                    transaction_id,
+
+                    cycle_id,
+
+                    symbol,
+
+                    position_side,
+
+                    action,
+
+                    quantity,
+
+                    exchange_order_id
+                )
+
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+
+            """, (
+
+                transaction_id,
+
+                cycle_id,
+
+                symbol,
+
+                side,
+
+                action,
+
+                unit_14_amount(quantity),
+
+                str(exchange_id),
+            ))
+
+            changed = True
+
+        elif quantity > D(previous["quantity"]):
+
+            db.execute("""
+
+                UPDATE unit14_external_transactions
+
+                SET quantity = ?
+
+                WHERE transaction_id = ?
+
+            """, (
+
+                unit_14_amount(quantity),
+
+                transaction_id,
+            ))
+
+            changed = True
+
+        else:
+
+            changed = False
+
+        db.execute("COMMIT")
+
+        return changed
+
+    except Exception:
+
+        if db.in_transaction:
+
+            db.execute("ROLLBACK")
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+def unit_14_external_transactions(cycle_id):
+
+    db = unit_14_stage_db()
+
+    try:
+
+        rows = db.execute("""
+
+            SELECT *
+
+            FROM unit14_external_transactions
+
+            WHERE cycle_id = ?
+
+            ORDER BY rowid
+
+        """, (
+
+            cycle_id,
+
+        )).fetchall()
+
+        return [
+
+            dict(row)
+
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 14.45 READ MANAGEMENT CYCLE
+# ============================================================
+
+def unit_14_stage_read(cycle_id):
+
+    db = unit_14_stage_db()
+
+    try:
+
+        row = db.execute("""
+
+            SELECT *
+
+            FROM stage_cycles
+
+            WHERE cycle_id = ?
+
+        """, (
+
+            cycle_id,
+
+        )).fetchone()
+
+        if row is None:
+
+            return None
+
+        result = dict(row)
+
+    finally:
+
+        db.close()
+
+    result["orders"] = {}
+
+    result["order_attempts"] = {}
+
+    for action in UNIT14_STAGE_ACTIONS:
+
+        attempts = unit_14_stage_orders(
+
+            cycle_id,
+
+            action,
+        )
+
+        result["order_attempts"][
+            action
+        ] = attempts
+
+        if attempts:
+
+            result["orders"][
+                action
+            ] = attempts[-1]
+
+    return result
+
+
+# ============================================================
+# 14.46 READ ACTIVE CYCLES
+# NO HISTORICAL CYCLE OWNERSHIP REQUIREMENT
+# ============================================================
+
+def unit_14_active_cycles(symbol=None):
+
+    db = unit_14_stage_db()
+
+    try:
+
+        if symbol is None:
+
+            rows = db.execute("""
+
+                SELECT *
+
+                FROM stage_cycles
+
+                WHERE state = 'ACTIVE'
+
+                ORDER BY rowid
+
+            """).fetchall()
+
+        else:
+
+            rows = db.execute("""
+
+                SELECT *
+
+                FROM stage_cycles
+
+                WHERE state = 'ACTIVE'
+
+                AND symbol = ?
+
+                ORDER BY rowid
+
+            """, (
+
+                str(symbol).upper(),
+
+            )).fetchall()
+
+        return [
+
+            dict(row)
+
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 14.47 RECORD NEW ORDER ATTEMPT
+#
+# NO COLLECTIVE PENDING ORDER RESTRICTION
+# NO LEGACY HISTORY IMPORT
+# NO OWNERSHIP VERIFICATION
+# ============================================================
+
+def unit_14_stage_claim(
+    cycle_id,
+    action,
+    quantity,
+    target_quantity=None,
+    symbol=None,
+    side=None,
+    is_close=False,
+    client_id=None,
+):
+
+    quantity = Decimal(str(quantity))
+
+    if target_quantity is not None:
+
+        unit_14_stage_target(
+
+            cycle_id,
+
+            action,
+
+            target_quantity,
+        )
+
+    if client_id is None:
+
+        client_id = unit_14_stage_client_id(
+
+            cycle_id,
+
+            action,
+        )
+
+    if symbol is None:
+
+        _, symbol = unit_14_active_symbols()
+
+    table = unit_14_order_table(action)
+
+    db = unit_14_order_db(action)
+
+    try:
+
+        db.execute(f"""
+
+            INSERT INTO {table} (
+
+                client_id,
+
+                cycle_id,
+
+                symbol,
+
+                position_side,
+
+                action,
+
+                is_close,
+
+                quantity,
+
+                state
+            )
+
+            VALUES (
+
+                ?, ?, ?, ?, ?, ?, ?,
+
+                'SUBMITTING'
+            )
+
+        """, (
+
+            client_id,
+
+            cycle_id,
+
+            str(symbol).upper(),
+
+            str(side or "").upper(),
+
+            action,
+
+            int(bool(is_close)),
+
+            unit_14_amount(quantity),
+        ))
+
+    finally:
+
+        db.close()
+
+    return {
+
+        "claimed": True,
+
+        "client_id": client_id,
+
+        "state": "SUBMITTING",
+
+        "quantity":
+            unit_14_amount(quantity),
+    }
+
+
+# ============================================================
+# 14.48 UPDATE ACTUAL ORDER RESPONSE
+# CONFIRMED FILLS ARE CUMULATIVE
+# ============================================================
+
+def unit_14_stage_update(
+    client_id,
+    state,
+    exchange_order_id=None,
+    confirmed_filled=None,
+    response=None,
+    error=None,
+):
+
+    D = unit_14_v3_D
+
+    for table in UNIT14_ORDER_TABLES:
+
+        path = unit_14_table_database(table)
+
+        db = unit_14_open_database(path)
+
+        try:
+
+            unit_14_create_order_table(
+
+                db,
+
+                table,
+            )
+
+            db.execute("BEGIN IMMEDIATE")
+
+            row = db.execute(f"""
+
+                SELECT *
+
+                FROM {table}
+
+                WHERE client_id = ?
+
+            """, (
+
+                client_id,
+
+            )).fetchone()
+
+            if row is None:
+
+                db.execute("COMMIT")
+
+                continue
+
+            filled = D(
+                row["confirmed_filled"]
+            )
+
+            if confirmed_filled is not None:
+
+                filled = max(
+
+                    filled,
+
+                    D(confirmed_filled),
+                )
+
+            state = str(state).upper()
+
+            if filled >= D(row["quantity"]):
+
+                state = "FILLED"
+
+            elif row["state"] == "FILLED":
+
+                state = "FILLED"
+
+            db.execute(f"""
+
+                UPDATE {table}
+
+                SET
+
+                    state = ?,
+
+                    exchange_order_id =
+                        COALESCE(
+                            exchange_order_id,
+                            ?
+                        ),
+
+                    confirmed_filled = ?,
+
+                    response =
+                        COALESCE(?, response),
+
+                    error =
+                        COALESCE(?, error),
+
+                    updated_at =
+                        CURRENT_TIMESTAMP
+
+                WHERE client_id = ?
+
+            """, (
+
+                state,
+
+                str(exchange_order_id)
+
+                if exchange_order_id is not None
+
+                else None,
+
+                unit_14_amount(filled),
+
+                json.dumps(
+
+                    response,
+
+                    default=str,
+                )
+
+                if response is not None
+
+                else None,
+
+                str(error)
+
+                if error is not None
+
+                else None,
+
+                client_id,
+            ))
+
+            db.execute("COMMIT")
+
+            return True
+
+        except Exception:
+
+            if db.in_transaction:
+
+                db.execute("ROLLBACK")
+
+            raise
+
+        finally:
+
+            db.close()
+
+    return False
+
+
+# ============================================================
+# 14.49 MATCH ACTUAL EXCHANGE ORDER
+# ACCOUNTING BY EXCHANGE OR CLIENT ORDER ID
+# ============================================================
+
+def unit_14_match_exchange_order(
+    record,
+    history,
+    symbol,
+):
+
+    client_id = str(
+        record["client_id"]
+    )
+
+    exchange_id = str(
+
+        record.get("exchange_order_id")
+
+        or ""
+    )
+
+    matches = []
+
+    for order in history:
+
+        if not isinstance(order, dict):
+
+            continue
+
+        order_symbol = str(
+
+            order.get("symbol")
+
+            or symbol
+        ).upper()
+
+        if order_symbol != symbol.upper():
+
+            continue
+
+        clients = {
+
+            str(order[field])
+
+            for field in (
+
+                "clientOrderId",
+
+                "newClientOrderId",
+
+                "clientOid",
+            )
+
+            if order.get(field) is not None
+        }
+
+        order_ids = {
+
+            str(order[field])
+
+            for field in (
+
+                "orderId",
+
+                "order_id",
+            )
+
+            if order.get(field) is not None
+        }
+
+        if exchange_id and order_ids:
+
+            matched = exchange_id in order_ids
+
+        else:
+
+            matched = client_id in clients
+
+        if matched:
+
+            matches.append(order)
+
+    return matches
+
+
+# ============================================================
+# 14.50 RECONCILE ONE ACTUAL TRANSACTION
+#
+# MISSING HISTORY DOES NOT CREATE A FALSE FILL
+# OR A COLLECTIVE EXECUTION BLOCK
+# ============================================================
+
+def unit_14_reconcile_attempt(
+    record,
+    history,
+    symbol,
+):
+
+    D = unit_14_v3_D
+
+    matches = unit_14_match_exchange_order(
+
+        record,
+
+        history,
+
+        symbol,
+    )
+
+    if not matches:
+
+        return record
+
+    order_ids = {
+
+        str(
+
+            order.get("orderId")
+
+            or order.get("order_id")
+        )
+
+        for order in matches
+
+        if (
+
+            order.get("orderId")
+
+            or order.get("order_id")
+        )
+    }
+
+    if len(order_ids) > 1:
+
+        print(
+
+            "UNIT 14 ORDER ACCOUNTING CONFLICT",
+
+            record["client_id"],
+
+            order_ids,
+
+            flush=True,
+        )
+
+        return record
+
+    previous = D(
+        record["confirmed_filled"]
+    )
+
+    requested = D(
+        record["quantity"]
+    )
+
+    filled = max(
+
+        [previous]
+
+        + [
+
+            D(
+
+                order.get("executedQty")
+
+                or order.get("filledQty")
+
+                or 0
+            )
+
+            for order in matches
+        ]
+    )
+
+    statuses = {
+
+        str(
+
+            order.get("status")
+
+            or order.get("state")
+
+            or ""
+        ).upper()
+
+        for order in matches
+    }
+
+    terminal = {
+
+        "REJECTED",
+
+        "CANCELED",
+
+        "CANCELLED",
+
+        "EXPIRED",
+    }
+
+    if filled >= requested:
+
+        state = "FILLED"
+
+    elif "FILLED" in statuses:
+
+        state = (
+
+            "PARTIAL_TERMINAL"
+
+            if filled > 0
+
+            else "FILL_QUANTITY_UNREPORTED"
+        )
+
+    elif statuses & terminal:
+
+        state = (
+
+            "PARTIAL_TERMINAL"
+
+            if filled > 0
+
+            else "TERMINAL_UNFILLED"
+        )
+
+    elif filled > 0:
+
+        state = "PARTIALLY_FILLED"
+
+    else:
+
+        state = "SUBMITTED"
+
+    exchange_id = (
+
+        next(iter(order_ids), None)
+
+        or record.get(
+            "exchange_order_id"
+        )
+    )
+
+    unit_14_stage_update(
+
+        record["client_id"],
+
+        state,
+
+        exchange_id,
+
+        filled,
+    )
+
+    record.update({
+
+        "state": state,
+
+        "exchange_order_id":
+            exchange_id,
+
+        "confirmed_filled":
+            unit_14_amount(filled),
+    })
+
+    return record
+
+
+# ============================================================
+# 14.51 ACTION QUANTITY ACCOUNTING
+#
+# CONFIRMED QUANTITY
+# OUTSTANDING QUANTITY
+# IN-FLIGHT QUANTITY
+# AVAILABLE EXECUTION QUANTITY
+#
+# PENDING IS INFORMATION, NOT A GLOBAL LOCK
+# ============================================================
+
+def unit_14_stage_reconcile_order(
+    cycle_id,
+    action,
+    history=None,
+):
+
+    D = unit_14_v3_D
+
+    attempts = unit_14_stage_orders(
+
+        cycle_id,
+
+        action,
+    )
+
+    target = unit_14_stage_target(
+
+        cycle_id,
+
+        action,
+    )
+
+    if target is None:
+
+        target = sum(
+
+            (
+
+                D(row["quantity"])
+
+                for row in attempts
+            ),
+
+            D(0),
+        )
+
+    confirmed = D(0)
+
+    inflight = D(0)
+
+    updated_attempts = []
+
+    for record in attempts:
+
+        if history is not None:
+
+            if not unit_14_terminal_status(
+                record["state"]
+            ):
+
+                record = (
+                    unit_14_reconcile_attempt(
+
+                        record,
+
+                        history,
+
+                        record["symbol"],
+                    )
+                )
+
+        filled = D(
+            record["confirmed_filled"]
+        )
+
+        requested = D(
+            record["quantity"]
+        )
+
+        confirmed += filled
+
+        if not unit_14_terminal_status(
+            record["state"]
+        ):
+
+            inflight += max(
+
+                D(0),
+
+                requested - filled,
+            )
+
+        updated_attempts.append(record)
+
+    remaining = max(
+
+        D(0),
+
+        target - confirmed,
+    )
+
+    executable = remaining
+
+    complete = (
+
+        target > 0
+
+        and confirmed >= target
+    )
+
+    if complete:
+
+        state = "FILLED"
+
+    elif not attempts:
+
+        state = "NOT_STARTED"
+
+    elif confirmed > 0:
+
+        state = "PARTIAL"
+
+    elif inflight > 0:
+
+        state = "SUBMITTED"
+
+    else:
+
+        state = "OUTSTANDING"
+
+    latest = (
+
+        updated_attempts[-1]
+
+        if updated_attempts
+
+        else {}
+    )
+
+    return {
+
+        "action": action,
+
+        "state": state,
+
+        "client_id":
+
+            latest.get("client_id"),
+
+        "exchange_order_id":
+
+            latest.get("exchange_order_id"),
+
+        "confirmed_filled":
+
+            unit_14_amount(confirmed),
+
+        "expected_quantity":
+
+            unit_14_amount(target),
+
+        "remaining_quantity":
+
+            unit_14_amount(remaining),
+
+        "inflight_quantity":
+
+            unit_14_amount(inflight),
+
+        "executable_quantity":
+
+            unit_14_amount(executable),
+
+        "complete": complete,
+
+        "pending": inflight > 0,
+
+        "retry_available":
+
+            executable > 0,
+
+        "attempts": updated_attempts,
+    }
+
+
+# ============================================================
+# 14.52 INDEPENDENT ACTION HISTORY REFRESH
+# ============================================================
+
+def unit_14_refresh_action(
+    cycle_id,
+    action,
+    symbol,
+):
+
+    try:
+
+        history = unit_14_v3_history(symbol)
+
+        return unit_14_stage_reconcile_order(
+
+            cycle_id,
+
+            action,
+
+            history,
+        )
+
+    except Exception as exc:
+
+        result = (
+            unit_14_stage_reconcile_order(
+
+                cycle_id,
+
+                action,
+            )
+        )
+
+        result["history_error"] = str(exc)
+
+        print(
+
+            "UNIT 14 HISTORY ACCOUNTING ERROR",
+
+            "ACTION =", action,
+
+            "ERROR =", str(exc),
+
+            flush=True,
+        )
+
+        return result
+
+
+# ============================================================
+# 14.53 RECONCILE CYCLE TRANSACTIONS
+# HISTORY READ ONLY WHEN REQUIRED
+# ============================================================
+
+def unit_14_stage_reconcile_cycle(
+    cycle_id,
+):
+
+    results = {}
+
+    history = None
+
+    cycle = unit_14_stage_read(cycle_id)
+
+    if cycle is not None:
+
+        unresolved = any(
+
+            not unit_14_terminal_status(
+                record["state"]
+            )
+
+            for attempts in cycle[
+                "order_attempts"
+            ].values()
+
+            for record in attempts
+        )
+
+        if unresolved:
+
+            try:
+
+                history = unit_14_v3_history(
+                    cycle["symbol"]
+                )
+
+            except Exception as exc:
+
+                print(
+
+                    "UNIT 14 CYCLE HISTORY ERROR =",
+
+                    str(exc),
+
+                    flush=True,
+                )
+
+    for action in UNIT14_STAGE_ACTIONS:
+
+        try:
+
+            results[action] = (
+                unit_14_stage_reconcile_order(
+
+                    cycle_id,
+
+                    action,
+
+                    history,
+                )
+            )
+
+        except Exception as exc:
+
+            results[action] = {
+
+                "action": action,
+
+                "state": "ACCOUNTING_ERROR",
+
+                "complete": False,
+
+                "confirmed_filled": "0",
+
+                "error": str(exc),
+            }
+
+    return results
+
+
+# ============================================================
+# 14.54 CLASSIFY SUBMISSION ERROR
+#
+# EXPLICIT REJECTION IS RETRYABLE
+# TRANSPORT UNCERTAINTY IS NOT ASSUMED REJECTION
+# ============================================================
+
+def unit_14_submission_error_state(exc):
+
+    code = getattr(
+
+        exc,
+
+        "code",
+
+        None,
+    )
+
+    if code in (
+
+        400,
+
+        401,
+
+        403,
+
+        404,
+
+        422,
+
+        429,
+    ):
+
+        return "REJECTED"
+
+    return "SUBMISSION_UNCERTAIN"
+
+
+# ============================================================
+# 14.55 DIRECT TRANSACTION EXECUTOR
+#
+# NO FULL-TARGET FUNDING CHECK
+# NO BOT_MODE CHECK
+# NO ATR CROSSING CHECK
+# NO HEDGE COMPLETION CHECK
+# NO MANDATORY HISTORY BEFORE FIRST SUBMISSION
+#
+# ONLY ACTUAL OUTSTANDING QUANTITY IS SUBMITTED
+# ============================================================
+
+def unit_14_execute_action(
+    cycle_id,
+    action,
+    symbol,
+    side,
+    quantity,
+    is_close=False,
+    target_quantity=None,
+):
+
+    D = unit_14_v3_D
+
+    quantity = D(quantity)
+
+    if target_quantity is None:
+
+        target_quantity = quantity
+
+    unit_14_stage_target(
+
+        cycle_id,
+
+        action,
+
+        target_quantity,
+    )
+
+    previous = (
+        unit_14_stage_reconcile_order(
+
+            cycle_id,
+
+            action,
+        )
+    )
+
+    if previous.get("pending"):
+
+        previous = unit_14_refresh_action(
+
+            cycle_id,
+
+            action,
+
+            symbol,
+        )
+
+    outstanding = D(
+
+        previous.get(
+            "remaining_quantity",
+            "0",
+        )
+    )
+
+    available_quantity = D(
+
+        previous.get(
+            "executable_quantity",
+            "0",
+        )
+    )
+
+    executable = min(
+
+        quantity,
+
+        outstanding,
+
+        available_quantity,
+    )
+
+    if executable <= 0:
+
+        return {
+
+            **previous,
+
+            "status": (
+
+                "TARGET_EXECUTED"
+
+                if previous.get("complete")
+
+                else "NO_UNALLOCATED_QUANTITY"
+            ),
+
+            "attempted": False,
+
+            "exchange_write": False,
+        }
+
+    if is_close:
+
+        position = unit_14_v3_position(side)
+
+        current_size = (
+
+            D(position["size"])
+
+            if position is not None
+
+            else D(0)
+        )
+
+        executable = min(
+
+            executable,
+
+            current_size,
+        )
+
+        if executable <= 0:
+
+            return {
+
+                **previous,
+
+                "status":
+                    "NO_CURRENT_CLOSE_QUANTITY",
+
+                "attempted": False,
+
+                "exchange_write": False,
+            }
+
+    claim = unit_14_stage_claim(
+
+        cycle_id,
+
+        action,
+
+        executable,
+
+        target_quantity,
+
+        symbol=symbol,
+
+        side=side,
+
+        is_close=is_close,
+    )
+
+    client_id = claim["client_id"]
+
+    print(
+
+        "UNIT 14 EXECUTION ATTEMPT",
+
+        "ACTION =", action,
+
+        "SIDE =", side,
+
+        "QUANTITY =", executable,
+
+        "TARGET =", target_quantity,
+
+        "CLIENT ID =", client_id,
+
+        flush=True,
+    )
+
+    try:
+
+        response = unit_14_submit_order(
+
+            symbol,
+
+            side,
+
+            executable,
+
+            client_id,
+
+            is_close=is_close,
+        )
+
+        details = unit_14_response_details(
+            response
+        )
+
+        unit_14_stage_update(
+
+            client_id,
+
+            details["state"],
+
+            details["exchange_order_id"],
+
+            details["confirmed_filled"],
+
+            response=response,
+        )
+
+    except Exception as exc:
+
+        state = (
+            unit_14_submission_error_state(exc)
+        )
+
+        unit_14_stage_update(
+
+            client_id,
+
+            state,
+
+            error=str(exc),
+        )
+
+        print(
+
+            "UNIT 14 EXCHANGE SUBMISSION ERROR",
+
+            "ACTION =", action,
+
+            "STATE =", state,
+
+            "ERROR =", str(exc),
+
+            flush=True,
+        )
+
+        result = (
+            unit_14_stage_reconcile_order(
+
+                cycle_id,
+
+                action,
+            )
+        )
+
+        return {
+
+            **result,
+
+            "status": state,
+
+            "submission_status": state,
+
+            "client_id": client_id,
+
+            "attempted": True,
+
+            "exchange_write": False,
+
+            "error": str(exc),
+        }
+
+    result = (
+        unit_14_stage_reconcile_order(
+
+            cycle_id,
+
+            action,
+        )
+    )
+
+    if not unit_14_terminal_status(
+        details["state"]
+    ):
+
+        result = unit_14_refresh_action(
+
+            cycle_id,
+
+            action,
+
+            symbol,
+        )
+
+    attempts = result.get(
+
+        "attempts",
+
+        [],
+    )
+
+    current_attempt = next(
+
+        (
+
+            row
+
+            for row in attempts
+
+            if row["client_id"] == client_id
+        ),
+
+        {},
+    )
+
+    actual_fill = D(
+
+        current_attempt.get(
+            "confirmed_filled",
+            "0",
+        )
+    )
+
+    actual_order_id = (
+
+        current_attempt.get(
+            "exchange_order_id"
+        )
+
+        or details["exchange_order_id"]
+    )
+
+    result.update({
+
+        "status": result["state"],
+
+        "submission_status":
+
+            current_attempt.get(
+
+                "state",
+
+                details["state"],
+            ),
+
+        "client_id": client_id,
+
+        "exchange_order_id":
+            actual_order_id,
+
+        "submitted_quantity":
+
+            unit_14_amount(executable),
+
+        "attempt_confirmed_filled":
+
+            unit_14_amount(actual_fill),
+
+        "attempted": True,
+
+        "exchange_write":
+
+            bool(
+
+                actual_order_id
+
+                or actual_fill > 0
+            ),
+
+        "position_side": side,
+
+        "symbol": symbol,
+
+        "is_close": is_close,
+    })
+
+    print(
+
+        "UNIT 14 EXECUTION RESULT",
+
+        "ACTION =", action,
+
+        "SUBMITTED =", executable,
+
+        "CONFIRMED =", actual_fill,
+
+        "TOTAL CONFIRMED =",
+
+        result["confirmed_filled"],
+
+        "OUTSTANDING =",
+
+        result["remaining_quantity"],
+
+        "ORDER ID =", actual_order_id,
+
+        flush=True,
+    )
+
+    return result
+
+
+# ============================================================
+# 14.56 PROGRESSIVE OPENING EXECUTOR
+#
+# FULL TARGET NEED NOT BE FUNDED
+# EXECUTE AFFORDABLE QUANTITY
+# ============================================================
+
+def unit_14_execute_progressive_open(
+    cycle_id,
+    action,
+    symbol,
+    side,
+    target_quantity,
+    mark,
+    leverage,
+    quantity_step,
+    minimum_quantity,
+    contract_multiplier="1",
+    margin_buffer_percent="0",
+):
+
+    D = unit_14_v3_D
+
+    target_quantity = D(target_quantity)
+
+    unit_14_stage_target(
+
+        cycle_id,
+
+        action,
+
+        target_quantity,
+    )
+
+    previous = (
+        unit_14_stage_reconcile_order(
+
+            cycle_id,
+
+            action,
+        )
+    )
+
+    if previous.get("pending"):
+
+        previous = unit_14_refresh_action(
+
+            cycle_id,
+
+            action,
+
+            symbol,
+        )
+
+    outstanding = D(
+
+        previous.get(
+            "executable_quantity",
+            "0",
+        )
+    )
+
+    if outstanding <= 0:
+
+        return {
+
+            **previous,
+
+            "status": (
+
+                "TARGET_EXECUTED"
+
+                if previous.get("complete")
+
+                else "NO_UNALLOCATED_QUANTITY"
+            ),
+
+            "attempted": False,
+
+            "exchange_write": False,
+        }
+
+    available = unit_14_v3_balance()
+
+    funding = unit_14_affordable_quantity(
+
+        available,
+
+        outstanding,
+
+        mark,
+
+        leverage,
+
+        quantity_step,
+
+        contract_multiplier,
+
+        margin_buffer_percent,
+    )
+
+    executable = funding["executable"]
+
+    print(
+
+        "UNIT 14 PROGRESSIVE FUNDING",
+
+        "ACTION =", action,
+
+        "AVAILABLE =", available,
+
+        "OUTSTANDING =", outstanding,
+
+        "AFFORDABLE =", executable,
+
+        "REMAINING AFTER SUBMISSION =",
+
+        funding["remaining"],
+
+        flush=True,
+    )
+
+    if executable < D(minimum_quantity):
+
+        return {
+
+            **previous,
+
+            "status":
+                "AVAILABLE_QUANTITY_BELOW_EXCHANGE_MINIMUM",
+
+            "available_balance":
+
+                unit_14_amount(available),
+
+            "affordable_quantity":
+
+                unit_14_amount(executable),
+
+            "attempted": False,
+
+            "exchange_write": False,
+        }
+
+    result = unit_14_execute_action(
+
+        cycle_id,
+
+        action,
+
+        symbol,
+
+        side,
+
+        executable,
+
+        is_close=False,
+
+        target_quantity=target_quantity,
+    )
+
+    result["progressive_funding"] = {
+
+        key: unit_14_amount(value)
+
+        for key, value in funding.items()
+    }
+
+    return result
+
+
+# ============================================================
+# 14.57 DIRECT CLOSING EXECUTOR
+#
+# NO AVAILABLE BALANCE REQUIREMENT
+# CLOSE ACTUAL OUTSTANDING POSITION QUANTITY
+# ============================================================
+
+def unit_14_execute_progressive_close(
+    cycle_id,
+    action,
+    symbol,
+    side,
+    target_quantity,
+    quantity_step,
+    minimum_quantity,
+):
+
+    D = unit_14_v3_D
+
+    target_quantity = D(target_quantity)
+
+    unit_14_stage_target(
+
+        cycle_id,
+
+        action,
+
+        target_quantity,
+    )
+
+    previous = (
+        unit_14_stage_reconcile_order(
+
+            cycle_id,
+
+            action,
+        )
+    )
+
+    if previous.get("pending"):
+
+        previous = unit_14_refresh_action(
+
+            cycle_id,
+
+            action,
+
+            symbol,
+        )
+
+    outstanding = D(
+
+        previous.get(
+            "executable_quantity",
+            "0",
+        )
+    )
+
+    position = unit_14_v3_position(side)
+
+    current_size = (
+
+        D(position["size"])
+
+        if position is not None
+
+        else D(0)
+    )
+
+    executable = unit_14_v3_floor(
+
+        min(
+
+            outstanding,
+
+            current_size,
+        ),
+
+        quantity_step,
+    )
+
+    if executable < D(minimum_quantity):
+
+        return {
+
+            **previous,
+
+            "status": (
+
+                "TARGET_EXECUTED"
+
+                if previous.get("complete")
+
+                else "NO_EXECUTABLE_CLOSE_QUANTITY"
+            ),
+
+            "current_position_quantity":
+
+                unit_14_amount(current_size),
+
+            "executable_close_quantity":
+
+                unit_14_amount(executable),
+
+            "attempted": False,
+
+            "exchange_write": False,
+        }
+
+    return unit_14_execute_action(
+
+        cycle_id,
+
+        action,
+
+        symbol,
+
+        side,
+
+        executable,
+
+        is_close=True,
+
+        target_quantity=target_quantity,
+    )
+
+
+# ============================================================
+# 14.58 CONFIRMED QUANTITY HELPER
+# ============================================================
+
+def unit_14_confirmed_quantity(
+    orders,
+    action,
+):
+
+    return Decimal(
+
+        str(
+
+            orders.get(
+
+                action,
+
+                {},
+            ).get(
+
+                "confirmed_filled",
+
+                "0",
+            )
+        )
+    )
+
+
+# ============================================================
+# 14.59 INDEPENDENT PAIR ACCOUNTING
+# ============================================================
+
+def unit_14_read_pair(
+    cycle_id,
+    stage,
+):
+
+    close_action, open_action = (
+        unit_14_pair_actions(stage)
+    )
+
+    return {
+
+        close_action:
+
+            unit_14_stage_reconcile_order(
+
+                cycle_id,
+
+                close_action,
+            ),
+
+        open_action:
+
+            unit_14_stage_reconcile_order(
+
+                cycle_id,
+
+                open_action,
+            ),
+    }
+
+
+def unit_14_pair_complete(
+    orders,
+    stage,
+):
+
+    close_action, open_action = (
+        unit_14_pair_actions(stage)
+    )
+
+    return bool(
+
+        orders.get(
+
+            close_action,
+
+            {},
+        ).get("complete")
+
+        and orders.get(
+
+            open_action,
+
+            {},
+        ).get("complete")
+    )
+
+
+def unit_14_pair_started(
+    orders,
+    stage,
+):
+
+    return any(
+
+        bool(
+
+            orders.get(
+
+                action,
+
+                {},
+            ).get("attempts")
+        )
+
+        for action in unit_14_pair_actions(
+            stage
+        )
+    )
+
+
+# ============================================================
+# 14.60 TERMINATE FLAT MANAGEMENT CYCLE
+#
+# UNRESOLVED HISTORY DOES NOT KEEP A FLAT CYCLE
+# ACTIVE OR PREVENT A NEW POSITION CYCLE
+# ============================================================
+
+def unit_14_finalize_flat_cycle(
+    cycle_id,
+):
+
+    cycle = unit_14_stage_read(cycle_id)
+
+    if cycle is None:
+
+        return {
+
+            "status": "CYCLE_NOT_FOUND",
+
+            "terminated": False,
+        }
+
+    positions = unit_14_v3_positions()
+
+    if positions:
+
+        return {
+
+            "status": "POSITIONS_ACTIVE",
+
+            "terminated": False,
+        }
+
+    unit_14_set_cycle_stage(
+
+        cycle_id,
+
+        "EXCHANGE_FLAT",
+
+        "CLOSED",
+    )
+
+    return {
+
+        "status": "CYCLE_TERMINATED",
+
+        "cycle_id": cycle_id,
+
+        "terminated": True,
+
+        "state": "CLOSED",
+
+        "exchange_write": False,
+    }
+
+
+# ============================================================
+# END COMPLETE UNIT 14 V6
+# PART 2 OF 4
+# NEXT: H1 / H2 / R1 / R2 / B1 - B5
+# ZERO INDENTATION
+# ============================================================
+
+
+
+# ============================================================
+# COMPLETE UNIT 14 V6 RECONSTRUCTION
+# PART 3 OF 4
+# H1 / H2 / R1 / R2 / B1 - B5
+# DYNAMIC SIGNED ATR
+# PROGRESSIVE FUNDING
+# SYMMETRICAL RESTORATION
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 14.61 EXECUTION EVENT COLLECTION
+# ============================================================
+
+def unit_14_collect_event(events, result):
+
+    if result.get("attempted"):
+
+        events.append(result)
+
+    return result
+
+
+# ============================================================
+# 14.62 PERSIST ACTIVATED EXECUTION STAGE
+#
+# ONCE ACTIVATED, OUTSTANDING EXECUTION CONTINUES
+# WITHOUT REQUIRING ANOTHER ATR CROSSING
+# ============================================================
+
+def unit_14_activate_stage(
+    cycle_id,
+    stage,
+):
+
+    unit_14_state_set(
+        cycle_id,
+        stage + "_ACTIVATED",
+        True,
+    )
+
+    print(
+        "UNIT 14 STAGE ACTIVATED =",
+        stage,
+        flush=True,
+    )
+
+
+def unit_14_stage_activated(
+    cycle_id,
+    stage,
+):
+
+    return bool(
+
+        unit_14_state_get(
+
+            cycle_id,
+
+            stage + "_ACTIVATED",
+
+            False,
+        )
+    )
+
+
+# ============================================================
+# 14.63 STAGE QUANTITY ACCOUNTING
+#
+# ZERO TARGET REQUIRES NO EXCHANGE ORDER
+# ============================================================
+
+def unit_14_action_completed(
+    cycle_id,
+    action,
+):
+
+    target = unit_14_stage_target(
+        cycle_id,
+        action,
+    )
+
+    if target is None:
+
+        return False
+
+    result = unit_14_stage_reconcile_order(
+        cycle_id,
+        action,
+    )
+
+    confirmed = Decimal(
+        result["confirmed_filled"]
+    )
+
+    return confirmed >= target
+
+
+def unit_14_stage_completed(
+    cycle_id,
+    stage,
+):
+
+    close_action, open_action = (
+        unit_14_pair_actions(stage)
+    )
+
+    return (
+
+        unit_14_action_completed(
+            cycle_id,
+            close_action,
+        )
+
+        and unit_14_action_completed(
+            cycle_id,
+            open_action,
+        )
+    )
+
+
+# ============================================================
+# 14.64 CURRENT STAGE FILL TOTAL
+# ============================================================
+
+def unit_14_action_filled(
+    cycle_id,
+    action,
+):
+
+    result = unit_14_stage_reconcile_order(
+        cycle_id,
+        action,
+    )
+
+    return Decimal(
+        result["confirmed_filled"]
+    )
+
+
+def unit_14_action_outstanding(
+    cycle_id,
+    action,
+):
+
+    result = unit_14_stage_reconcile_order(
+        cycle_id,
+        action,
+    )
+
+    return Decimal(
+        result["remaining_quantity"]
+    )
+
+
+# ============================================================
+# 14.65 CURRENT STAGE EXECUTABLE QUANTITY
+# ============================================================
+
+def unit_14_action_executable(
+    cycle_id,
+    action,
+):
+
+    result = unit_14_stage_reconcile_order(
+        cycle_id,
+        action,
+    )
+
+    return Decimal(
+        result["executable_quantity"]
+    )
+
+
+# ============================================================
+# 14.66 ORIGINAL AND OPPOSITE POSITION SIDES
+# ============================================================
+
+def unit_14_stage_sides(
+    original_side,
+    stage,
+):
+
+    opposite = unit_14_opposite_side(
+        original_side
+    )
+
+    if stage in ("H1", "H2"):
+
+        return original_side, opposite
+
+    return opposite, original_side
+
+
+# ============================================================
+# 14.67 CURRENT EXCHANGE SIDE QUANTITY
+# ============================================================
+
+def unit_14_current_side_quantity(side):
+
+    position = unit_14_v3_position(side)
+
+    if position is None:
+
+        return Decimal("0")
+
+    return Decimal(
+        str(position["size"])
+    )
+
+
+# ============================================================
+# 14.68 CREATE HEDGE STAGE TARGETS
+# ============================================================
+
+def unit_14_initialize_hedge_targets(
+    cycle,
+    config,
+):
+
+    cycle_id = cycle["cycle_id"]
+
+    precision = unit_14_contract_details(
+        config
+    )
+
+    quantities = (
+        unit_14_symmetrical_quantities(
+
+            cycle["original_quantity"],
+
+            precision["step"],
+        )
+    )
+
+    h1 = quantities["h1_quantity"]
+
+    h2 = quantities["h2_quantity"]
+
+    for action in ("H1-C", "H1-H"):
+
+        unit_14_stage_target(
+            cycle_id,
+            action,
+            h1,
+        )
+
+    for action in ("H2-C", "H2-H"):
+
+        unit_14_stage_target(
+            cycle_id,
+            action,
+            h2,
+        )
+
+    return quantities
+
+
+# ============================================================
+# 14.69 IMPORT CONFIRMED CURRENT TP TRANSACTIONS
+#
+# NOT LEGACY HISTORY IMPORT
+# CURRENT UNIT 13 V8 EXECUTION HANDOVER ONLY
+#
+# TRANSACTIONS MUST BELONG TO A KNOWN POSITION
+# ASSOCIATED WITH THIS MANAGEMENT CYCLE
+# ============================================================
+
+def unit_14_sync_tp_transactions(
+    cycle,
+    unit_13_result,
+):
+
+    cycle_id = cycle["cycle_id"]
+
+    symbol = cycle["symbol"]
+
+    known_cycles = set(
+
+        unit_14_state_get(
+
+            cycle_id,
+
+            "ASSOCIATED_POSITION_CYCLES",
+
+            [cycle_id],
+        )
+    )
+
+    recorded = []
+
+    for transaction in unit_14_tp_transactions(
+        unit_13_result
+    ):
+
+        if str(
+
+            transaction.get("symbol")
+
+            or ""
+
+        ).upper() != symbol.upper():
+
+            continue
+
+        transaction_cycle = (
+            transaction.get("cycle_id")
+        )
+
+        if transaction_cycle not in known_cycles:
+
+            continue
+
+        normalized = dict(transaction)
+
+        normalized["confirmed_filled"] = (
+
+            transaction.get("confirmed_filled")
+
+            or transaction.get("filled_quantity")
+
+            or transaction.get("confirmed_quantity")
+
+            or transaction.get("executedQty")
+
+            or "0"
+        )
+
+        normalized["action"] = (
+
+            transaction.get("action")
+
+            or transaction.get("stage")
+
+            or "TP-C"
+        )
+
+        if unit_14_record_external_transaction(
+
+            cycle_id,
+
+            normalized,
+        ):
+
+            recorded.append(normalized)
+
+    return recorded
+
+
+# ============================================================
+# 14.70 ASSOCIATE ACTUAL POSITION CYCLE
+#
+# ACCOUNTING ASSOCIATION ONLY
+# DOES NOT LOCK UNIT 13 EXECUTION
+# ============================================================
+
+def unit_14_associate_position(
+    cycle_id,
+    position,
+):
+
+    if position is None:
+
+        return
+
+    position_cycle = unit_14_v3_trade_key(
+        position
+    )
+
+    known = unit_14_state_get(
+
+        cycle_id,
+
+        "ASSOCIATED_POSITION_CYCLES",
+
+        [cycle_id],
+    )
+
+    if position_cycle not in known:
+
+        known.append(position_cycle)
+
+        unit_14_state_set(
+
+            cycle_id,
+
+            "ASSOCIATED_POSITION_CYCLES",
+
+            known,
+        )
+
+
+# ============================================================
+# 14.71 CONFIRMED INDEPENDENT TP CLOSE TOTAL
+# ============================================================
+
+def unit_14_external_close_total(
+    cycle_id,
+    side,
+):
+
+    return sum(
+
+        (
+
+            Decimal(row["quantity"])
+
+            for row in unit_14_external_transactions(
+                cycle_id
+            )
+
+            if row["position_side"] == side
+        ),
+
+        Decimal("0"),
+    )
+
+
+# ============================================================
+# 14.72 EXPECTED DISTRIBUTION FROM ACTUAL FILLS
+#
+# TP CLOSURES ARE ACCOUNTED FOR SEPARATELY
+# ============================================================
+
+def unit_14_cycle_distribution(cycle):
+
+    D = unit_14_v3_D
+
+    cycle_id = cycle["cycle_id"]
+
+    original = cycle["original_side"]
+
+    opposite = unit_14_opposite_side(original)
+
+    baseline = D(
+        cycle["original_quantity"]
+    )
+
+    fills = {
+
+        action: unit_14_action_filled(
+
+            cycle_id,
+
+            action,
+        )
+
+        for action in UNIT14_HEDGE_ACTIONS
+    }
+
+    backup_quantity = sum(
+
+        (
+
+            unit_14_action_filled(
+
+                cycle_id,
+
+                action,
+            )
+
+            for action in UNIT14_BACKUP_ACTIONS
+        ),
+
+        D(0),
+    )
+
+    original_tp = unit_14_external_close_total(
+
+        cycle_id,
+
+        original,
+    )
+
+    opposite_tp = unit_14_external_close_total(
+
+        cycle_id,
+
+        opposite,
+    )
+
+    original_quantity = (
+
+        baseline
+
+        - fills["H1-C"]
+
+        - fills["H2-C"]
+
+        + fills["R1-O"]
+
+        + fills["R2-O"]
+
+        + backup_quantity
+
+        - original_tp
+    )
+
+    opposite_quantity = (
+
+        fills["H1-H"]
+
+        + fills["H2-H"]
+
+        - fills["R1-C"]
+
+        - fills["R2-C"]
+
+        - opposite_tp
+    )
+
+    return {
+
+        "original_side": original,
+
+        "opposite_side": opposite,
+
+        "baseline_quantity": baseline,
+
+        "original_quantity":
+
+            max(D(0), original_quantity),
+
+        "opposite_quantity":
+
+            max(D(0), opposite_quantity),
+
+        "original_tp_closed": original_tp,
+
+        "opposite_tp_closed": opposite_tp,
+
+        "backup_quantity": backup_quantity,
+
+        "fills": fills,
+    }
+
+
+# ============================================================
+# 14.73 REMAINING CYCLE QUANTITY
+#
+# CONFIRMED TP CLOSURES ARE NOT AUTOMATICALLY
+# REOPENED AS NEW EXPOSURE
+# ============================================================
+
+def unit_14_remaining_cycle_quantity(cycle):
+
+    distribution = unit_14_cycle_distribution(
+        cycle
+    )
+
+    return max(
+
+        Decimal("0"),
+
+        distribution["baseline_quantity"]
+
+        - distribution["original_tp_closed"]
+
+        - distribution["opposite_tp_closed"],
+    )
+
+
+# ============================================================
+# 14.74 RECALCULATE RECOVERY TARGETS
+#
+# ADJUST REMAINING REQUIREMENT
+# DO NOT ALTER CONFIRMED EXCHANGE FILLS
+# ============================================================
+
+def unit_14_prepare_recovery_targets(
+    cycle,
+    config,
+    stage,
+    direct=False,
+):
+
+    D = unit_14_v3_D
+
+    cycle_id = cycle["cycle_id"]
+
+    precision = unit_14_contract_details(
+        config
+    )
+
+    step = precision["step"]
+
+    original = cycle["original_side"]
+
+    opposite = unit_14_opposite_side(original)
+
+    distribution = unit_14_cycle_distribution(
+        cycle
+    )
+
+    remaining_total = (
+        unit_14_remaining_cycle_quantity(
+            cycle
+        )
+    )
+
+    quantities = unit_14_symmetrical_quantities(
+
+        remaining_total,
+
+        step,
+    )
+
+    if direct or stage == "R2":
+
+        desired_original = remaining_total
+
+        desired_opposite = D(0)
+
+    else:
+
+        desired_original = quantities[
+            "h2_quantity"
+        ]
+
+        desired_opposite = quantities[
+            "h1_quantity"
+        ]
+
+    current_original = distribution[
+        "original_quantity"
+    ]
+
+    current_opposite = distribution[
+        "opposite_quantity"
+    ]
+
+    actual_original = (
+        unit_14_current_side_quantity(
+            original
+        )
+    )
+
+    actual_opposite = (
+        unit_14_current_side_quantity(
+            opposite
+        )
+    )
+
+    close_action, open_action = (
+        unit_14_pair_actions(stage)
+    )
+
+    closed = unit_14_action_filled(
+
+        cycle_id,
+
+        close_action,
+    )
+
+    opened = unit_14_action_filled(
+
+        cycle_id,
+
+        open_action,
+    )
+
+    close_remaining = max(
+
+        D(0),
+
+        current_opposite - desired_opposite,
+    )
+
+    close_remaining = min(
+
+        close_remaining,
+
+        actual_opposite,
+    )
+
+    open_remaining = max(
+
+        D(0),
+
+        desired_original - current_original,
+    )
+
+    close_target = closed + unit_14_v3_floor(
+
+        close_remaining,
+
+        step,
+    )
+
+    open_target = opened + unit_14_v3_floor(
+
+        open_remaining,
+
+        step,
+    )
+
+    unit_14_update_stage_target(
+
+        cycle_id,
+
+        close_action,
+
+        close_target,
+    )
+
+    unit_14_update_stage_target(
+
+        cycle_id,
+
+        open_action,
+
+        open_target,
+    )
+
+    print(
+
+        "UNIT 14 RECOVERY DISTRIBUTION",
+
+        "STAGE =", stage,
+
+        "ACTUAL ORIGINAL =", actual_original,
+
+        "ACTUAL OPPOSITE =", actual_opposite,
+
+        "DESIRED ORIGINAL =", desired_original,
+
+        "DESIRED OPPOSITE =", desired_opposite,
+
+        "CLOSE TARGET =", close_target,
+
+        "OPEN TARGET =", open_target,
+
+        flush=True,
+    )
+
+    return {
+
+        "close_target": close_target,
+
+        "open_target": open_target,
+
+        "desired_original": desired_original,
+
+        "desired_opposite": desired_opposite,
+
+        "direct_recovery": direct,
+    }
+
+
+# ============================================================
+# 14.75 ADJUST HEDGE TARGET TO REMAINING ORIGINAL
+#
+# CONFIRMED INDEPENDENT TP EXECUTION REDUCES
+# THE QUANTITY STILL AVAILABLE FOR CONVERSION
+# ============================================================
+
+def unit_14_adjust_hedge_targets(
+    cycle,
+    config,
+    stage,
+):
+
+    D = unit_14_v3_D
+
+    cycle_id = cycle["cycle_id"]
+
+    precision = unit_14_contract_details(
+        config
+    )
+
+    remaining = unit_14_remaining_cycle_quantity(
+        cycle
+    )
+
+    quantities = unit_14_symmetrical_quantities(
+
+        remaining,
+
+        precision["step"],
+    )
+
+    target = (
+
+        quantities["h1_quantity"]
+
+        if stage == "H1"
+
+        else quantities["h2_quantity"]
+    )
+
+    close_action, open_action = (
+        unit_14_pair_actions(stage)
+    )
+
+    closed = unit_14_action_filled(
+
+        cycle_id,
+
+        close_action,
+    )
+
+    opened = unit_14_action_filled(
+
+        cycle_id,
+
+        open_action,
+    )
+
+    actual_original = (
+        unit_14_current_side_quantity(
+
+            cycle["original_side"]
+        )
+    )
+
+    target = max(
+
+        closed,
+
+        opened,
+
+        min(
+
+            target,
+
+            closed + actual_original,
+        ),
+    )
+
+    unit_14_update_stage_target(
+
+        cycle_id,
+
+        close_action,
+
+        target,
+    )
+
+    unit_14_update_stage_target(
+
+        cycle_id,
+
+        open_action,
+
+        target,
+    )
+
+    return target
+
+
+# ============================================================
+# 14.76 EXECUTE AFFORDABLE OPENING PORTION
+#
+# USED BY ALL HEDGE AND RECOVERY OPENING LEGS
+# ============================================================
+
+def unit_14_pair_open(
+    cycle,
+    config,
+    action,
+    side,
+    mark,
+    events,
+):
+
+    cycle_id = cycle["cycle_id"]
+
+    precision = unit_14_contract_details(
+        config
+    )
+
+    position = unit_14_v3_position(side)
+
+    fallback = (
+
+        position.get("leverage")
+
+        if position is not None
+
+        else unit_14_state_get(
+
+            cycle_id,
+
+            "ORIGINAL_LEVERAGE",
+
+            "5",
+        )
+    )
+
+    leverage = unit_14_opening_leverage(
+
+        config,
+
+        side,
+
+        fallback,
+    )
+
+    target = unit_14_stage_target(
+
+        cycle_id,
+
+        action,
+    )
+
+    if target is None or target <= 0:
+
+        return {
+
+            "action": action,
+
+            "status": "ZERO_TARGET",
+
+            "attempted": False,
+
+            "exchange_write": False,
+        }
+
+    result = unit_14_execute_progressive_open(
+
+        cycle_id,
+
+        action,
+
+        cycle["symbol"],
+
+        side,
+
+        target,
+
+        mark,
+
+        leverage,
+
+        precision["step"],
+
+        precision["minimum"],
+
+        precision["multiplier"],
+    )
+
+    unit_14_collect_event(
+        events,
+        result,
+    )
+
+    if Decimal(
+
+        result.get(
+
+            "attempt_confirmed_filled",
+
+            "0",
+        )
+
+    ) > 0:
+
+        unit_14_associate_position(
+
+            cycle_id,
+
+            unit_14_v3_position(side),
+        )
+
+    return result
+
+
+# ============================================================
+# 14.77 EXECUTE CLOSING PORTION
+#
+# NO OPENING-MARGIN REQUIREMENT
+# ============================================================
+
+def unit_14_pair_close(
+    cycle,
+    config,
+    action,
+    side,
+    quantity,
+    events,
+):
+
+    D = unit_14_v3_D
+
+    cycle_id = cycle["cycle_id"]
+
+    precision = unit_14_contract_details(
+        config
+    )
+
+    target = unit_14_stage_target(
+
+        cycle_id,
+
+        action,
+    )
+
+    if target is None:
+
+        return {
+
+            "action": action,
+
+            "status": "ZERO_TARGET",
+
+            "attempted": False,
+
+            "exchange_write": False,
+        }
+
+    quantity = unit_14_v3_floor(
+
+        min(
+
+            D(quantity),
+
+            unit_14_action_executable(
+
+                cycle_id,
+
+                action,
+            ),
+
+            unit_14_current_side_quantity(side),
+        ),
+
+        precision["step"],
+    )
+
+    if quantity < precision["minimum"]:
+
+        return {
+
+            "action": action,
+
+            "status": "NO_EXECUTABLE_QUANTITY",
+
+            "attempted": False,
+
+            "exchange_write": False,
+        }
+
+    result = unit_14_execute_action(
+
+        cycle_id,
+
+        action,
+
+        cycle["symbol"],
+
+        side,
+
+        quantity,
+
+        is_close=True,
+
+        target_quantity=target,
+    )
+
+    unit_14_collect_event(
+        events,
+        result,
+    )
+
+    return result
+
+
+# ============================================================
+# 14.78 PROGRESSIVE PAIRED STAGE EXECUTION
+#
+# 1. OPEN AFFORDABLE PORTION
+# 2. CLOSE MATCHING PORTION
+# 3. RELEASE ADDITIONAL FUNDS IF NECESSARY
+# 4. OPEN ADDITIONAL AFFORDABLE PORTION
+# 5. RETAIN ACTUAL OUTSTANDING QUANTITIES
+#
+# NO REQUIREMENT TO FUND THE ENTIRE STAGE
+# ============================================================
+
+def unit_14_stage_execute_pair(
+    cycle,
+    config,
+    stage,
+    mark,
+    direct=False,
+):
+
+    D = unit_14_v3_D
+
+    cycle_id = cycle["cycle_id"]
+
+    events = []
+
+    precision = unit_14_contract_details(
+        config
+    )
+
+    close_action, open_action = (
+        unit_14_pair_actions(stage)
+    )
+
+    close_side, open_side = (
+        unit_14_stage_sides(
+
+            cycle["original_side"],
+
+            stage,
+        )
+    )
+
+    unit_14_activate_stage(
+
+        cycle_id,
+
+        stage,
+    )
+
+    if stage in ("H1", "H2"):
+
+        unit_14_adjust_hedge_targets(
+
+            cycle,
+
+            config,
+
+            stage,
+        )
+
+    else:
+
+        unit_14_prepare_recovery_targets(
+
+            cycle,
+
+            config,
+
+            stage,
+
+            direct=direct,
+        )
+
+    # --------------------------------------------------------
+    # EXECUTE AVAILABLE OPENING PORTION
+    # --------------------------------------------------------
+
+    opening = unit_14_pair_open(
+
+        cycle,
+
+        config,
+
+        open_action,
+
+        open_side,
+
+        mark,
+
+        events,
+    )
+
+    opened = unit_14_action_filled(
+
+        cycle_id,
+
+        open_action,
+    )
+
+    closed = unit_14_action_filled(
+
+        cycle_id,
+
+        close_action,
+    )
+
+    close_target = unit_14_stage_target(
+
+        cycle_id,
+
+        close_action,
+    )
+
+    open_target = unit_14_stage_target(
+
+        cycle_id,
+
+        open_action,
+    )
+
+    # --------------------------------------------------------
+    # MATCH CONFIRMED OPENING WITH CLOSING
+    # --------------------------------------------------------
+
+    matched_close = max(
+
+        D(0),
+
+        opened - closed,
+    )
+
+    # Independent TP closures can make the two
+    # remaining recovery requirements unequal.
+
+    close_only_requirement = max(
+
+        D(0),
+
+        close_target - open_target,
+    )
+
+    matched_close = max(
+
+        D(0),
+
+        opened
+
+        + close_only_requirement
+
+        - closed,
+    )
+
+    if matched_close > 0:
+
+        unit_14_pair_close(
+
+            cycle,
+
+            config,
+
+            close_action,
+
+            close_side,
+
+            matched_close,
+
+            events,
+        )
+
+    # --------------------------------------------------------
+    # REFRESH OUTSTANDING QUANTITIES
+    # --------------------------------------------------------
+
+    close_remaining = unit_14_action_executable(
+
+        cycle_id,
+
+        close_action,
+    )
+
+    open_remaining = unit_14_action_executable(
+
+        cycle_id,
+
+        open_action,
+    )
+
+    # --------------------------------------------------------
+    # IF OPENING FUNDS ARE INSUFFICIENT,
+    # RELEASE FUNDS THROUGH PROGRESSIVE CLOSURE
+    #
+    # DO NOT REQUIRE FULL STAGE FUNDING
+    # --------------------------------------------------------
+
+    insufficient_funding = (
+
+        opening.get("status")
+
+        == "AVAILABLE_QUANTITY_BELOW_EXCHANGE_MINIMUM"
+    )
+
+    if (
+
+        insufficient_funding
+
+        and close_remaining > 0
+
+        and open_remaining > 0
+    ):
+
+        release_quantity = min(
+
+            close_remaining,
+
+            open_remaining,
+
+            unit_14_current_side_quantity(
+                close_side
+            ),
+
+            max(
+
+                precision["minimum"],
+
+                precision["step"],
+            ),
+        )
+
+        unit_14_pair_close(
+
+            cycle,
+
+            config,
+
+            close_action,
+
+            close_side,
+
+            release_quantity,
+
+            events,
+        )
+
+    # --------------------------------------------------------
+    # RECHECK BALANCE THROUGH OPENING EXECUTOR
+    # --------------------------------------------------------
+
+    if unit_14_action_executable(
+
+        cycle_id,
+
+        open_action,
+
+    ) > 0:
+
+        unit_14_pair_open(
+
+            cycle,
+
+            config,
+
+            open_action,
+
+            open_side,
+
+            mark,
+
+            events,
+        )
+
+    # --------------------------------------------------------
+    # FINAL MATCHING CLOSE FOR THIS SCAN
+    # --------------------------------------------------------
+
+    opened = unit_14_action_filled(
+
+        cycle_id,
+
+        open_action,
+    )
+
+    closed = unit_14_action_filled(
+
+        cycle_id,
+
+        close_action,
+    )
+
+    final_close = max(
+
+        D(0),
+
+        opened
+
+        + close_only_requirement
+
+        - closed,
+    )
+
+    if final_close > 0:
+
+        unit_14_pair_close(
+
+            cycle,
+
+            config,
+
+            close_action,
+
+            close_side,
+
+            final_close,
+
+            events,
+        )
+
+    # --------------------------------------------------------
+    # ACTUAL COMPLETION ACCOUNTING
+    # --------------------------------------------------------
+
+    complete = unit_14_stage_completed(
+
+        cycle_id,
+
+        stage,
+    )
+
+    closed = unit_14_action_filled(
+
+        cycle_id,
+
+        close_action,
+    )
+
+    opened = unit_14_action_filled(
+
+        cycle_id,
+
+        open_action,
+    )
+
+    status = (
+
+        stage + "_COMPLETED"
+
+        if complete
+
+        else stage + "_IN_PROGRESS"
+    )
+
+    unit_14_set_cycle_stage(
+
+        cycle_id,
+
+        status,
+    )
+
+    if complete:
+
+        unit_14_state_set(
+
+            cycle_id,
+
+            stage + "_COMPLETED",
+
+            True,
+        )
+
+    print(
+
+        "UNIT 14 STAGE =", stage,
+
+        "CLOSE TARGET =", close_target,
+
+        "OPEN TARGET =", open_target,
+
+        "CLOSED =", closed,
+
+        "OPENED =", opened,
+
+        "COMPLETE =", complete,
+
+        flush=True,
+    )
+
+    return {
+
+        "stage": stage,
+
+        "status": status,
+
+        "complete": complete,
+
+        "direct_recovery": direct,
+
+        "close_side": close_side,
+
+        "open_side": open_side,
+
+        "closed_quantity":
+
+            unit_14_amount(closed),
+
+        "opened_quantity":
+
+            unit_14_amount(opened),
+
+        "close_target":
+
+            unit_14_amount(close_target),
+
+        "open_target":
+
+            unit_14_amount(open_target),
+
+        "execution_events": events,
+
+        "exchange_write": any(
+
+            event.get("exchange_write", False)
+
+            for event in events
+        ),
+    }
+
+
+# ============================================================
+# 14.79 INITIALIZE NEW OR EXISTING POSITION CYCLE
+#
+# ORIGINAL ENTRY IS PRESERVED THROUGH CONVERSIONS
+# ============================================================
+
+def unit_14_initialize_position_cycle(
+    config,
+    position,
+    mark,
+    atr,
+):
+
+    details = unit_14_position_details(
+        position
+    )
+
+    cycle_id = details["cycle_id"]
+
+    unit_14_stage_create_cycle(
+
+        cycle_id,
+
+        details["symbol"],
+
+        details["side"],
+
+        details["size"],
+
+        details["entry"],
+
+        atr,
+    )
+
+    cycle = unit_14_stage_read(
+        cycle_id
+    )
+
+    if unit_14_state_get(
+
+        cycle_id,
+
+        "ADVERSE_PEAK",
+
+    ) is None:
+
+        peak = unit_14_update_adverse_peak(
+
+            details["side"],
+
+            details["entry"],
+
+            mark,
+        )
+
+        unit_14_state_set(
+
+            cycle_id,
+
+            "ADVERSE_PEAK",
+
+            unit_14_amount(peak),
+        )
+
+    unit_14_state_set(
+
+        cycle_id,
+
+        "ORIGINAL_LEVERAGE",
+
+        unit_14_amount(
+            details["leverage"]
+        ),
+    )
+
+    unit_14_associate_position(
+
+        cycle_id,
+
+        position,
+    )
+
+    unit_14_initialize_hedge_targets(
+
+        cycle,
+
+        config,
+    )
+
+    return cycle
+
+
+# ============================================================
+# 14.80 DYNAMIC ATR CYCLE REFERENCES
+#
+# CURRENT ATR USED EVERY SCAN
+# FROZEN_ATR DATABASE FIELD IS NOT USED
+# AS THE EXECUTION THRESHOLD
+# ============================================================
+
+def unit_14_cycle_atr(
+    cycle,
+    mark,
+    atr,
+):
+
+    cycle_id = cycle["cycle_id"]
+
+    previous_peak = unit_14_state_get(
+        cycle_id,
+        "ADVERSE_PEAK",
+        cycle["original_entry"],
+    )
+
+    peak = unit_14_update_adverse_peak(
+        cycle["original_side"],
+        previous_peak,
+        mark,
+    )
+
+    unit_14_state_set(
+        cycle_id,
+        "ADVERSE_PEAK",
+        unit_14_amount(peak),
+    )
+
+    references = unit_14_atr_references(
+        cycle["original_side"],
+        cycle["original_entry"],
+        peak,
+        mark,
+        atr,
+    )
+
+    print(
+        "UNIT 14 DYNAMIC ATR =", atr,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 ORIGINAL ENTRY =",
+        cycle["original_entry"],
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 ADVERSE PEAK =", peak,
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 ADVERSE ATR INDEX =",
+        references["adverse_atr"],
+        flush=True,
+    )
+
+    print(
+        "UNIT 14 RECOVERY ATR INDEX =",
+        references["recovery_atr"],
+        flush=True,
+    )
+
+    for stage in ("h1", "h2", "r1", "r2"):
+
+        print(
+            "UNIT 14",
+            stage.upper(),
+            "ATR THRESHOLD =",
+            references[stage + "_threshold"],
+            "TRIGGER =",
+            references[stage + "_price"],
+            "REACHED =",
+            references[stage + "_reached"],
+            flush=True,
+        )
+
+    return references
+
+# ============================================================
+# 14.81 BACKUP EXPOSURE ACCOUNTING
+#
+# EXISTING RENDER EXPOSURE CAP RETAINED
+# NO NEW EXPOSURE LIMIT INTRODUCED
+# ============================================================
+
+def unit_14_backup_margin_available(
+    config,
+    available,
+    mark,
+    exposure_cap_percent,
+):
+
+    D = unit_14_v3_D
+
+    precision = unit_14_contract_details(
+        config
+    )
+
+    used_margin = D(0)
+
+    for position in unit_14_v3_positions().values():
+
+        used_margin += unit_14_required_margin(
+
+            position["size"],
+
+            mark,
+
+            position["leverage"],
+
+            precision["multiplier"],
+        )
+
+    available = D(available)
+
+    estimated_equity = (
+
+        available + used_margin
+    )
+
+    permitted_margin = (
+
+        estimated_equity
+
+        * D(exposure_cap_percent)
+
+        / D(100)
+    )
+
+    remaining_cap = max(
+
+        D(0),
+
+        permitted_margin - used_margin,
+    )
+
+    return min(
+
+        available,
+
+        remaining_cap,
+    )
+
+
+# ============================================================
+# 14.82 EXECUTE ONE BACKUP STAGE
+#
+# B1 - B5 USE EXISTING RENDER CONFIGURATION
+# PROGRESSIVE FUNDING
+# ============================================================
+
+def unit_14_execute_backup(
+    cycle,
+    config,
+    action,
+    mark,
+):
+
+    D = unit_14_v3_D
+
+    cycle_id = cycle["cycle_id"]
+
+    side = cycle["original_side"]
+
+    settings = unit_14_backup_configuration(
+        config
+    )
+
+    precision = unit_14_contract_details(
+        config
+    )
+
+    result = {
+
+        "action": action,
+
+        "stage": action,
+
+        "status": "BACKUP_MONITORING",
+
+        "attempted": False,
+
+        "exchange_write": False,
+
+        "complete": False,
+
+        "backup_trigger_reached": False,
+    }
+
+    if not settings["enabled"]:
+
+        result["status"] = (
+            "BACKUP_DISABLED_BY_RENDER"
+        )
+
+        return result
+
+    position = unit_14_v3_position(side)
+
+    if position is None:
+
+        result["status"] = (
+            "NO_ORIGINAL_POSITION_FOR_BACKUP"
+        )
+
+        return result
+
+    details = unit_14_position_details(
+        position
+    )
+
+    trigger, reached = unit_14_v3_trigger(
+
+        side,
+
+        details["liquidation"],
+
+        mark,
+
+        settings["buffer_percent"],
+    )
+
+    result["backup_trigger"] = (
+        unit_14_amount(trigger)
+    )
+
+    result["backup_trigger_reached"] = reached
+
+    activated = unit_14_stage_activated(
+
+        cycle_id,
+
+        action,
+    )
+
+    if not reached and not activated:
+
+        return result
+
+    unit_14_activate_stage(
+
+        cycle_id,
+
+        action,
+    )
+
+    leverage = unit_14_opening_leverage(
+
+        config,
+
+        side,
+
+        details["leverage"],
+    )
+
+    available = unit_14_v3_balance()
+
+    target = unit_14_stage_target(
+
+        cycle_id,
+
+        action,
+    )
+
+    # --------------------------------------------------------
+    # INITIALIZE BACKUP ALLOCATION ON ACTIVATION
+    # --------------------------------------------------------
+
+    if target is None:
+
+        target = unit_14_balance_quantity(
+
+            available,
+
+            settings["margin_percent"],
+
+            mark,
+
+            leverage,
+
+            precision["step"],
+
+            precision["multiplier"],
+        )
+
+        if target < precision["minimum"]:
+
+            result["status"] = (
+                "BACKUP_ALLOCATION_BELOW_EXCHANGE_MINIMUM"
+            )
+
+            return result
+
+        unit_14_stage_target(
+
+            cycle_id,
+
+            action,
+
+            target,
+        )
+
+    accounting = unit_14_refresh_action(
+
+        cycle_id,
+
+        action,
+
+        cycle["symbol"],
+    )
+
+    outstanding = D(
+
+        accounting["executable_quantity"]
+    )
+
+    if unit_14_action_completed(
+
+        cycle_id,
+
+        action,
+    ):
+
+        result.update({
+
+            "status": action + "_COMPLETED",
+
+            "complete": True,
+        })
+
+        return result
+
+    # --------------------------------------------------------
+    # APPLY EXISTING RENDER EXPOSURE CAP
+    # TO AFFORDABLE QUANTITY, NOT FULL TARGET
+    # --------------------------------------------------------
+
+    affordable_margin = (
+        unit_14_backup_margin_available(
+
+            config,
+
+            available,
+
+            mark,
+
+            settings["exposure_cap_percent"],
+        )
+    )
+
+    funding = unit_14_affordable_quantity(
+
+        affordable_margin,
+
+        outstanding,
+
+        mark,
+
+        leverage,
+
+        precision["step"],
+
+        precision["multiplier"],
+    )
+
+    executable = funding["executable"]
+
+    result.update({
+
+        "target_quantity":
+
+            unit_14_amount(target),
+
+        "available_balance":
+
+            unit_14_amount(available),
+
+        "affordable_quantity":
+
+            unit_14_amount(executable),
+    })
+
+    if executable < precision["minimum"]:
+
+        result["status"] = (
+            "BACKUP_OUTSTANDING_QUANTITY"
+        )
+
+        return result
+
+    execution = unit_14_execute_action(
+
+        cycle_id,
+
+        action,
+
+        cycle["symbol"],
+
+        side,
+
+        executable,
+
+        is_close=False,
+
+        target_quantity=target,
+    )
+
+    result.update(execution)
+
+    result["complete"] = (
+        unit_14_action_completed(
+
+            cycle_id,
+
+            action,
+        )
+    )
+
+    result["status"] = (
+
+        action + "_COMPLETED"
+
+        if result["complete"]
+
+        else action + "_IN_PROGRESS"
+    )
+
+    print(
+
+        "UNIT 14 BACKUP =", action,
+
+        "TARGET =", target,
+
+        "EXECUTABLE =", executable,
+
+        "COMPLETE =", result["complete"],
+
+        flush=True,
+    )
+
+    return result
+
+
+# ============================================================
+# 14.83 B1 - B5 SEQUENTIAL EXECUTION
+#
+# CALLED AFTER R2 COMPLETION
+# EACH BACKUP USES ITS OWN EXECUTION RECORD
+# ============================================================
+
+def unit_14_execute_backups(
+    cycle,
+    config,
+    mark,
+):
+
+    cycle_id = cycle["cycle_id"]
+
+    events = []
+
+    completed = []
+
+    next_stage = None
+
+    latest = {}
+
+    for action in UNIT14_BACKUP_ACTIONS:
+
+        if unit_14_action_completed(
+
+            cycle_id,
+
+            action,
+        ):
+
+            completed.append(action)
+
+            continue
+
+        next_stage = action
+
+        latest = unit_14_execute_backup(
+
+            cycle,
+
+            config,
+
+            action,
+
+            mark,
+        )
+
+        unit_14_collect_event(
+
+            events,
+
+            latest,
+        )
+
+        if latest.get("complete"):
+
+            completed.append(action)
+
+            next_stage = None
+
+            continue
+
+        break
+
+    status = (
+
+        "ALL_BACKUPS_COMPLETED"
+
+        if len(completed) == 5
+
+        else latest.get(
+
+            "status",
+
+            "BACKUP_MONITORING",
+        )
+    )
+
+    return {
+
+        "status": status,
+
+        "backups_filled": len(completed),
+
+        "completed_backups": completed,
+
+        "backup_next_stage": next_stage,
+
+        "backup_trigger_reached":
+
+            latest.get(
+
+                "backup_trigger_reached",
+
+                False,
+            ),
+
+        "backup_execution_attempted":
+
+            bool(events),
+
+        "backup_execution_completed":
+
+            any(
+
+                event.get("complete", False)
+
+                for event in events
+            ),
+
+        "execution_events": events,
+
+        "exchange_write": any(
+
+            event.get("exchange_write", False)
+
+            for event in events
+        ),
+    }
+
+
+# ============================================================
+# 14.84 HEDGE AND RECOVERY STAGE DISPATCHER
+#
+# EXISTING AND NEW POSITIONS
+# INCLUSIVE ATR THRESHOLDS
+# COMBINED STAGE EXECUTION
+# DIRECT R1 BEFORE H2
+#
+# NO TP3 EXECUTION DEPENDENCY
+# ============================================================
+
+# ============================================================
+# 14.83A RESTART COMPLETED DIRECT RECOVERY SEQUENCE
+# ============================================================
+
+def unit_14_restart_hedge_sequence(
+    cycle,
+    config,
+    mark,
+    atr,
+):
+
+    previous_id = cycle["cycle_id"]
+    original = cycle["original_side"]
+    opposite = unit_14_opposite_side(original)
+
+    positions = unit_14_v3_positions()
+
+    position = positions.get(original)
+
+    if position is None:
+        return None
+
+    details = unit_14_position_details(position)
+
+    quantity = details["size"]
+
+    if quantity <= 0:
+        return None
+
+    if positions.get(opposite) is not None:
+        return None
+
+    sequence_id = uuid.uuid4().hex
+
+    unit_14_stage_create_cycle(
+        sequence_id,
+        cycle["symbol"],
+        original,
+        quantity,
+        cycle["original_entry"],
+        atr,
+    )
+
+    new_cycle = unit_14_stage_read(sequence_id)
+
+    unit_14_state_set(
+        sequence_id,
+        "PREVIOUS_HEDGE_SEQUENCE",
+        previous_id,
+    )
+
+    unit_14_associate_position(
+        sequence_id,
+        position,
+    )
+
+    unit_14_state_set(
+        sequence_id,
+        "ORIGINAL_LEVERAGE",
+        unit_14_amount(details["leverage"]),
+    )
+
+    peak = unit_14_update_adverse_peak(
+        original,
+        cycle["original_entry"],
+        mark,
+    )
+
+    unit_14_state_set(
+        sequence_id,
+        "ADVERSE_PEAK",
+        unit_14_amount(peak),
+    )
+
+    unit_14_initialize_hedge_targets(
+        new_cycle,
+        config,
+    )
+
+    unit_14_set_cycle_stage(
+        previous_id,
+        "HEDGE_SEQUENCE_RESTORED",
+        "CLOSED",
+    )
+
+    print(
+        "UNIT 14 NEW HEDGE SEQUENCE =",
+        sequence_id,
+        "PREVIOUS SEQUENCE =",
+        previous_id,
+        "QUANTITY =",
+        quantity,
+        flush=True,
+    )
+
+    return new_cycle
+    
+def unit_14_stage_dispatch(
+    cycle,
+    config,
+    unit_13_result,
+    mark,
+    atr,
+):
+
+    cycle_id = cycle["cycle_id"]
+
+    original = cycle["original_side"]
+
+    events = []
+
+    processed = []
+
+    stage_results = []
+
+    combined_h1_h2 = False
+
+    combined_r1_r2 = False
+
+    status = "HEDGE_MONITORING"
+
+    unit_14_stage_reconcile_cycle(
+        cycle_id
+    )
+
+    unit_14_sync_tp_transactions(
+
+        cycle,
+
+        unit_13_result,
+    )
+
+    references = unit_14_cycle_atr(
+
+        cycle,
+
+        mark,
+
+        atr,
+    )
+
+    tp_result = unit_14_tp_position_result(
+
+        unit_13_result,
+
+        original,
+    )
+
+    tp1_completed = bool(
+
+        tp_result.get("tp1_completed")
+    )
+
+    # --------------------------------------------------------
+    # LOCAL STAGE EXECUTION HELPER
+    # --------------------------------------------------------
+
+    def execute(stage, direct=False):
+
+        nonlocal status
+
+        result = unit_14_stage_execute_pair(
+
+            cycle,
+
+            config,
+
+            stage,
+
+            mark,
+
+            direct=direct,
+        )
+
+        processed.append(stage)
+
+        stage_results.append(result)
+
+        events.extend(
+
+            result.get(
+
+                "execution_events",
+
+                [],
+            )
+        )
+
+        status = result["status"]
+
+        return result["complete"]
+
+    # --------------------------------------------------------
+    # CURRENT EXECUTION STATE
+    # --------------------------------------------------------
+
+    h1_done = unit_14_stage_completed(
+
+        cycle_id,
+
+        "H1",
+    )
+
+    h2_done = unit_14_stage_completed(
+
+        cycle_id,
+
+        "H2",
+    )
+
+    r1_done = unit_14_stage_completed(
+
+        cycle_id,
+
+        "R1",
+    )
+
+    r2_done = unit_14_stage_completed(
+
+        cycle_id,
+
+        "R2",
+    )
+
+    direct_recovery = bool(
+
+        unit_14_state_get(
+
+            cycle_id,
+
+            "DIRECT_R1_RECOVERY",
+
+            False,
+        )
+    )
+
+    h1_active = unit_14_stage_activated(
+
+        cycle_id,
+
+        "H1",
+    )
+
+    h2_active = unit_14_stage_activated(
+
+        cycle_id,
+
+        "H2",
+    )
+
+    r1_active = unit_14_stage_activated(
+
+        cycle_id,
+
+        "R1",
+    )
+
+    r2_active = unit_14_stage_activated(
+
+        cycle_id,
+
+        "R2",
+    )
+
+    # --------------------------------------------------------
+    # R2 COMPLETED: EXECUTE BACKUPS
+    # --------------------------------------------------------
+
+    # --------------------------------------------------------
+    # RESTART AFTER COMPLETED DIRECT R1
+    # EXECUTE RENEWED H1 OR COMBINED H1/H2
+    # --------------------------------------------------------
+
+    if (
+        direct_recovery
+        and r1_done
+        and references["h1_reached"]
+        and not tp1_completed
+    ):
+
+        new_cycle = unit_14_restart_hedge_sequence(
+            cycle,
+            config,
+            mark,
+            atr,
+        )
+
+        if new_cycle is not None:
+
+            return unit_14_stage_dispatch(
+                new_cycle,
+                config,
+                unit_13_result,
+                mark,
+                atr,
+            )
+    backup_result = {}
+
+    if r2_done:
+
+        backup_result = unit_14_execute_backups(
+
+            cycle,
+
+            config,
+
+            mark,
+        )
+
+        events.extend(
+
+            backup_result["execution_events"]
+        )
+
+        status = backup_result["status"]
+
+    # --------------------------------------------------------
+    # DIRECT R1 ALREADY COMPLETED
+    # H2 AND R2 ARE NOT REQUIRED
+    # --------------------------------------------------------
+
+    elif direct_recovery and r1_done:
+
+        status = "DIRECT_R1_RESTORED"
+
+    # --------------------------------------------------------
+    # CONTINUE ACTIVATED R2
+    # NO NEW ATR CROSSING
+    # --------------------------------------------------------
+
+    elif r2_active:
+
+        execute("R2")
+
+    # --------------------------------------------------------
+    # CONTINUE ACTIVATED R1
+    # --------------------------------------------------------
+
+    elif r1_active:
+
+        if (
+            not direct_recovery
+            and references["r2_reached"]
+        ):
+
+            unit_14_state_set(
+                cycle_id,
+                "COMBINED_R1_R2_REQUESTED",
+                True,
+            )
+
+        r1_done = execute(
+            "R1",
+            direct=direct_recovery,
+        )
+
+        if (
+            r1_done
+            and not direct_recovery
+            and (
+                references["r2_reached"]
+                or unit_14_state_get(
+                    cycle_id,
+                    "COMBINED_R1_R2_REQUESTED",
+                    False,
+                )
+            )
+        ):
+
+            combined_r1_r2 = True
+
+            execute("R2")
+            
+    # --------------------------------------------------------
+    # H2 COMPLETE: RECOVERY EXECUTION
+    # --------------------------------------------------------
+
+    elif h2_done:
+
+        if references["r1_reached"]:
+
+            if references["r2_reached"]:
+
+                unit_14_state_set(
+                    cycle_id,
+                    "COMBINED_R1_R2_REQUESTED",
+                    True,
+                )
+
+            r1_done = execute("R1")
+
+            if (
+                r1_done
+                and (
+                    references["r2_reached"]
+                    or unit_14_state_get(
+                        cycle_id,
+                        "COMBINED_R1_R2_REQUESTED",
+                        False,
+                    )
+                )
+            ):
+
+                combined_r1_r2 = True
+
+                execute("R2")
+
+        else:
+
+            status = "H2_RECOVERY_MONITORING"
+
+    # --------------------------------------------------------
+    # H1 COMPLETE, H2 NOT ACTIVATED:
+    # DIRECT R1 RECOVERY TAKES PRECEDENCE
+    # WHEN MARKET HAS RECOVERED
+    # --------------------------------------------------------
+
+    elif (
+
+        h1_done
+
+        and not h2_active
+
+        and references["r1_reached"]
+    ):
+
+        direct_recovery = True
+
+        unit_14_state_set(
+
+            cycle_id,
+
+            "DIRECT_R1_RECOVERY",
+
+            True,
+        )
+
+        execute(
+
+            "R1",
+
+            direct=True,
+        )
+
+    # --------------------------------------------------------
+    # CONTINUE ACTIVATED H2
+    # --------------------------------------------------------
+
+    elif h2_active:
+
+        h2_done = execute("H2")
+
+        if (
+
+            h2_done
+
+            and references["r1_reached"]
+        ):
+
+            r1_done = execute("R1")
+
+            if (
+
+                r1_done
+
+                and references["r2_reached"]
+            ):
+
+                combined_r1_r2 = True
+
+                execute("R2")
+
+    # --------------------------------------------------------
+    # CONTINUE ACTIVATED H1
+    # OR INITIATE H1 AT +1 ATR OR MORE
+    #
+    # AGREED PRE-TP1 H1 ACTIVATION BOUNDARY
+    # EXISTING ACTIVATED STAGES CONTINUE
+    # --------------------------------------------------------
+
+    elif not h1_done:
+
+        if (
+
+            h1_active
+
+            or (
+
+                references["h1_reached"]
+
+                and not tp1_completed
+            )
+        ):
+
+            if references["h2_reached"]:
+
+                unit_14_state_set(
+                    cycle_id,
+                    "COMBINED_H1_H2_REQUESTED",
+                    True,
+                )
+            h1_done = execute("H1")
+
+            if h1_done:
+
+                if references["r1_reached"]:
+
+                    direct_recovery = True
+
+                    unit_14_state_set(
+
+                        cycle_id,
+
+                        "DIRECT_R1_RECOVERY",
+
+                        True,
+                    )
+
+                    execute(
+
+                        "R1",
+
+                        direct=True,
+                    )
+
+                elif (
+                    references["h2_reached"]
+                    or unit_14_state_get(
+                        cycle_id,
+                        "COMBINED_H1_H2_REQUESTED",
+                        False,
+                    )
+                ):
+
+                    combined_h1_h2 = True
+
+                    execute("H2")
+
+        elif tp1_completed:
+
+            status = "POST_TP1_MONITORING"
+
+    # --------------------------------------------------------
+    # H1 COMPLETE: H2 AT +2 ATR OR MORE
+    # --------------------------------------------------------
+
+    elif h1_done:
+
+        if references["h2_reached"]:
+
+            execute("H2")
+
+        else:
+
+            status = "H1_MONITORING"
+
+    # --------------------------------------------------------
+    # FINAL STAGE ACCOUNTING
+    # --------------------------------------------------------
+
+    final_r2 = unit_14_stage_completed(
+
+        cycle_id,
+
+        "R2",
+    )
+
+    if final_r2 and not backup_result:
+
+        backup_result = unit_14_execute_backups(
+
+            cycle,
+
+            config,
+
+            mark,
+        )
+
+        events.extend(
+
+            backup_result["execution_events"]
+        )
+
+        status = backup_result["status"]
+
+    result = {
+
+        "cycle_id": cycle_id,
+
+        "symbol": cycle["symbol"],
+
+        "original_side": original,
+
+        "status": status,
+
+        "stage_results": stage_results,
+
+        "stages_processed": processed,
+
+        "execution_events": events,
+
+        "combined_h1_h2_execution":
+
+            combined_h1_h2,
+
+        "combined_r1_r2_execution":
+
+            combined_r1_r2,
+
+        "direct_r1_recovery":
+
+            direct_recovery,
+
+        "h1_completed":
+
+            unit_14_stage_completed(
+
+                cycle_id,
+
+                "H1",
+            ),
+
+        "h2_completed":
+
+            unit_14_stage_completed(
+
+                cycle_id,
+
+                "H2",
+            ),
+
+        "r1_completed":
+
+            unit_14_stage_completed(
+
+                cycle_id,
+
+                "R1",
+            ),
+
+        "r2_completed": final_r2,
+
+        "atr_references": {
+
+            key: (
+
+                unit_14_amount(value)
+
+                if isinstance(value, Decimal)
+
+                else value
+            )
+
+            for key, value in references.items()
+        },
+
+        "exchange_write": any(
+
+            event.get("exchange_write", False)
+
+            for event in events
+        ),
+    }
+
+    for key, value in backup_result.items():
+
+        if key not in (
+
+            "execution_events",
+
+            "exchange_write",
+
+            "status",
+        ):
+
+            result[key] = value
+
+    print(
+
+        "UNIT 14 STAGES PROCESSED =",
+
+        processed,
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 14 FINAL STAGE STATUS =",
+
+        status,
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 14 COMBINED H1 H2 =",
+
+        combined_h1_h2,
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 14 COMBINED R1 R2 =",
+
+        combined_r1_r2,
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 14 DIRECT R1 RECOVERY =",
+
+        direct_recovery,
+
+        flush=True,
+    )
+
+    return result
+
+
+# ============================================================
+# 14.85 NONBLOCKING EXECUTION DIAGNOSTICS
+# ============================================================
+
+def unit_14_stage_diagnostics():
+
+    D = unit_14_v3_D
+
+    checks = {}
+
+    try:
+
+        quantities = unit_14_symmetrical_quantities(
+            D("13"),
+            D("0.5"),
+        )
+
+        assert quantities["h1_quantity"] == D("6.5")
+        assert quantities["h2_quantity"] == D("6.5")
+
+        checks["FRACTIONAL_SYMMETRY"] = "PASS"
+
+    except Exception as exc:
+
+        checks["FRACTIONAL_SYMMETRY"] = str(exc)
+
+    try:
+
+        references = unit_14_atr_references(
+            "SHORT",
+            D("100"),
+            D("104"),
+            D("102"),
+            D("1"),
+        )
+
+        assert references["adverse_atr"] == D("2")
+        assert references["recovery_atr"] == D("-2")
+
+        thresholds = unit_14_atr_thresholds()
+
+        assert references["h1_reached"] == (
+            references["adverse_atr"]
+            >= thresholds["h1"]
+        )
+
+        assert references["h2_reached"] == (
+            references["adverse_atr"]
+            >= thresholds["h2"]
+        )
+
+        assert references["r1_reached"] == (
+            references["recovery_atr"]
+            <= thresholds["r1"]
+        )
+
+        assert references["r2_reached"] == (
+            references["recovery_atr"]
+            <= thresholds["r2"]
+        )
+
+        checks["SHORT_SIGNED_ATR"] = "PASS"
+
+    except Exception as exc:
+
+        checks["SHORT_SIGNED_ATR"] = str(exc)
+
+    try:
+
+        references = unit_14_atr_references(
+            "LONG",
+            D("100"),
+            D("96"),
+            D("98"),
+            D("1"),
+        )
+
+        assert references["adverse_atr"] == D("2")
+        assert references["recovery_atr"] == D("-2")
+
+        thresholds = unit_14_atr_thresholds()
+
+        assert references["h1_reached"] == (
+            references["adverse_atr"]
+            >= thresholds["h1"]
+        )
+
+        assert references["h2_reached"] == (
+            references["adverse_atr"]
+            >= thresholds["h2"]
+        )
+
+        assert references["r1_reached"] == (
+            references["recovery_atr"]
+            <= thresholds["r1"]
+        )
+
+        assert references["r2_reached"] == (
+            references["recovery_atr"]
+            <= thresholds["r2"]
+        )
+
+        checks["LONG_SIGNED_ATR"] = "PASS"
+
+    except Exception as exc:
+
+        checks["LONG_SIGNED_ATR"] = str(exc)
+
+    try:
+
+        funding = unit_14_affordable_quantity(
+            D("2"),
+            D("6"),
+            D("5"),
+            D("5"),
+            D("1"),
+        )
+
+        assert funding["executable"] == D("2")
+        assert funding["remaining"] == D("4")
+
+        checks["PROGRESSIVE_FUNDING"] = "PASS"
+
+    except Exception as exc:
+
+        checks["PROGRESSIVE_FUNDING"] = str(exc)
+
+    for name, result in checks.items():
+
+        print(
+            "UNIT 14 TEST:",
+            name,
+            "=",
+            result,
+            flush=True,
+        )
+
+    return checks
+
+# ============================================================
+# END COMPLETE UNIT 14 V6
+# PART 3 OF 4
+#
+# NEXT:
+# INDEPENDENT BREAK EVEN
+# INDEPENDENT TP3 EXECUTION
+# EXISTING AND NEW POSITION ORCHESTRATION
+# UNIT 15 HANDOVER
+# ============================================================
+
+
+
+# ============================================================
+# COMPLETE UNIT 14 V6 RECONSTRUCTION
+# PART 4 OF 4
+# INDEPENDENT BE AND TP3 EXECUTION
+# POSITION MANAGEMENT ORCHESTRATION
+# UNIT 15 HANDOVER
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 14.86 CONFIRMED TP HANDOVER
+# ============================================================
+
+def unit_14_v4_tp_handover(unit_13_result):
+
+    D = unit_14_v3_D
+
+    tp1_filled = D(
+        unit_13_result.get(
+            "tp1_verified_filled_quantity",
+            "0",
+        )
+    )
+
+    tp2_filled = D(
+        unit_13_result.get(
+            "tp2_verified_filled_quantity",
+            "0",
+        )
+    )
+
+    tp1_completed = bool(
+        unit_13_result.get("tp1_completed")
+    )
+
+    tp2_completed = bool(
+        unit_13_result.get("tp2_completed")
+    )
+
+    return {
+
+        "tp1_completed": tp1_completed,
+
+        "tp2_completed": tp2_completed,
+
+        "tp3_armed": (
+            tp1_completed
+            and tp2_completed
+        ),
+
+        "tp1_confirmed_filled":
+            unit_14_amount(tp1_filled),
+
+        "tp2_confirmed_filled":
+            unit_14_amount(tp2_filled),
+    }
+
+
+# ============================================================
+# 14.87 DYNAMIC ATR BREAK-EVEN
+#
+# INDEPENDENT BE DATABASE
+# ORIGINAL BASELINE FORMULA PRESERVED
+# ============================================================
+
+def unit_14_atr_breakeven(
+    symbol,
+    position,
+    mark,
+    strategy,
+):
+
+    D = unit_14_v3_D
+
+    details = unit_14_position_details(
+        position
+    )
+
+    cycle_id = details["cycle_id"]
+
+    side = details["side"]
+
+    entry = details["entry"]
+
+    mark = D(mark)
+
+    atr = unit_14_current_atr()
+
+    fee = D(
+        strategy.get(
+            "futures_taker_fee_percent",
+            "0.08",
+        )
+    ) / D(100)
+
+    if side == "LONG":
+
+        breakeven = (
+            entry * (1 + fee)
+            / (1 - fee)
+        )
+
+    else:
+
+        breakeven = (
+            entry * (1 - fee)
+            / (1 + fee)
+        )
+
+    previous = unit_14_profit_state_get(
+
+        cycle_id,
+
+        "ATR_BE",
+
+        {},
+
+        action="BE-C",
+    )
+
+    best = D(
+        previous.get(
+            "best_mark",
+            mark,
+        )
+    )
+
+    previous_stop = D(
+        previous.get(
+            "stop_price",
+            breakeven,
+        )
+    )
+
+    if side == "LONG":
+
+        best = max(best, mark)
+
+        stop = max(
+
+            previous_stop,
+
+            breakeven,
+
+            best - atr,
+        )
+
+        reached = mark <= stop
+
+    else:
+
+        best = min(best, mark)
+
+        stop = min(
+
+            previous_stop,
+
+            breakeven,
+
+            best + atr,
+        )
+
+        reached = mark >= stop
+
+    unit_14_profit_state_set(
+
+        cycle_id,
+
+        "ATR_BE",
+
+        {
+
+            "best_mark":
+                unit_14_amount(best),
+
+            "stop_price":
+                unit_14_amount(stop),
+        },
+
+        action="BE-C",
+    )
+
+    print(
+
+        "UNIT 14 BREAKEVEN ENTRY =",
+
+        entry,
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 14 FEE ADJUSTED BE =",
+
+        breakeven,
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 14 BREAKEVEN STOP =",
+
+        stop,
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 14 BREAKEVEN TRIGGERED =",
+
+        reached,
+
+        flush=True,
+    )
+
+    return {
+
+        "trade_key": cycle_id,
+
+        "breakeven_price":
+            unit_14_amount(breakeven),
+
+        "best_mark":
+            unit_14_amount(best),
+
+        "stop_price":
+            unit_14_amount(stop),
+
+        "atr":
+            unit_14_amount(atr),
+
+        "triggered": reached,
+    }
+
+
+# ============================================================
+# 14.88 INDEPENDENT TP3 DYNAMIC TRAILING
+#
+# ORIGINAL TRAILING FORMULA PRESERVED
+# INDEPENDENT TP3 DATABASE
+# ============================================================
+
+def unit_14_tp3_persistent_state(
+    cycle_id,
+    side,
+    mark,
+    atr,
+    trail_ref,
+    trail_min,
+    trail_max,
+):
+
+    D = unit_14_v3_D
+
+    mark = D(mark)
+
+    atr = D(atr)
+
+    trail_ref = D(trail_ref)
+
+    trail_min = D(trail_min)
+
+    trail_max = D(trail_max)
+
+    atr_percent = (
+        atr / mark
+    ) * D(100)
+
+    dynamic_percent = min(
+
+        trail_max,
+
+        max(
+
+            trail_min,
+
+            trail_ref,
+
+            atr_percent,
+        ),
+    )
+
+    fraction = (
+        dynamic_percent / D(100)
+    )
+
+    previous = unit_14_profit_state_get(
+
+        cycle_id,
+
+        "TP3_TRAILING",
+
+        {},
+
+        action="TP3-C",
+    )
+
+    best = D(
+        previous.get(
+            "best_mark",
+            mark,
+        )
+    )
+
+    if side == "LONG":
+
+        best = max(best, mark)
+
+        calculated_stop = (
+            best * (1 - fraction)
+        )
+
+        stop = max(
+
+            calculated_stop,
+
+            D(
+                previous.get(
+                    "stop_price",
+                    calculated_stop,
+                )
+            ),
+        )
+
+        reached = mark <= stop
+
+    else:
+
+        best = min(best, mark)
+
+        calculated_stop = (
+            best * (1 + fraction)
+        )
+
+        stop = min(
+
+            calculated_stop,
+
+            D(
+                previous.get(
+                    "stop_price",
+                    calculated_stop,
+                )
+            ),
+        )
+
+        reached = mark >= stop
+
+    unit_14_profit_state_set(
+
+        cycle_id,
+
+        "TP3_TRAILING",
+
+        {
+
+            "best_mark":
+                unit_14_amount(best),
+
+            "stop_price":
+                unit_14_amount(stop),
+
+            "trailing_percent":
+                unit_14_amount(
+                    dynamic_percent
+                ),
+        },
+
+        action="TP3-C",
+    )
+
+    print(
+
+        "UNIT 14 TP3 BEST MARK =",
+
+        best,
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 14 TP3 STOP PRICE =",
+
+        stop,
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 14 TP3 TRAILING PERCENT =",
+
+        dynamic_percent,
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 14 TP3 TRIGGER REACHED =",
+
+        reached,
+
+        flush=True,
+    )
+
+    return {
+
+        "tp3_armed": True,
+
+        "tp3_best_mark":
+            unit_14_amount(best),
+
+        "tp3_stop_price":
+            unit_14_amount(stop),
+
+        "tp3_trailing_percent":
+            unit_14_amount(
+                dynamic_percent
+            ),
+
+        "tp3_trigger_reached":
+            reached,
+
+        "tp3_trailing_dynamic": True,
+    }
+
+
+# ============================================================
+# 14.89 PROFIT CLOSE ACTIVATION
+#
+# ACTIVATION PERSISTS UNTIL EXECUTION
+# NO FRESH PRICE CROSSING REQUIRED
+# ============================================================
+
+def unit_14_profit_activate(
+    cycle_id,
+    action,
+):
+
+    return unit_14_profit_state_set(
+
+        cycle_id,
+
+        "CLOSE_ACTIVATED",
+
+        True,
+
+        action=action,
+    )
+
+
+def unit_14_profit_activated(
+    cycle_id,
+    action,
+):
+
+    return bool(
+
+        unit_14_profit_state_get(
+
+            cycle_id,
+
+            "CLOSE_ACTIVATED",
+
+            False,
+
+            action=action,
+        )
+    )
+
+
+# ============================================================
+# 14.90 PROFIT EXECUTION TARGET
+#
+# ACTUAL REMAINING EXCHANGE POSITION
+# NOT ORIGINAL POSITION SIZE
+# ============================================================
+
+def unit_14_profit_close_target(
+    cycle_id,
+    action,
+    side,
+):
+
+    confirmed = unit_14_action_filled(
+
+        cycle_id,
+
+        action,
+    )
+
+    remaining = (
+        unit_14_current_side_quantity(
+            side
+        )
+    )
+
+    target = confirmed + remaining
+
+    return unit_14_update_stage_target(
+
+        cycle_id,
+
+        action,
+
+        target,
+    )
+
+
+# ============================================================
+# 14.91 INDEPENDENT REMAINING POSITION CLOSE
+#
+# NO OPENING BALANCE CHECK
+# NO BOT_MODE CHECK
+# NO H1-R2 COMPLETION REQUIREMENT
+# NO BACKUP COMPLETION REQUIREMENT
+# ============================================================
+
+def unit_14_execute_remaining_close(
+    cycle_id,
+    position,
+    action,
+    quantity_step,
+    minimum_quantity,
+):
+
+    D = unit_14_v3_D
+
+    symbol = str(
+        position["symbol"]
+    ).upper()
+
+    side = str(
+        position["side"]
+    ).upper()
+
+    current = unit_14_v3_position(side)
+
+    if current is None:
+
+        return {
+
+            "action": action,
+
+            "status": "POSITION_FLAT",
+
+            "confirmed": False,
+
+            "position_flat": True,
+
+            "execution_attempted": False,
+
+            "attempted": False,
+
+            "exchange_write": False,
+
+            "order_id": None,
+        }
+
+    target = unit_14_profit_close_target(
+
+        cycle_id,
+
+        action,
+
+        side,
+    )
+
+    execution = (
+        unit_14_execute_progressive_close(
+
+            cycle_id,
+
+            action,
+
+            symbol,
+
+            side,
+
+            target,
+
+            quantity_step,
+
+            minimum_quantity,
+        )
+    )
+
+    current = unit_14_v3_position(side)
+
+    flat = current is None
+
+    confirmed = D(
+
+        execution.get(
+
+            "confirmed_filled",
+
+            "0",
+        )
+    )
+
+    actual_fill = D(
+
+        execution.get(
+
+            "attempt_confirmed_filled",
+
+            "0",
+        )
+    )
+
+    execution.update({
+
+        "action": action,
+
+        "symbol": symbol,
+
+        "position_side": side,
+
+        "position_flat": flat,
+
+        "confirmed": (
+
+            flat and confirmed > 0
+        ),
+
+        "execution_attempted":
+
+            execution.get(
+                "attempted",
+                False,
+            ),
+
+        "order_id":
+
+            execution.get(
+                "exchange_order_id"
+            ),
+
+        "confirmed_quantity":
+
+            unit_14_amount(actual_fill),
+    })
+
+    if flat:
+
+        execution["status"] = (
+
+            action + "_CONFIRMED"
+
+            if confirmed > 0
+
+            else "POSITION_FLAT"
+        )
+
+        unit_14_profit_state_set(
+
+            cycle_id,
+
+            "CLOSE_ACTIVATED",
+
+            False,
+
+            action=action,
+        )
+
+    print(
+
+        "UNIT 14 PROFIT CLOSE ACTION =",
+
+        action,
+
+        "CONFIRMED =", confirmed,
+
+        "POSITION FLAT =", flat,
+
+        flush=True,
+    )
+
+    return execution
+
+
+# ============================================================
+# 14.92 DIRECT BREAK-EVEN EXECUTOR
+# ============================================================
+
+def unit_14_execute_breakeven(
+    cycle_id,
+    position,
+    quantity_step,
+    minimum_quantity,
+):
+
+    return unit_14_execute_remaining_close(
+
+        cycle_id,
+
+        position,
+
+        "BE-C",
+
+        quantity_step,
+
+        minimum_quantity,
+    )
+
+
+# ============================================================
+# 14.93 DIRECT TP3 EXECUTOR
+# ============================================================
+
+def unit_14_execute_tp3(
+    cycle_id,
+    position,
+    quantity_step,
+    minimum_quantity,
+):
+
+    return unit_14_execute_remaining_close(
+
+        cycle_id,
+
+        position,
+
+        "TP3-C",
+
+        quantity_step,
+
+        minimum_quantity,
+    )
+
+
+# ============================================================
+# 14.94 INDEPENDENT PROFIT MANAGEMENT
+#
+# TP3 AFTER TP2
+# ATR BREAK-EVEN AFTER TP1
+#
+# HEDGE STAGE STATUS IS NOT CONSULTED
+# ============================================================
+
+def unit_14_post_tp_management(
+    config,
+    cycle_id,
+    position,
+    tp,
+    mark,
+):
+
+    strategy = config.get(
+        "strategy",
+        {},
+    )
+
+    precision = (
+        unit_14_contract_details(config)
+    )
+
+    handover = unit_14_v4_tp_handover(tp)
+
+    symbol = str(
+        position["symbol"]
+    ).upper()
+
+    side = str(
+        position["side"]
+    ).upper()
+
+    events = []
+
+    result = {
+
+        "cycle_id": cycle_id,
+
+        "symbol": symbol,
+
+        "position_side": side,
+
+        "status": "PROFIT_MONITORING",
+
+        "tp1_completed":
+            handover["tp1_completed"],
+
+        "tp2_completed":
+            handover["tp2_completed"],
+
+        "tp3_armed":
+            handover["tp3_armed"],
+
+        "breakeven_armed": False,
+
+        "breakeven_execution_attempted":
+            False,
+
+        "breakeven_execution_completed":
+            False,
+
+        "tp3_execution_attempted":
+            False,
+
+        "tp3_execution_completed":
+            False,
+
+        "execution_events": events,
+
+        "exchange_write": False,
+    }
+
+    # --------------------------------------------------------
+    # CONTINUE ALREADY ACTIVATED PROFIT CLOSE
+    # --------------------------------------------------------
+
+    be_active = unit_14_profit_activated(
+
+        cycle_id,
+
+        "BE-C",
+    )
+
+    tp3_active = unit_14_profit_activated(
+
+        cycle_id,
+
+        "TP3-C",
+    )
+
+    action = None
+
+    if be_active:
+
+        action = "BE-C"
+
+    elif tp3_active:
+
+        action = "TP3-C"
+
+    # --------------------------------------------------------
+    # TP3 TRAILING AFTER TP2
+    # --------------------------------------------------------
+
+    elif handover["tp3_armed"]:
+
+        trailing = (
+            unit_14_tp3_persistent_state(
+
+                cycle_id,
+
+                side,
+
+                mark,
+
+                unit_14_current_atr(),
+
+                strategy.get(
+                    "tp3_trailing_reference_percent",
+                    "0.20",
+                ),
+
+                strategy.get(
+                    "tp3_trailing_min_percent",
+                    "0.10",
+                ),
+
+                strategy.get(
+                    "tp3_trailing_max_percent",
+                    "0.40",
+                ),
+            )
+        )
+
+        result.update(trailing)
+
+        result["status"] = (
+            "TP3_TRAILING_MONITORING"
+        )
+
+        if trailing["tp3_trigger_reached"]:
+
+            action = "TP3-C"
+
+    # --------------------------------------------------------
+    # DYNAMIC BREAK-EVEN AFTER TP1
+    # --------------------------------------------------------
+
+    elif handover["tp1_completed"]:
+
+        protection = unit_14_atr_breakeven(
+
+            symbol,
+
+            position,
+
+            mark,
+
+            strategy,
+        )
+
+        result.update({
+
+            "status":
+                "ATR_BREAKEVEN_MONITORING",
+
+            "breakeven_armed": True,
+
+            "breakeven": protection,
+        })
+
+        if protection["triggered"]:
+
+            action = "BE-C"
+
+    # --------------------------------------------------------
+    # DIRECT PROFIT EXECUTION
+    # --------------------------------------------------------
+
+    if action is not None:
+
+        unit_14_profit_activate(
+
+            cycle_id,
+
+            action,
+        )
+
+        execution = (
+            unit_14_execute_remaining_close(
+
+                cycle_id,
+
+                position,
+
+                action,
+
+                precision["step"],
+
+                precision["minimum"],
+            )
+        )
+
+        unit_14_collect_event(
+
+            events,
+
+            execution,
+        )
+
+        result["status"] = execution["status"]
+
+        result["exchange_write"] = (
+            execution.get(
+                "exchange_write",
+                False,
+            )
+        )
+
+        if action == "BE-C":
+
+            result.update({
+
+                "breakeven_execution":
+                    execution,
+
+                "breakeven_execution_attempted":
+
+                    execution.get(
+                        "attempted",
+                        False,
+                    ),
+
+                "breakeven_execution_completed":
+
+                    execution.get(
+                        "confirmed",
+                        False,
+                    ),
+
+                "breakeven_order_id":
+
+                    execution.get("order_id"),
+            })
+
+        else:
+
+            result.update({
+
+                "tp3_execution":
+                    execution,
+
+                "tp3_execution_attempted":
+
+                    execution.get(
+                        "attempted",
+                        False,
+                    ),
+
+                "tp3_execution_completed":
+
+                    execution.get(
+                        "confirmed",
+                        False,
+                    ),
+
+                "tp3_order_id":
+
+                    execution.get("order_id"),
+            })
+
+    return result
+
+
+# ============================================================
+# 14.95 CURRENT POSITION TP HANDOVER
+#
+# MATCH CURRENT POSITION IDENTITY
+# NOT ONLY LONG OR SHORT LABEL
+# ============================================================
+
+def unit_14_current_tp_result(
+    unit_13_result,
+    position,
+):
+
+    cycle_id = unit_14_v3_trade_key(
+        position
+    )
+
+    side = str(
+        position["side"]
+    ).upper()
+
+    symbol = str(
+        position["symbol"]
+    ).upper()
+
+    candidates = list(
+
+        unit_13_result.get(
+
+            "position_results",
+
+            [],
+        )
+    )
+
+    candidates.append(
+        unit_13_result
+    )
+
+    for result in candidates:
+
+        if str(
+
+            result.get("position_side")
+
+            or ""
+
+        ).upper() != side:
+
+            continue
+
+        result_symbol = str(
+
+            result.get("symbol")
+
+            or symbol
+
+        ).upper()
+
+        if result_symbol != symbol:
+
+            continue
+
+        if result.get("cycle_id") == cycle_id:
+
+            return result
+
+    return {}
+
+
+# ============================================================
+# 14.96 MANAGE ALL CURRENT PROFIT POSITIONS
+#
+# LONG AND SHORT INDEPENDENTLY
+# INCLUDING HEDGE-GENERATED POSITIONS
+# ============================================================
+
+def unit_14_manage_profit_positions(
+    config,
+    unit_13_result,
+    mark,
+):
+
+    results = []
+
+    positions = unit_14_v3_positions()
+
+    for side in ("LONG", "SHORT"):
+
+        position = positions.get(side)
+
+        if position is None:
+
+            continue
+
+        try:
+
+            cycle_id = (
+                unit_14_v3_trade_key(position)
+            )
+
+            tp = unit_14_current_tp_result(
+
+                unit_13_result,
+
+                position,
+            )
+
+            result = (
+                unit_14_post_tp_management(
+
+                    config,
+
+                    cycle_id,
+
+                    position,
+
+                    tp,
+
+                    mark,
+                )
+            )
+
+            results.append(result)
+
+        except Exception as exc:
+
+            results.append({
+
+                "position_side": side,
+
+                "status":
+                    "PROFIT_EXECUTION_ERROR",
+
+                "error": str(exc),
+
+                "execution_events": [],
+
+                "exchange_write": False,
+            })
+
+            print(
+
+                "UNIT 14 PROFIT ERROR",
+
+                "SIDE =", side,
+
+                "ERROR =", str(exc),
+
+                flush=True,
+            )
+
+    return results
+
+
+# ============================================================
+# 14.97 POSITION CYCLE ASSOCIATION
+#
+# AVOID CREATING ANOTHER CONVERSION CYCLE
+# FOR THE SAME EXCHANGE POSITION
+#
+# DOES NOT RESTRICT INDEPENDENT TP EXECUTION
+# ============================================================
+
+def unit_14_associated_cycles(cycles):
+
+    associated = set()
+
+    for cycle in cycles:
+
+        cycle_id = cycle["cycle_id"]
+
+        associated.add(cycle_id)
+
+        associated.update(
+
+            unit_14_state_get(
+
+                cycle_id,
+
+                "ASSOCIATED_POSITION_CYCLES",
+
+                [],
+            )
+        )
+
+    return associated
+
+
+# ============================================================
+# 14.98 DISCOVER NEW AND EXISTING POSITIONS
+# ============================================================
+
+def unit_14_discover_cycles(
+    config,
+    positions,
+    mark,
+    atr,
+):
+
+    _, symbol = unit_14_active_symbols()
+
+    cycles = unit_14_active_cycles(symbol)
+
+    associated = (
+        unit_14_associated_cycles(cycles)
+    )
+
+    for position in positions.values():
+
+        position_cycle = (
+            unit_14_v3_trade_key(position)
+        )
+
+        if position_cycle in associated:
+
+            continue
+
+        cycle = (
+            unit_14_initialize_position_cycle(
+
+                config,
+
+                position,
+
+                mark,
+
+                atr,
+            )
+        )
+
+        cycles.append(cycle)
+
+        associated.add(position_cycle)
+
+    return cycles
+
+
+# ============================================================
+# 14.99 CLOSE COMPLETED FLAT CYCLES
+#
+# NO STALE RECORD MAY KEEP A FLAT
+# ACCOUNT POSITION ACTIVE
+# ============================================================
+
+def unit_14_finalize_flat_cycles(symbol):
+
+    results = []
+
+    if unit_14_v3_positions():
+
+        return results
+
+    for cycle in unit_14_active_cycles(symbol):
+
+        cycle_id = cycle["cycle_id"]
+
+        unit_14_set_cycle_stage(
+
+            cycle_id,
+
+            "EXCHANGE_FLAT",
+
+            "CLOSED",
+        )
+
+        results.append({
+
+            "cycle_id": cycle_id,
+
+            "status": "CYCLE_TERMINATED",
+
+            "terminated": True,
+        })
+
+    return results
+
+
+# ============================================================
+# 14.100 ACCOUNT FOR PROFIT CLOSURES
+#
+# BE AND TP3 ARE NOT HEDGE OR RECOVERY FILLS
+# ============================================================
+
+def unit_14_sync_profit_events(
+    cycle,
+    profit_results,
+):
+
+    cycle_id = cycle["cycle_id"]
+
+    associated = set(
+
+        unit_14_state_get(
+
+            cycle_id,
+
+            "ASSOCIATED_POSITION_CYCLES",
+
+            [cycle_id],
+        )
+    )
+
+    associated.add(cycle_id)
+
+    for result in profit_results:
+
+        profit_cycle = result.get(
+            "cycle_id"
+        )
+
+        if profit_cycle not in associated:
+
+            continue
+
+        for event in result.get(
+
+            "execution_events",
+
+            [],
+        ):
+
+            if Decimal(
+
+                event.get(
+
+                    "attempt_confirmed_filled",
+
+                    "0",
+                )
+
+            ) <= 0:
+
+                continue
+
+            unit_14_record_external_transaction(
+
+                cycle_id,
+
+                {
+
+                    "symbol":
+                        event.get("symbol"),
+
+                    "position_side":
+                        event.get("position_side"),
+
+                    "action":
+                        event.get("action"),
+
+                    "exchange_order_id":
+                        event.get("exchange_order_id"),
+
+                    "confirmed_filled":
+
+                        event.get(
+                            "attempt_confirmed_filled"
+                        ),
+                },
+            )
+
+
+# ============================================================
+# 14.101 INDEPENDENT CONVERSION MANAGEMENT
+# ============================================================
+
+def unit_14_manage_conversion_cycles(
+    config,
+    unit_13_result,
+    profit_results,
+    mark,
+    atr,
+):
+
+    results = []
+
+    positions = unit_14_v3_positions()
+
+    if not positions:
+
+        return results
+
+    cycles = unit_14_discover_cycles(
+
+        config,
+
+        positions,
+
+        mark,
+
+        atr,
+    )
+
+    for cycle in cycles:
+
+        cycle_id = cycle["cycle_id"]
+
+        try:
+
+            unit_14_sync_profit_events(
+
+                cycle,
+
+                profit_results,
+            )
+
+            current_positions = (
+                unit_14_v3_positions()
+            )
+
+            if not current_positions:
+
+                unit_14_set_cycle_stage(
+
+                    cycle_id,
+
+                    "EXCHANGE_FLAT",
+
+                    "CLOSED",
+                )
+
+                continue
+
+            result = unit_14_stage_dispatch(
+
+                cycle,
+
+                config,
+
+                unit_13_result,
+
+                mark,
+
+                atr,
+            )
+
+            results.append(result)
+
+        except Exception as exc:
+
+            results.append({
+
+                "cycle_id": cycle_id,
+
+                "original_side":
+                    cycle["original_side"],
+
+                "status":
+                    "CONVERSION_EXECUTION_ERROR",
+
+                "error": str(exc),
+
+                "execution_events": [],
+
+                "exchange_write": False,
+            })
+
+            print(
+
+                "UNIT 14 CONVERSION ERROR",
+
+                "CYCLE =", cycle_id,
+
+                "ERROR =", str(exc),
+
+                flush=True,
+            )
+
+    return results
+
+
+# ============================================================
+# 14.102 NORMALIZE EXECUTION EVENTS
+# UNIT 15 REPORTING HANDOVER
+# ============================================================
+
+def unit_14_normalize_event(event):
+
+    D = unit_14_v3_D
+
+    result = dict(event)
+
+    actual_fill = D(
+
+        event.get(
+
+            "attempt_confirmed_filled",
+
+            event.get(
+                "confirmed_quantity",
+                "0",
+            ),
+        )
+
+        or 0
+    )
+
+    order_id = (
+
+        event.get("exchange_order_id")
+
+        or event.get("order_id")
+    )
+
+    result.update({
+
+        "order_id": order_id,
+
+        "exchange_order_id": order_id,
+
+        "confirmed_quantity":
+
+            unit_14_amount(actual_fill),
+
+        "filled_quantity":
+
+            unit_14_amount(actual_fill),
+
+        "confirmed":
+
+            actual_fill > 0,
+
+        "execution_attempted":
+
+            bool(
+                event.get("attempted")
+            ),
+
+        "execution_completed":
+
+            bool(
+                event.get("complete")
+            ),
+
+        "demo_order_executed":
+
+            actual_fill > 0,
+
+        "notification_status": (
+
+            "CONFIRMED"
+
+            if actual_fill > 0
+
+            else event.get(
+
+                "submission_status",
+
+                event.get("status"),
+            )
+        ),
+    })
+
+    return result
+
+
+# ============================================================
+# 14.103 COLLECT ALL EXECUTION EVENTS
+#
+# H1-C / H1-H
+# H2-C / H2-H
+# R1-C / R1-O
+# R2-C / R2-O
+# B1-B5
+# BE-C / TP3-C
+# ============================================================
+
+def unit_14_collect_execution_events(
+    profit_results,
+    conversion_results,
+):
+
+    events = []
+
+    for result in (
+
+        profit_results
+
+        + conversion_results
+    ):
+
+        for event in result.get(
+
+            "execution_events",
+
+            [],
+        ):
+
+            events.append(
+
+                unit_14_normalize_event(
+                    event
+                )
+            )
+
+    return events
+
+
+# ============================================================
+# 14.104 CLASSIFY EXECUTION EVENTS
+# ============================================================
+
+def unit_14_event_group(
+    events,
+    actions,
+):
+
+    return [
+
+        event
+
+        for event in events
+
+        if event.get("action") in actions
+    ]
+
+
+# ============================================================
+# 14.105 REPORTING OF PREVIOUSLY SUBMITTED
+# ORDERS CONFIRMED IN A SUBSEQUENT SCAN
+#
+# READ ACTUAL DATABASE FILL QUANTITIES
+# NO NEW EXCHANGE ORDERS HERE
+# ============================================================
+
+def unit_14_confirmed_transaction_records(
+    symbol,
+):
+
+    records = []
+
+    for table in UNIT14_ORDER_TABLES:
+
+        path = unit_14_table_database(table)
+
+        db = unit_14_open_database(path)
+
+        try:
+
+            unit_14_create_order_table(
+
+                db,
+
+                table,
+            )
+
+            rows = db.execute(f"""
+
+                SELECT *
+
+                FROM {table}
+
+                WHERE symbol = ?
+
+                ORDER BY rowid
+
+            """, (
+
+                symbol.upper(),
+
+            )).fetchall()
+
+            for row in rows:
+
+                record = dict(row)
+
+                filled = Decimal(
+
+                    record["confirmed_filled"]
+                )
+
+                if filled <= 0:
+
+                    continue
+
+                record.update({
+
+                    "order_id":
+
+                        record[
+                            "exchange_order_id"
+                        ],
+
+                    "confirmed_quantity":
+
+                        unit_14_amount(filled),
+
+                    "filled_quantity":
+
+                        unit_14_amount(filled),
+
+                    "confirmed": True,
+
+                    "notification_status":
+                        "CONFIRMED",
+                })
+
+                records.append(record)
+
+        finally:
+
+            db.close()
+
+    return records
+
+
+# ============================================================
+# 14.106 UNIT 14 MAIN EXECUTION FUNCTION
+#
+# PROFIT AND CONVERSION BRANCHES ARE INDEPENDENT
+# ============================================================
+
+def fresh_reconstruction_unit_14(
+    config,
+    unit_13_result,
+):
+
+    result = unit_14_v3_result(
+        unit_13_result
+    )
+
+    _, symbol = unit_14_active_symbols()
+
+    result["symbol"] = symbol
+
+    result["exchange_environment"] = "DEMO"
+
+    result["read_only"] = False
+
+    result["management_errors"] = []
+
+    # --------------------------------------------------------
+    # CURRENT EXCHANGE STATE
+    # --------------------------------------------------------
+
+    positions = unit_14_v3_positions()
+
+    result["active_position_exists"] = bool(
+        positions
+    )
+
+    result["position_exists"] = bool(
+        positions
+    )
+
+    result["active_position_count"] = len(
+        positions
+    )
+
+    if not positions:
+
+        result.update({
+
+            "status": "POSITION_FLAT",
+
+            "skip_reason":
+                "NO_CURRENT_POSITION",
+
+            "position_flat": True,
+
+            "final_position_flat": True,
+
+            "terminated_cycles":
+
+                unit_14_finalize_flat_cycles(
+                    symbol
+                ),
+        })
+
+        result["confirmed_transactions"] = (
+            unit_14_confirmed_transaction_records(
+                symbol
+            )
+        )
+
+        return result
+
+    # --------------------------------------------------------
+    # INDEPENDENT PROFIT MANAGEMENT
+    # --------------------------------------------------------
+
+    profit_results = []
+
+    try:
+
+        profit_mark = unit_14_v3_mark()
+
+        profit_results = (
+            unit_14_manage_profit_positions(
+
+                config,
+
+                unit_13_result,
+
+                profit_mark,
+            )
+        )
+
+    except Exception as exc:
+
+        result["management_errors"].append({
+
+            "branch": "PROFIT",
+
+            "error": str(exc),
+        })
+
+        print(
+
+            "UNIT 14 PROFIT BRANCH ERROR =",
+
+            str(exc),
+
+            flush=True,
+        )
+
+    # --------------------------------------------------------
+    # REFRESH EXCHANGE STATE AFTER PROFIT EXECUTION
+    # --------------------------------------------------------
+
+    conversion_results = []
+
+    try:
+
+        remaining_positions = (
+            unit_14_v3_positions()
+        )
+
+        if remaining_positions:
+
+            conversion_mark = (
+                unit_14_v3_mark()
+            )
+
+            atr = unit_14_current_atr()
+
+            conversion_results = (
+                unit_14_manage_conversion_cycles(
+
+                    config,
+
+                    unit_13_result,
+
+                    profit_results,
+
+                    conversion_mark,
+
+                    atr,
+                )
+            )
+
+    except Exception as exc:
+
+        result["management_errors"].append({
+
+            "branch": "CONVERSION",
+
+            "error": str(exc),
+        })
+
+        print(
+
+            "UNIT 14 CONVERSION BRANCH ERROR =",
+
+            str(exc),
+
+            flush=True,
+        )
+
+    # --------------------------------------------------------
+    # COLLECT EXECUTION RESULTS
+    # --------------------------------------------------------
+
+    events = (
+        unit_14_collect_execution_events(
+
+            profit_results,
+
+            conversion_results,
+        )
+    )
+
+    result["profit_results"] = (
+        profit_results
+    )
+
+    result["conversion_results"] = (
+        conversion_results
+    )
+
+    result["position_results"] = (
+
+        profit_results
+
+        + conversion_results
+    )
+
+    result["stage_results"] = [
+
+        stage
+
+        for conversion in conversion_results
+
+        for stage in conversion.get(
+
+            "stage_results",
+
+            [],
+        )
+    ]
+
+    result["execution_events"] = events
+
+    result["execution_count"] = len(events)
+
+    result["confirmed_execution_count"] = sum(
+
+        1
+
+        for event in events
+
+        if event.get("confirmed")
+    )
+
+    result["exchange_write"] = any(
+
+        event.get("exchange_write", False)
+
+        for event in events
+    )
+
+    result["demo_order_executed"] = any(
+
+        event.get("confirmed", False)
+
+        for event in events
+    )
+
+    # --------------------------------------------------------
+    # HEDGE EXECUTION HANDOVER
+    # --------------------------------------------------------
+
+    hedge_events = unit_14_event_group(
+
+        events,
+
+        (
+
+            "H1-C",
+
+            "H1-H",
+
+            "H2-C",
+
+            "H2-H",
+        ),
+    )
+
+    result["hedge_execution_attempted"] = (
+        bool(hedge_events)
+    )
+
+    result["hedge_execution_completed"] = any(
+
+        event.get("execution_completed")
+
+        for event in hedge_events
+    )
+
+    # --------------------------------------------------------
+    # RECOVERY EXECUTION HANDOVER
+    # --------------------------------------------------------
+
+    recovery_events = unit_14_event_group(
+
+        events,
+
+        (
+
+            "R1-C",
+
+            "R1-O",
+
+            "R2-C",
+
+            "R2-O",
+        ),
+    )
+
+    result["recovery_execution_attempted"] = (
+        bool(recovery_events)
+    )
+
+    result["recovery_execution_completed"] = any(
+
+        event.get("execution_completed")
+
+        for event in recovery_events
+    )
+
+    # --------------------------------------------------------
+    # COMBINED EXECUTION HANDOVER
+    # --------------------------------------------------------
+
+    for key in (
+
+        "combined_h1_h2_execution",
+
+        "combined_r1_r2_execution",
+
+        "direct_r1_recovery",
+    ):
+
+        result[key] = any(
+
+            conversion.get(key, False)
+
+            for conversion in conversion_results
+        )
+
+    # --------------------------------------------------------
+    # PROFIT EXECUTION HANDOVER
+    # --------------------------------------------------------
+
+    for key in (
+
+        "tp1_completed",
+
+        "tp2_completed",
+
+        "tp3_armed",
+
+        "breakeven_armed",
+
+        "breakeven_execution_attempted",
+
+        "breakeven_execution_completed",
+
+        "tp3_execution_attempted",
+
+        "tp3_execution_completed",
+    ):
+
+        result[key] = any(
+
+            profit.get(key, False)
+
+            for profit in profit_results
+        )
+
+    # --------------------------------------------------------
+    # BACKUP EXECUTION HANDOVER
+    # --------------------------------------------------------
+
+    result["backups_filled"] = sum(
+
+        conversion.get(
+            "backups_filled",
+            0,
+        )
+
+        for conversion in conversion_results
+    )
+
+    result["backup_execution_attempted"] = any(
+
+        conversion.get(
+            "backup_execution_attempted",
+            False,
+        )
+
+        for conversion in conversion_results
+    )
+
+    result["backup_execution_completed"] = any(
+
+        conversion.get(
+            "backup_execution_completed",
+            False,
+        )
+
+        for conversion in conversion_results
+    )
+
+    result["backup_trigger_reached"] = any(
+
+        conversion.get(
+            "backup_trigger_reached",
+            False,
+        )
+
+        for conversion in conversion_results
+    )
+
+    result["backup_next_stage"] = next(
+
+        (
+
+            conversion.get(
+                "backup_next_stage"
+            )
+
+            for conversion in conversion_results
+
+            if conversion.get(
+                "backup_next_stage"
+            )
+        ),
+
+        None,
+    )
+
+    result["backup_submission_enabled"] = (
+
+        unit_14_backup_configuration(
+            config
+        )["enabled"]
+    )
+
+    # --------------------------------------------------------
+    # INDIVIDUAL STAGE COMPLETION
+    # --------------------------------------------------------
+
+    for stage in (
+
+        "h1",
+
+        "h2",
+
+        "r1",
+
+        "r2",
+    ):
+
+        key = stage + "_completed"
+
+        result[key] = any(
+
+            conversion.get(key, False)
+
+            for conversion in conversion_results
+        )
+
+    # --------------------------------------------------------
+    # REPORT ALL BRANCH ERRORS
+    # --------------------------------------------------------
+
+    for branch_result in (
+
+        profit_results
+
+        + conversion_results
+    ):
+
+        if branch_result.get("error"):
+
+            result["management_errors"].append({
+
+                "status":
+
+                    branch_result.get("status"),
+
+                "error":
+
+                    branch_result.get("error"),
+
+                "cycle_id":
+
+                    branch_result.get("cycle_id"),
+            })
+
+    # --------------------------------------------------------
+    # FINAL ACTUAL EXCHANGE POSITION STATE
+    # --------------------------------------------------------
+
+    final_positions = unit_14_v3_positions()
+
+    result["final_position_flat"] = (
+        not final_positions
+    )
+
+    result["position_flat"] = (
+        not final_positions
+    )
+
+    result["final_position_count"] = len(
+        final_positions
+    )
+
+    result["final_position_quantities"] = {
+
+        side: unit_14_amount(
+
+            final_positions.get(
+
+                side,
+
+                {},
+            ).get("size", "0")
+        )
+
+        for side in ("LONG", "SHORT")
+    }
+
+    if not final_positions:
+
+        result["terminated_cycles"] = (
+
+            unit_14_finalize_flat_cycles(
+                symbol
+            )
+        )
+
+    # --------------------------------------------------------
+    # PERSISTENT CONFIRMED TRANSACTION HANDOVER
+    # --------------------------------------------------------
+
+    result["confirmed_transactions"] = (
+
+        unit_14_confirmed_transaction_records(
+            symbol
+        )
+    )
+
+    # --------------------------------------------------------
+    # FINAL STATUS
+    # --------------------------------------------------------
+
+    result["profit_statuses"] = [
+
+        profit.get("status")
+
+        for profit in profit_results
+    ]
+
+    result["conversion_statuses"] = [
+
+        conversion.get("status")
+
+        for conversion in conversion_results
+    ]
+
+    if result["management_errors"]:
+
+        result["status"] = (
+            "MANAGEMENT_ERROR"
+        )
+
+    elif not final_positions:
+
+        result["status"] = (
+            "POSITION_FLAT"
+        )
+
+    elif result["tp3_execution_completed"]:
+
+        result["status"] = (
+            "TP3_CONFIRMED"
+        )
+
+    elif result["breakeven_execution_completed"]:
+
+        result["status"] = (
+            "BE_CONFIRMED"
+        )
+
+    elif conversion_results:
+
+        result["status"] = (
+
+            conversion_results[-1].get(
+
+                "status",
+
+                "MONITORING",
+            )
+        )
+
+    elif profit_results:
+
+        result["status"] = (
+
+            profit_results[-1].get(
+
+                "status",
+
+                "MONITORING",
+            )
+        )
+
+    else:
+
+        result["status"] = "MONITORING"
+
+    result["management_error"] = bool(
+
+        result["management_errors"]
+    )
+
+    print(
+
+        "UNIT 14 PROFIT STATUSES =",
+
+        result["profit_statuses"],
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 14 CONVERSION STATUSES =",
+
+        result["conversion_statuses"],
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 14 EXECUTION EVENTS =",
+
+        events,
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 14 FINAL POSITION QUANTITIES =",
+
+        result["final_position_quantities"],
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 14 FINAL STATUS =",
+
+        result["status"],
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 14 EXCHANGE WRITE =",
+
+        result["exchange_write"],
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 14 FINAL POSITION FLAT =",
+
+        result["final_position_flat"],
+
+        flush=True,
+    )
+
+    return result
+
+
+# ============================================================
+# 14.107 UNIT 15 COMPATIBLE HYBRID ADAPTER
+# ============================================================
+
+def fresh_unit_14_hybrid_adapter(
+    config,
+    unit_13_result,
+):
+
+    try:
+
+        return fresh_reconstruction_unit_14(
+
+            config,
+
+            unit_13_result,
+        )
+
+    except Exception as exc:
+
+        result = unit_14_v3_result(
+            unit_13_result
+        )
+
+        result.update({
+
+            "status":
+                "UNIT14_EXECUTION_ERROR",
+
+            "execution_error":
+                str(exc),
+
+            "management_error":
+                True,
+
+            "skip_reason":
+                str(exc),
+        })
+
+        print(
+
+            "UNIT 14 EXECUTION ERROR =",
+
+            str(exc),
+
+            flush=True,
+        )
+
+        return result
+
+
+# ============================================================
+# 14.108 HTTP ERROR CLASSIFICATION CORRECTION
+#
+# COMPATIBLE WITH HTTP STATUS ATTRIBUTE
+# AND ORIGINAL URLLIB HTTP ERROR
+# ============================================================
+
+def unit_14_submission_error_state(exc):
+
+    code = (
+
+        getattr(
+            exc,
+            "http_status",
+            None,
+        )
+
+        or getattr(
+            exc,
+            "code",
+            None,
+        )
+    )
+
+    try:
+
+        code = int(code)
+
+    except (TypeError, ValueError):
+
+        code = None
+
+    if code in (
+
+        400,
+
+        401,
+
+        403,
+
+        404,
+
+        422,
+
+        429,
+    ):
+
+        return "REJECTED"
+
+    return "SUBMISSION_UNCERTAIN"
+
+
+# ============================================================
+# 14.109 NONBLOCKING LOCAL DIAGNOSTICS
+#
+# DIAGNOSTICS REPORT RESULTS
+# THEY DO NOT AUTHORIZE OR PREVENT EXECUTION
+# ============================================================
+
+def unit_14_validation_v3():
+
+    tests = {}
+
+    try:
+
+        unit_14_initialize_databases()
+
+        tests["FRESH_DATABASES"] = True
+
+    except Exception as exc:
+
+        tests["FRESH_DATABASES"] = False
+
+        print(
+
+            "UNIT 14 DATABASE ERROR =",
+
+            str(exc),
+
+            flush=True,
+        )
+
+    try:
+
+        diagnostics = (
+            unit_14_stage_diagnostics()
+        )
+
+        for name, value in diagnostics.items():
+
+            tests[name] = value == "PASS"
+
+    except Exception as exc:
+
+        tests["STAGE_DIAGNOSTICS"] = False
+
+        print(
+
+            "UNIT 14 DIAGNOSTIC ERROR =",
+
+            str(exc),
+
+            flush=True,
+        )
+
+    tests["INDEPENDENT_BE_DATABASE"] = (
+
+        unit_14_table_database(
+
+            unit_14_order_table("BE-C")
+
+        ) == UNIT14_BE_DB_PATH
+    )
+
+    tests["INDEPENDENT_TP3_DATABASE"] = (
+
+        unit_14_table_database(
+
+            unit_14_order_table("TP3-C")
+
+        ) == UNIT14_TP3_DB_PATH
+    )
+
+    tests["INDEPENDENT_BACKUP_DATABASE"] = (
+
+        unit_14_table_database(
+
+            unit_14_order_table("B1")
+
+        ) == UNIT14_BACKUP_DB_PATH
+    )
+
+    for name, passed in tests.items():
+
+        print(
+
+            "UNIT 14 TEST:",
+
+            name,
+
+            "=",
+
+            "PASS" if passed else "FAIL",
+
+            flush=True,
+        )
+
+    passed = all(tests.values())
+
+    print(
+
+        "UNIT 14 VALIDATION RESULT =",
+
+        "PASS" if passed else "FAIL",
+
+        flush=True,
+    )
+
+    return passed
+
+
+# ============================================================
+# 14.110 ORIGINAL INITIALIZATION INTERFACE
+#
+# UNIT 13 -> UNIT 14 -> UNIT 15
+#
+# VALIDATION RESULT IS REPORTED
+# NOT USED AS EXECUTION AUTHORIZATION
+# ============================================================
+
+FRESH_UNIT_14_VALIDATION_READY = (
+
+    unit_14_validation_v3()
+)
+
+FRESH_RECONSTRUCTION_UNIT_14_RESULT = (
+
+    fresh_unit_14_hybrid_adapter(
+
+        FRESH_RECONSTRUCTION_CONFIG,
+
+        FRESH_RECONSTRUCTION_UNIT_13_RESULT,
+    )
+)
+
+print(
+
+    "FRESH RECONSTRUCTION UNIT 14 V6 READY =",
+
+    FRESH_UNIT_14_VALIDATION_READY,
+
+    flush=True,
+)
+
+
+# ============================================================
+# END COMPLETE UNIT 14 V6 RECONSTRUCTION
+# END PART 4 OF 4
+# UNIT 15 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
+
+
+
+ # ============================================================
+# UNIT 15 V7 RECONSTRUCTION
+# PART 1 OF 3
+# CONFIGURATION / SQLITE / SHARED INTERFACES
+# ============================================================
+
+import os as _u15_os
+import time as _u15_time
+import json as _u15_json
+import threading as _u15_thread
+import urllib.request as _u15_http
+import urllib.parse as _u15_url
+import urllib.error as _u15_error
+import sqlite3 as _u15_sql
+
+from decimal import Decimal as _U15_D
+from datetime import datetime as _U15_DT
+from datetime import timedelta as _U15_TD
+from zoneinfo import ZoneInfo as _U15_Zone
+from collections import Counter as _U15_Counter
+
+
+# ============================================================
+# EXISTING RENDER CONFIGURATION
+# ============================================================
+
+UNIT15_ENABLED = (
+    _u15_os.getenv(
+        'UNIT15_ENABLED', 'TRUE'
+    ).strip().upper() == 'TRUE'
+)
+
+UNIT15_8H_ENABLED = (
+    _u15_os.getenv(
+        'UNIT15_8H_ENABLED', 'TRUE'
+    ).strip().upper() == 'TRUE'
+)
+
+UNIT15_ON_DEMAND = (
+    _u15_os.getenv(
+        'UNIT15_ON_DEMAND_ENABLED', 'TRUE'
+    ).strip().upper() == 'TRUE'
+)
+
+UNIT15_STARTUP_NOTIFY = (
+    _u15_os.getenv(
+        'UNIT15_STARTUP_NOTIFY', 'TRUE'
+    ).strip().upper() == 'TRUE'
+)
+
+
+# ============================================================
+# REPORTING CONSTANTS
+# ============================================================
+
+_UNIT15_TZ = _U15_Zone('Africa/Lagos')
+
+_UNIT15_HISTORY = '/capi/v3/sim/order/history'
+
+_UNIT15_BALANCE = '/capi/v3/sim/balance'
+
+_UNIT15_SLOTS = (5, 13, 21)
+
+_UNIT15_CATCHUP_MINUTES = 120
+
+_UNIT15_POLL_SECONDS = 10
+
+_UNIT15_EQUITY_POLL_SECONDS = 300
+
+_UNIT15_LOCK = _u15_thread.Lock()
+
+_UNIT15_WORKER_LOCK = _u15_thread.Lock()
+
+_UNIT15_LAST_EQUITY_POLL = 0
+
+_UNIT15_LAST_REPORT = None
+
+_UNIT15_THREAD = None
+
+
+# ============================================================
+# INDEPENDENT PERSISTENT REPORTING DATABASE
+# PRESERVE EXISTING REPORTING HISTORY
+# ============================================================
+
+_UNIT15_DB_PATH = '/var/data/unit15_reporting.sqlite3'
+
+_UNIT15_DB_INIT_LOCK = _u15_thread.Lock()
+
+_UNIT15_DB_INITIALIZED = False
+
+
+# ============================================================
+# DECIMAL AND DATA NORMALIZATION
+# ============================================================
+
+def unit15_num(value):
+
+    if value is None or value == '':
+        return None
+
+    try:
+        number = _U15_D(str(value))
+        return number if number.is_finite() else None
+
+    except Exception:
+        return None
+
+
+def unit15_value(record, *names):
+
+    for name in names:
+
+        value = record.get(name)
+
+        if value is not None and value != '':
+            return value
+
+    return None
+
+
+def unit15_ms(value):
+
+    try:
+
+        number = int(_U15_D(str(value)))
+
+        if number < 100000000000:
+            number *= 1000
+
+        return number if number > 0 else None
+
+    except Exception:
+        return None
+
+
+def unit15_now():
+
+    return _U15_DT.now(_UNIT15_TZ)
+
+
+def unit15_now_ms():
+
+    return int(_u15_time.time() * 1000)
+
+
+# ============================================================
+# UNIVERSAL ACTIVE SYMBOL INTERFACE
+# NO HARDCODED BTC OR NEAR SYMBOL
+# ============================================================
+
+def unit15_active_symbols():
+
+    market_symbol, demo_symbol = (
+        unit_13_14_active_symbols()
+    )
+
+    return (
+        str(market_symbol).strip().upper(),
+        str(demo_symbol).strip().upper()
+    )
+
+
+def unit15_configuration_check():
+
+    market_symbol, demo_symbol = (
+        unit15_active_symbols()
+    )
+
+    print(
+        'UNIT 15 MARKET SYMBOL =',
+        market_symbol,
+        flush=True
+    )
+
+    print(
+        'UNIT 15 DEMO SYMBOL =',
+        demo_symbol,
+        flush=True
+    )
+
+    return bool(market_symbol and demo_symbol)
+
+
+# ============================================================
+# SHARED AUTHENTICATED EXCHANGE READ INTERFACE
+# ============================================================
+
+def unit15_get(path, query=''):
+
+    if isinstance(query, str):
+
+        params = _u15_url.parse_qsl(
+            query,
+            keep_blank_values=True
+        )
+
+    else:
+
+        params = query
+
+    return unit_13_v4_signed_request(
+        'GET',
+        path,
+        params or None
+    )
+
+
+# ============================================================
+# SQLITE CONNECTION AND ONE-TIME INITIALIZATION
+# ============================================================
+
+def unit15_db():
+
+    global _UNIT15_DB_INITIALIZED
+
+    directory = _u15_os.path.dirname(
+        _UNIT15_DB_PATH
+    )
+
+    if directory:
+
+        _u15_os.makedirs(
+            directory,
+            exist_ok=True
+        )
+
+    db = _u15_sql.connect(
+        _UNIT15_DB_PATH,
+        timeout=30,
+        isolation_level=None
+    )
+
+    try:
+
+        db.row_factory = _u15_sql.Row
+
+        db.execute(
+            'PRAGMA busy_timeout=30000'
+        )
+
+        with _UNIT15_DB_INIT_LOCK:
+
+            if not _UNIT15_DB_INITIALIZED:
+
+                db.execute(
+                    'PRAGMA journal_mode=WAL'
+                )
+
+                # Persistent runtime state.
+
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS
+                    unit15_runtime (
+                        state_key TEXT PRIMARY KEY,
+                        state_value TEXT,
+                        updated_at INTEGER NOT NULL
+                    )
+                """)
+
+                # Previously encountered symbols.
+
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS
+                    unit15_symbols (
+                        demo_symbol TEXT PRIMARY KEY,
+                        market_symbol TEXT,
+                        first_seen INTEGER NOT NULL,
+                        last_seen INTEGER NOT NULL
+                    )
+                """)
+
+                # Historical account equity.
+
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS
+                    unit15_equity (
+                        time_ms INTEGER PRIMARY KEY,
+                        equity TEXT NOT NULL,
+                        field TEXT NOT NULL
+                    )
+                """)
+
+                # Automatic and on-demand reports.
+
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS
+                    unit15_report_delivery (
+                        report_key TEXT PRIMARY KEY,
+                        report_hours INTEGER NOT NULL,
+                        notification TEXT NOT NULL,
+                        window_end INTEGER NOT NULL,
+                        state TEXT NOT NULL,
+                        attempts INTEGER NOT NULL DEFAULT 0,
+                        message_id TEXT,
+                        last_error TEXT,
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL
+                    )
+                """)
+
+                # Telegram command history.
+
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS
+                    unit15_commands (
+                        update_id INTEGER PRIMARY KEY,
+                        command TEXT NOT NULL,
+                        report_hours INTEGER NOT NULL,
+                        state TEXT NOT NULL,
+                        received_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL
+                    )
+                """)
+
+                # Persistent notification queue.
+
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS
+                    unit15_notifications (
+                        notification_id TEXT PRIMARY KEY,
+                        message TEXT NOT NULL,
+                        state TEXT NOT NULL,
+                        attempts INTEGER NOT NULL DEFAULT 0,
+                        message_id TEXT,
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL
+                    )
+                """)
+
+                _UNIT15_DB_INITIALIZED = True
+
+        return db
+
+    except Exception:
+
+        db.close()
+
+        raise
+
+
+# ============================================================
+# PERSISTENT RUNTIME STATE
+# ============================================================
+
+def unit15_state_get(key, default=None):
+
+    db = unit15_db()
+
+    try:
+
+        row = db.execute("""
+            SELECT state_value
+            FROM unit15_runtime
+            WHERE state_key = ?
+        """, (key,)).fetchone()
+
+        if row is None:
+            return default
+
+        return _u15_json.loads(
+            row['state_value']
+        )
+
+    finally:
+
+        db.close()
+
+
+def unit15_state_set(key, value):
+
+    db = unit15_db()
+
+    try:
+
+        db.execute("""
+            INSERT INTO unit15_runtime (
+                state_key,
+                state_value,
+                updated_at
+            )
+            VALUES (?, ?, ?)
+
+            ON CONFLICT(state_key)
+            DO UPDATE SET
+                state_value = excluded.state_value,
+                updated_at = excluded.updated_at
+        """, (
+            key,
+            _u15_json.dumps(
+                value,
+                default=str
+            ),
+            unit15_now_ms()
+        ))
+
+    finally:
+
+        db.close()
+
+    return value
+
+
+# ============================================================
+# PERSISTENT MULTI-SYMBOL REGISTRATION
+# ============================================================
+
+def unit15_register_symbol():
+
+    market, demo = unit15_active_symbols()
+
+    if not demo:
+        return None
+
+    now = unit15_now_ms()
+
+    db = unit15_db()
+
+    try:
+
+        db.execute("""
+            INSERT INTO unit15_symbols (
+                demo_symbol,
+                market_symbol,
+                first_seen,
+                last_seen
+            )
+            VALUES (?, ?, ?, ?)
+
+            ON CONFLICT(demo_symbol)
+            DO UPDATE SET
+                market_symbol = excluded.market_symbol,
+                last_seen = excluded.last_seen
+        """, (
+            demo,
+            market,
+            now,
+            now
+        ))
+
+    finally:
+
+        db.close()
+
+    return demo
+
+
+def unit15_registered_symbols():
+
+    unit15_register_symbol()
+
+    db = unit15_db()
+
+    try:
+
+        rows = db.execute("""
+            SELECT demo_symbol
+            FROM unit15_symbols
+            ORDER BY first_seen
+        """).fetchall()
+
+        return [
+            row['demo_symbol']
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# END UNIT 15 V7
+# END PART 1 OF 3
+#
+# NEXT:
+# EXCHANGE ORDER HISTORY
+# EQUITY SNAPSHOTS
+# LONG AND SHORT ACCOUNTING
+# PROFIT AND LOSS REPORT GENERATION
+# ============================================================
+
+
+# ============================================================
+# UNIT 15 V7 RECONSTRUCTION
+# PART 2 OF 3
+# HISTORY / EQUITY / PERFORMANCE REPORTING
+# ============================================================
+
+
+def unit15_history(demo_symbol=None):
+    if demo_symbol is None:
+        _, demo_symbol = unit15_active_symbols()
+
+    demo_symbol = str(demo_symbol).strip().upper()
+    orders = {}
+    complete = False
+    previous_page = None
+
+    for page in range(20):
+        query = _u15_url.urlencode({
+            'symbol': demo_symbol,
+            'limit': 1000,
+            'page': page
+        })
+
+        batch = unit15_get(_UNIT15_HISTORY, query)
+
+        if not isinstance(batch, list):
+            raise RuntimeError(
+                'UNIT 15 HISTORY RESPONSE INVALID'
+            )
+
+        page_ids = []
+
+        for order in batch:
+            if not isinstance(order, dict):
+                continue
+
+            oid = unit15_value(
+                order, 'orderId', 'id', 'clientOrderId'
+            )
+
+            if oid is None:
+                continue
+
+            oid = str(oid)
+
+            symbol = str(
+                order.get('symbol') or demo_symbol
+            ).upper()
+
+            if symbol != demo_symbol:
+                continue
+
+            key = (symbol, oid)
+            page_ids.append(key)
+
+            record = dict(order)
+            record['symbol'] = symbol
+
+            old = orders.get(key)
+
+            if old is None:
+                orders[key] = record
+                continue
+
+            old_qty = unit15_num(unit15_value(
+                old, 'executedQty', 'filledQty', 'filledSize'
+            )) or _U15_D(0)
+
+            new_qty = unit15_num(unit15_value(
+                record, 'executedQty', 'filledQty', 'filledSize'
+            )) or _U15_D(0)
+
+            old_time = unit15_ms(unit15_value(
+                old, 'updateTime', 'updatedAt', 'createdTime'
+            )) or 0
+
+            new_time = unit15_ms(unit15_value(
+                record, 'updateTime', 'updatedAt', 'createdTime'
+            )) or 0
+
+            if (new_qty, new_time) >= (old_qty, old_time):
+                orders[key] = record
+
+        signature = tuple(sorted(page_ids))
+
+        if len(batch) < 1000:
+            complete = True
+            break
+
+        if signature == previous_page:
+            print(
+                'UNIT 15 REPEATED HISTORY PAGE =',
+                page, flush=True
+            )
+            break
+
+        previous_page = signature
+
+    print('UNIT 15 HISTORY SYMBOL =', demo_symbol, flush=True)
+    print('UNIT 15 HISTORY RECORDS =', len(orders), flush=True)
+    print('UNIT 15 HISTORY COMPLETE =', complete, flush=True)
+
+    return list(orders.values()), complete
+
+
+# ============================================================
+# MULTI-SYMBOL ORDER HISTORY
+# ============================================================
+
+def unit15_all_history():
+    combined = []
+    complete = True
+    failures = {}
+
+    symbols = unit15_registered_symbols()
+
+    for symbol in symbols:
+        try:
+            orders, verified = unit15_history(symbol)
+
+            combined.extend(orders)
+
+            if not verified:
+                complete = False
+
+        except Exception as exc:
+            complete = False
+            failures[symbol] = str(exc)
+
+            print(
+                'UNIT 15 SYMBOL HISTORY ERROR =',
+                symbol, type(exc).__name__,
+                flush=True
+            )
+
+    return {
+        'orders': combined,
+        'complete': complete,
+        'symbols': symbols,
+        'failures': failures
+    }
+
+
+# ============================================================
+# PERSISTENT EQUITY SNAPSHOTS
+# ============================================================
+
+def unit15_save_equity(equity, field, time_ms=None):
+    if time_ms is None:
+        time_ms = unit15_now_ms()
+
+    equity = unit15_num(equity)
+
+    if equity is None or equity < 0:
+        raise ValueError('UNIT 15 INVALID EQUITY')
+
+    db = unit15_db()
+
+    try:
+        db.execute("""
+            INSERT OR REPLACE INTO unit15_equity (
+                time_ms, equity, field
+            )
+            VALUES (?, ?, ?)
+        """, (
+            int(time_ms), str(equity), str(field)
+        ))
+
+    finally:
+        db.close()
+
+    return {
+        'time_ms': int(time_ms),
+        'equity': equity,
+        'field': str(field)
+    }
+
+
+def unit15_equity_boundary(boundary_ms, tolerance_ms=360000):
+    db = unit15_db()
+
+    try:
+        row = db.execute("""
+            SELECT time_ms, equity, field
+            FROM unit15_equity
+            WHERE time_ms BETWEEN ? AND ?
+            ORDER BY ABS(time_ms - ?)
+            LIMIT 1
+        """, (
+            boundary_ms - tolerance_ms,
+            boundary_ms + tolerance_ms,
+            boundary_ms
+        )).fetchone()
+
+        if row is None:
+            return None
+
+        return {
+            'time_ms': row['time_ms'],
+            'equity': _U15_D(row['equity']),
+            'field': row['field']
+        }
+
+    finally:
+        db.close()
+
+
+# ============================================================
+# PERSISTENT REPORT DELIVERY RECORDS
+# ============================================================
+
+def unit15_register_report(
+    report_key, hours, notification, window_end
+):
+    now = unit15_now_ms()
+    db = unit15_db()
+
+    try:
+        db.execute("""
+            INSERT OR IGNORE INTO unit15_report_delivery (
+                report_key,
+                report_hours,
+                notification,
+                window_end,
+                state,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, 'PENDING', ?, ?)
+        """, (
+            report_key,
+            int(hours),
+            notification,
+            int(window_end),
+            now,
+            now
+        ))
+
+    finally:
+        db.close()
+
+    return report_key
+
+
+def unit15_report_record(report_key):
+    db = unit15_db()
+
+    try:
+        row = db.execute("""
+            SELECT *
+            FROM unit15_report_delivery
+            WHERE report_key = ?
+        """, (report_key,)).fetchone()
+
+        return dict(row) if row is not None else None
+
+    finally:
+        db.close()
+
+
+def unit15_report_delivered(report_key):
+    record = unit15_report_record(report_key)
+
+    return bool(
+        record and record['state'] == 'DELIVERED'
+    )
+
+
+def unit15_update_delivery(
+    report_key, delivered, message_id=None, error=None
+):
+    db = unit15_db()
+
+    try:
+        db.execute("""
+            UPDATE unit15_report_delivery
+            SET
+                state = ?,
+                attempts = attempts + 1,
+                message_id = COALESCE(?, message_id),
+                last_error = ?,
+                updated_at = ?
+            WHERE report_key = ?
+            AND state != 'DELIVERED'
+        """, (
+            'DELIVERED' if delivered else 'PENDING',
+            message_id,
+            error,
+            unit15_now_ms(),
+            report_key
+        ))
+
+    finally:
+        db.close()
+
+
+# ============================================================
+# PERSISTENT TELEGRAM COMMAND RECORDS
+# ============================================================
+
+def unit15_store_command(update_id, command, hours):
+    now = unit15_now_ms()
+    db = unit15_db()
+
+    try:
+        db.execute("""
+            INSERT OR IGNORE INTO unit15_commands (
+                update_id,
+                command,
+                report_hours,
+                state,
+                received_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, 'PENDING', ?, ?)
+        """, (
+            int(update_id),
+            command,
+            int(hours),
+            now,
+            now
+        ))
+
+    finally:
+        db.close()
+
+
+def unit15_pending_commands():
+    db = unit15_db()
+
+    try:
+        rows = db.execute("""
+            SELECT *
+            FROM unit15_commands
+            WHERE state = 'PENDING'
+            ORDER BY update_id
+        """).fetchall()
+
+        return [dict(row) for row in rows]
+
+    finally:
+        db.close()
+
+
+def unit15_complete_command(update_id):
+    db = unit15_db()
+
+    try:
+        db.execute("""
+            UPDATE unit15_commands
+            SET
+                state = 'DELIVERED',
+                updated_at = ?
+            WHERE update_id = ?
+        """, (
+            unit15_now_ms(),
+            int(update_id)
+        ))
+
+    finally:
+        db.close()
+
+
+# ============================================================
+# PERSISTENT NOTIFICATION QUEUE
+# CONFIGURATION AND EXECUTION NOTIFICATIONS
+# ============================================================
+
+def unit15_queue_notification(notification_id, message):
+    now = unit15_now_ms()
+    db = unit15_db()
+
+    try:
+        db.execute("""
+            INSERT OR IGNORE INTO unit15_notifications (
+                notification_id,
+                message,
+                state,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, 'PENDING', ?, ?)
+        """, (
+            str(notification_id),
+            str(message),
+            now,
+            now
+        ))
+
+    finally:
+        db.close()
+
+    return notification_id
+
+
+def unit15_pending_notifications():
+    db = unit15_db()
+
+    try:
+        rows = db.execute("""
+            SELECT *
+            FROM unit15_notifications
+            WHERE state = 'PENDING'
+            ORDER BY created_at
+        """).fetchall()
+
+        return [dict(row) for row in rows]
+
+    finally:
+        db.close()
+
+
+def unit15_update_notification(
+    notification_id, delivered, message_id=None
+):
+    db = unit15_db()
+
+    try:
+        db.execute("""
+            UPDATE unit15_notifications
+            SET
+                state = ?,
+                attempts = attempts + 1,
+                message_id = COALESCE(?, message_id),
+                updated_at = ?
+            WHERE notification_id = ?
+            AND state != 'DELIVERED'
+        """, (
+            'DELIVERED' if delivered else 'PENDING',
+            message_id,
+            unit15_now_ms(),
+            str(notification_id)
+        ))
+
+    finally:
+        db.close()
+
+
+# ============================================================
+# EXCHANGE ORDER NORMALIZATION
+# CONFIRMED FULL AND PARTIAL FILLS
+# ============================================================
+
+def unit15_parse_order(order):
+    D = _U15_D
+
+    status = str(unit15_value(
+        order, 'status', 'state', 'orderStatus'
+    ) or '').upper()
+
+    qty = unit15_num(unit15_value(
+        order,
+        'executedQty',
+        'filledQty',
+        'filledSize',
+        'executedQuantity',
+        'dealSize'
+    ))
+
+    if qty is None or qty <= 0:
+        return None, 'NO_CONFIRMED_FILL'
+
+    price = unit15_num(unit15_value(
+        order,
+        'avgPrice',
+        'averagePrice',
+        'fillPrice',
+        'priceAvg',
+        'executedPrice'
+    ))
+
+    if price is None or price <= 0:
+        return None, 'INVALID_PRICE'
+
+    ts = unit15_ms(unit15_value(
+        order,
+        'lastFillTime',
+        'fillTime',
+        'updateTime',
+        'updatedAt',
+        'createdTime',
+        'createTime',
+        'cTime',
+        'ctime',
+        'createdAt',
+        'timestamp',
+        'time'
+    ))
+
+    if ts is None:
+        return None, 'INVALID_TIMESTAMP'
+
+    oid = unit15_value(
+        order,
+        'orderId',
+        'id',
+        'clientOrderId',
+        'newClientOrderId'
+    )
+
+    if oid is None:
+        return None, 'MISSING_ORDER_ID'
+
+    symbol = str(
+        order.get('symbol') or ''
+    ).strip().upper()
+
+    if not symbol:
+        return None, 'MISSING_SYMBOL'
+
+    side = str(unit15_value(
+        order, 'side', 'orderSide'
+    ) or '').upper()
+
+    direction = str(unit15_value(
+        order, 'positionSide', 'holdSide', 'posSide'
+    ) or '').upper()
+
+    action = str(unit15_value(
+        order, 'tradeSide', 'tradeType', 'offset'
+    ) or '').upper()
+
+    if (
+        direction in ('LONG', 'SHORT')
+        and action not in ('OPEN', 'CLOSE')
+        and side in ('BUY', 'SELL')
+    ):
+        action = (
+            'OPEN'
+            if (direction == 'LONG') == (side == 'BUY')
+            else 'CLOSE'
+        )
+
+    if (
+        direction not in ('LONG', 'SHORT')
+        or action not in ('OPEN', 'CLOSE')
+    ):
+        return None, 'UNRESOLVED_DIRECTION'
+
+    fully_filled = status in (
+        'FILLED',
+        'FULLY_FILLED',
+        'FULL_FILLED',
+        'FULLFILL'
+    )
+
+    client_id = str(unit15_value(
+        order,
+        'clientOrderId',
+        'newClientOrderId',
+        'clientOid'
+    ) or '')
+
+    return {
+        'id': str(oid),
+        'client_id': client_id,
+        'symbol': symbol,
+        'time': ts,
+        'qty': qty,
+        'price': price,
+        'direction': direction,
+        'action': action,
+        'status': status,
+        'fully_filled': fully_filled,
+        'partial_fill': not fully_filled
+    }, None
+
+
+# ============================================================
+# UNIVERSAL CONTRACT MULTIPLIER
+# ============================================================
+
+def unit15_contract_multiplier(symbol):
+    config = FRESH_RECONSTRUCTION_CONFIG
+
+    exchange = config.get('exchange', {})
+
+    active = str(
+        exchange.get('demo_order_symbol', '')
+    ).upper()
+
+    if symbol == active:
+        precision = config.get('market_precision', {})
+
+        multiplier = unit15_num(
+            precision.get('contract_multiplier')
+        )
+
+        if multiplier is not None and multiplier > 0:
+            unit15_state_set(
+                'MULTIPLIER:' + symbol,
+                str(multiplier)
+            )
+
+            return multiplier
+
+    saved = unit15_state_get(
+        'MULTIPLIER:' + symbol, None
+    )
+
+    multiplier = unit15_num(saved)
+
+    if multiplier is not None and multiplier > 0:
+        return multiplier
+
+    return None
+
+
+# ============================================================
+# TRADING PERFORMANCE ANALYSIS
+# INDEPENDENT LONG AND SHORT ACCOUNTING
+# FRACTIONAL QUANTITIES PRESERVED
+# ============================================================
+
+def unit15_analyze(
+    orders, history_complete, start_ms, end_ms
+):
+    D = _U15_D
+
+    reasons = _U15_Counter()
+    normalized = {}
+
+    for order in orders:
+        if not isinstance(order, dict):
+            reasons['INVALID_RECORD'] += 1
+            continue
+
+        fill, error = unit15_parse_order(order)
+
+        if fill is None:
+            reasons[error] += 1
+            continue
+
+        key = (fill['symbol'], fill['id'])
+
+        previous = normalized.get(key)
+
+        if (
+            previous is None
+            or (fill['qty'], fill['time'])
+            >= (previous['qty'], previous['time'])
+        ):
+            normalized[key] = fill
+
+    fills = sorted(
+        normalized.values(),
+        key=lambda x: (x['time'], x['id'])
+    )
+
+    positions = {}
+    cycles = []
+    unmatched = 0
+
+    unknown_multiplier = set()
+    multipliers = {}
+    symbol_results = {}
+
+    realized_window = D(0)
+
+    window_fills = 0
+    window_full = 0
+    window_partial = 0
+
+    for fill in fills:
+        if fill['time'] >= end_ms:
+            continue
+
+        symbol = fill['symbol']
+        direction = fill['direction']
+
+        key = (symbol, direction)
+
+        qty = fill['qty']
+        price = fill['price']
+
+        inside_window = (
+            start_ms <= fill['time'] < end_ms
+        )
+
+        if inside_window:
+            window_fills += 1
+
+            if fill['fully_filled']:
+                window_full += 1
+            else:
+                window_partial += 1
+
+        if symbol not in multipliers:
+            multipliers[symbol] = (
+                unit15_contract_multiplier(symbol)
+            )
+
+        multiplier = multipliers[symbol]
+
+        if multiplier is None:
+            unknown_multiplier.add(symbol)
+
+        if key not in positions:
+            positions[key] = {
+                'qty': D(0),
+                'cost': D(0),
+                'pnl': D(0),
+                'unknown': False
+            }
+
+        p = positions[key]
+
+        # OPEN POSITION OR INCREASE POSITION.
+
+        if fill['action'] == 'OPEN':
+            p['qty'] += qty
+            p['cost'] += qty * price
+            continue
+
+        # UNMATCHED CLOSE RECORD.
+
+        if p['qty'] <= 0 or qty > p['qty']:
+            unmatched += 1
+
+            p['unknown'] = True
+            p['qty'] = D(0)
+            p['cost'] = D(0)
+            p['pnl'] = D(0)
+
+            continue
+
+        average = p['cost'] / p['qty']
+
+        # LONG AND SHORT GROSS P&L.
+
+        raw_pnl = (
+            (price - average) * qty
+            if direction == 'LONG'
+            else (average - price) * qty
+        )
+
+        if multiplier is None:
+            pnl = None
+            p['unknown'] = True
+
+        else:
+            pnl = raw_pnl * multiplier
+            p['pnl'] += pnl
+
+            if inside_window and not p['unknown']:
+                realized_window += pnl
+
+        # UPDATE REMAINING POSITION.
+
+        p['qty'] -= qty
+        p['cost'] -= average * qty
+
+        # COMPLETE POSITION CYCLE.
+
+        if p['qty'] == 0:
+            if inside_window and not p['unknown']:
+                cycles.append({
+                    'symbol': symbol,
+                    'direction': direction,
+                    'pnl': p['pnl'],
+                    'closed_at': fill['time']
+                })
+
+            p.update({
+                'qty': D(0),
+                'cost': D(0),
+                'pnl': D(0),
+                'unknown': False
+            })
+
+    # ========================================================
+    # COMPLETED CYCLE PROFIT AND LOSS
+    # ========================================================
+
+    profit = sum(
+        (
+            item['pnl']
+            for item in cycles
+            if item['pnl'] > 0
+        ),
+        D(0)
+    )
+
+    loss = sum(
+        (
+            -item['pnl']
+            for item in cycles
+            if item['pnl'] < 0
+        ),
+        D(0)
+    )
+
+    # ========================================================
+    # INDIVIDUAL SYMBOL PERFORMANCE
+    # ========================================================
+
+    for item in cycles:
+        symbol = item['symbol']
+
+        if symbol not in symbol_results:
+            symbol_results[symbol] = {
+                'cycles': 0,
+                'wins': 0,
+                'losses': 0,
+                'breakeven': 0,
+                'gross_pnl': D(0)
+            }
+
+        summary = symbol_results[symbol]
+
+        summary['cycles'] += 1
+        summary['gross_pnl'] += item['pnl']
+
+        if item['pnl'] > 0:
+            summary['wins'] += 1
+
+        elif item['pnl'] < 0:
+            summary['losses'] += 1
+
+        else:
+            summary['breakeven'] += 1
+
+    provisional = bool(
+        not history_complete
+        or unmatched > 0
+        or unknown_multiplier
+        or any(
+            count > 0
+            for name, count in reasons.items()
+            if name != 'NO_CONFIRMED_FILL'
+        )
+    )
+
+    return {
+        'orders': len(orders),
+        'executed_orders': window_fills,
+        'fully_filled': window_full,
+        'partially_filled': window_partial,
+
+        'cycles': len(cycles),
+
+        'wins': sum(
+            item['pnl'] > 0 for item in cycles
+        ),
+
+        'losses': sum(
+            item['pnl'] < 0 for item in cycles
+        ),
+
+        'breakeven': sum(
+            item['pnl'] == 0 for item in cycles
+        ),
+
+        'gross_profit': profit,
+        'gross_loss': loss,
+        'gross_pnl': profit - loss,
+
+        'realized_window_pnl': realized_window,
+
+        'unmatched': unmatched,
+
+        'history_complete': bool(history_complete),
+
+        'provisional': provisional,
+
+        'unknown_multiplier': sorted(
+            unknown_multiplier
+        ),
+
+        'symbol_results': symbol_results,
+
+        'diagnostics': dict(reasons)
+    }
+
+
+# ============================================================
+# EXCHANGE ACCOUNT EQUITY
+# ============================================================
+
+def unit15_equity_snapshot():
+    rows = unit15_get(_UNIT15_BALANCE)
+
+    if not isinstance(rows, list):
+        raise RuntimeError(
+            'UNIT 15 BALANCE RESPONSE INVALID'
+        )
+
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+
+        asset = str(
+            row.get('asset', '')
+        ).upper()
+
+        if asset != 'SUSDT':
+            continue
+
+        for field in (
+            'equity',
+            'accountEquity',
+            'totalEquity',
+            'marginBalance'
+        ):
+            value = unit15_num(row.get(field))
+
+            if value is not None and value >= 0:
+                snapshot = unit15_save_equity(
+                    value, field
+                )
+
+                return snapshot
+
+    raise RuntimeError(
+        'UNIT 15 EQUITY FIELD UNAVAILABLE'
+    )
+
+
+# ============================================================
+# EQUITY CHANGE AND ROI
+# ============================================================
+
+def unit15_equity_change(start_ms, end_ms):
+    a = unit15_equity_boundary(start_ms)
+    b = unit15_equity_boundary(end_ms)
+
+    if a is None or b is None:
+        return None
+
+    if a['field'] != b['field']:
+        return None
+
+    if a['time_ms'] >= b['time_ms']:
+        return None
+
+    change = b['equity'] - a['equity']
+
+    roi = (
+        change * _U15_D(100) / a['equity']
+        if a['equity'] > 0
+        else None
+    )
+
+    return {
+        'starting': a['equity'],
+        'ending': b['equity'],
+        'change': change,
+        'roi': roi,
+        'starting_time_ms': a['time_ms'],
+        'ending_time_ms': b['time_ms'],
+        'field': a['field']
+    }
+
+
+# ============================================================
+# TELEGRAM PERFORMANCE REPORT FORMAT
+# ============================================================
+
+def unit15_format_report(
+    hours, notification, start, end,
+    summary, equity, symbols
+):
+    count = summary['cycles']
+    wins = summary['wins']
+
+    winrate = (
+        f'{wins * 100 / count:.2f}%'
+        if count else 'N/A'
+    )
+
+    lines = [
+        'WEEX DEMO TRADING PERFORMANCE',
+        '================================',
+
+        f'Notification: {notification}',
+        f'Period: {hours}h',
+
+        f'Window: {start:%Y-%m-%d %H:%M} '
+        f'to {end:%Y-%m-%d %H:%M} WAT',
+
+        'Symbols: ' + (
+            ', '.join(symbols)
+            if symbols else 'N/A'
+        ),
+
+        '',
+        'EXECUTION SUMMARY',
+
+        'History orders scanned: '
+        + str(summary['orders']),
+
+        'Executed orders: '
+        + str(summary['executed_orders']),
+
+        'Fully filled: '
+        + str(summary['fully_filled']),
+
+        'Partially filled: '
+        + str(summary['partially_filled']),
+
+        '',
+        'COMPLETED POSITION CYCLES',
+
+        f'Completed cycles: {count}',
+        f'Winning cycles: {wins}',
+
+        'Losing cycles: '
+        + str(summary['losses']),
+
+        'Break-even: '
+        + str(summary['breakeven']),
+
+        f'Gross win rate: {winrate}',
+
+        f"Gross profit: "
+        f"{summary['gross_profit']:.4f} SUSDT",
+
+        f"Gross loss: "
+        f"{summary['gross_loss']:.4f} SUSDT",
+
+        f"Gross cycle P&L: "
+        f"{summary['gross_pnl']:+.4f} SUSDT",
+
+        f"Realized gross P&L in window: "
+        f"{summary['realized_window_pnl']:+.4f} SUSDT",
+
+        'Unmatched closes: '
+        + str(summary['unmatched']),
+
+        'History complete: '
+        + str(summary['history_complete']),
+
+        'Provisional: '
+        + str(summary['provisional']),
+
+        'Fees/funding: Unverified',
+        'Net trading P&L: Unverified'
+    ]
+
+    if summary['unknown_multiplier']:
+        lines.append(
+            'Missing contract multiplier: '
+            + ', '.join(summary['unknown_multiplier'])
+        )
+
+    # PER-SYMBOL REPORT.
+
+    if summary['symbol_results']:
+        lines.extend([
+            '',
+            'PER-SYMBOL PERFORMANCE',
+            '================================'
+        ])
+
+        for symbol, item in (
+            summary['symbol_results'].items()
+        ):
+            lines.append(
+                f"{symbol}: "
+                f"{item['cycles']} cycles | "
+                f"W:{item['wins']} "
+                f"L:{item['losses']} | "
+                f"{item['gross_pnl']:+.4f} SUSDT"
+            )
+
+    # EQUITY REPORT.
+
+    lines.extend([
+        '',
+        'EQUITY-BASED PERFORMANCE',
+        '================================'
+    ])
+
+    if equity is None:
+        lines.extend([
+            'Starting equity: N/A',
+            'Ending equity: N/A',
+            'Equity change: N/A',
+            'Equity ROI: N/A',
+            'Comparable snapshots unavailable'
+        ])
+
+    else:
+        roi = (
+            f"{equity['roi']:+.2f}%"
+            if equity['roi'] is not None
+            else 'N/A'
+        )
+
+        lines.extend([
+            f"Starting equity: "
+            f"{equity['starting']:.4f} SUSDT",
+
+            f"Ending equity: "
+            f"{equity['ending']:.4f} SUSDT",
+
+            f"Equity change: "
+            f"{equity['change']:+.4f} SUSDT",
+
+            f'Equity ROI: {roi}',
+
+            'Deposits/withdrawals: Unverified'
+        ])
+
+    return '\n'.join(lines)
+
+
+# ============================================================
+# COMPLETE REPORT GENERATION
+# AUTOMATIC AND ON-DEMAND
+# ============================================================
+
+def unit15_report(
+    hours=8,
+    notification='ON_DEMAND',
+    end=None,
+    report_key=None
+):
+    global _UNIT15_LAST_REPORT
+
+    if hours not in (1, 8, 24):
+        raise ValueError(
+            'UNIT 15 INVALID REPORT HOURS'
+        )
+
+    if not _UNIT15_LOCK.acquire(blocking=False):
+        print(
+            'UNIT 15 REPORT ALREADY RUNNING',
+            flush=True
+        )
+
+        return False
+
+    try:
+        end = end or unit15_now()
+        start = end - _U15_TD(hours=hours)
+
+        start_ms = int(start.timestamp() * 1000)
+        end_ms = int(end.timestamp() * 1000)
+
+        if report_key is None:
+            report_key = (
+                str(notification)
+                + ':'
+                + str(hours)
+                + ':'
+                + str(end_ms)
+            )
+
+        unit15_register_report(
+            report_key,
+            hours,
+            notification,
+            end_ms
+        )
+
+        if unit15_report_delivered(report_key):
+            return True
+
+        history = unit15_all_history()
+
+        summary = unit15_analyze(
+            history['orders'],
+            history['complete'],
+            start_ms,
+            end_ms
+        )
+
+        equity = unit15_equity_change(
+            start_ms,
+            end_ms
+        )
+
+        report = unit15_format_report(
+            hours,
+            notification,
+            start,
+            end,
+            summary,
+            equity,
+            history['symbols']
+        )
+
+        if history['failures']:
+            report += (
+                '\n\nUnavailable symbol history: '
+                + ', '.join(history['failures'])
+            )
+
+        print(report, flush=True)
+
+        # TELEGRAM MESSAGE LENGTH MANAGEMENT.
+
+        messages = []
+        current = ''
+
+        for line in report.splitlines():
+            if len(current) + len(line) + 1 > 3500:
+                if current:
+                    messages.append(current)
+
+                current = ''
+
+            current += (
+                '\n' if current else ''
+            ) + line
+
+        if current:
+            messages.append(current)
+
+        delivery = {
+            'delivered': True,
+            'message_id': None,
+            'error': None
+        }
+
+        for message in messages:
+            delivery = unit15_send_message(message)
+
+            if not delivery['delivered']:
+                break
+
+        unit15_update_delivery(
+            report_key,
+            delivery['delivered'],
+            delivery.get('message_id'),
+            delivery.get('error')
+        )
+
+        if delivery['delivered']:
+            _UNIT15_LAST_REPORT = summary
+
+            unit15_state_set(
+                'LAST_REPORT',
+                summary
+            )
+
+        print(
+            'UNIT 15 TELEGRAM SENT =',
+            delivery['delivered'],
+            flush=True
+        )
+
+        return bool(delivery['delivered'])
+
+    except Exception as exc:
+        print(
+            'UNIT 15 REPORT ERROR =',
+            type(exc).__name__,
+            str(exc)[:150],
+            flush=True
+        )
+
+        if report_key is not None:
+            try:
+                unit15_update_delivery(
+                    report_key,
+                    False,
+                    error=str(exc)[:150]
+                )
+
+            except Exception:
+                pass
+
+        return False
+
+    finally:
+        _UNIT15_LOCK.release()
+
+
+# ============================================================
+# END UNIT 15 V7
+# END PART 2 OF 3
+#
+# NEXT:
+# TELEGRAM API
+# POLLING ERROR CORRECTION
+# STARTUP NOTIFICATION DEDUPLICATION
+# AUTOMATIC REPORT SCHEDULING
+# WORKER SUPERVISION
+# UNIT 14 AND CONTINUOUS SCAN HANDOVER
+# ============================================================
+
+
+
+# ============================================================
+# UNIT 15 V7 RECONSTRUCTION
+# PART 3 OF 3
+# TELEGRAM / SCHEDULER / WORKER / HANDOVER
+# ============================================================
+
+_UNIT15_NOTIFICATION_LOCK = _u15_thread.Lock()
+_UNIT15_HEALTH_LOCK = _u15_thread.Lock()
+
+_UNIT15_HEALTH = {}
+_UNIT15_NEXT_POLL = 0
+
+
+# ============================================================
+# REPORTING HEALTH TRACKING
+# ============================================================
+
+def unit15_health_set(component, error=None):
+    with _UNIT15_HEALTH_LOCK:
+        _UNIT15_HEALTH[component] = {
+            'error': str(error)[:250] if error else None,
+            'updated_at': unit15_now_ms()
+        }
+
+
+def unit15_health_errors():
+    with _UNIT15_HEALTH_LOCK:
+        return [
+            name + ':' + item['error']
+            for name, item in _UNIT15_HEALTH.items()
+            if item.get('error')
+        ]
+
+
+# ============================================================
+# TELEGRAM API
+# EXPOSE ACTUAL API ERROR WITHOUT EXPOSING TOKEN
+# ============================================================
+
+def unit15_telegram_api(method, values):
+    token = _u15_os.getenv(
+        'TELEGRAM_BOT_TOKEN', ''
+    ).strip()
+
+    if not token:
+        raise RuntimeError(
+            'TELEGRAM_TOKEN_MISSING'
+        )
+
+    request = _u15_http.Request(
+        'https://api.telegram.org/bot'
+        + token + '/' + method,
+        data=_u15_url.urlencode(values).encode('utf-8'),
+        method='POST'
+    )
+
+    try:
+        with _u15_http.urlopen(
+            request, timeout=20
+        ) as response:
+            reply = _u15_json.loads(
+                response.read().decode('utf-8')
+            )
+
+    except _u15_error.HTTPError as exc:
+        description = ''
+
+        try:
+            body = _u15_json.loads(
+                exc.read().decode('utf-8')
+            )
+
+            description = str(
+                body.get('description', '')
+            )
+
+        except Exception:
+            pass
+
+        description = description.replace(
+            token, '[REDACTED]'
+        )
+
+        raise RuntimeError(
+            'TELEGRAM HTTP '
+            + str(exc.code)
+            + ' '
+            + description[:200]
+        ) from None
+
+    except Exception as exc:
+        raise RuntimeError(
+            'TELEGRAM CONNECTION '
+            + type(exc).__name__
+        ) from None
+
+    if not isinstance(reply, dict):
+        raise RuntimeError(
+            'TELEGRAM INVALID RESPONSE'
+        )
+
+    if reply.get('ok') is not True:
+        description = str(
+            reply.get('description', '')
+        ).replace(token, '[REDACTED]')
+
+        raise RuntimeError(
+            'TELEGRAM API '
+            + str(reply.get('error_code', 'UNKNOWN'))
+            + ' '
+            + description[:200]
+        )
+
+    return reply
+
+
+# ============================================================
+# TELEGRAM MESSAGE DELIVERY
+# ============================================================
+
+def unit15_send_message(message, attempts=3):
+    chat_id = _u15_os.getenv(
+        'TELEGRAM_CHAT_ID', ''
+    ).strip()
+
+    if not chat_id:
+        error = 'TELEGRAM_CHAT_ID_MISSING'
+
+        unit15_health_set(
+            'TELEGRAM_SEND', error
+        )
+
+        return {
+            'delivered': False,
+            'message_id': None,
+            'error': error
+        }
+
+    last_error = None
+
+    for attempt in range(1, attempts + 1):
+        try:
+            reply = unit15_telegram_api(
+                'sendMessage',
+                {
+                    'chat_id': chat_id,
+                    'text': str(message)
+                }
+            )
+
+            message_id = reply.get(
+                'result', {}
+            ).get('message_id')
+
+            if message_id is None:
+                raise RuntimeError(
+                    'TELEGRAM MESSAGE ID MISSING'
+                )
+
+            unit15_health_set('TELEGRAM_SEND')
+
+            print(
+                'UNIT 15 TELEGRAM DELIVERY = PASS',
+                flush=True
+            )
+
+            print(
+                'UNIT 15 TELEGRAM MESSAGE ID =',
+                message_id,
+                flush=True
+            )
+
+            return {
+                'delivered': True,
+                'message_id': str(message_id),
+                'error': None
+            }
+
+        except Exception as exc:
+            last_error = str(exc)[:250]
+
+            unit15_health_set(
+                'TELEGRAM_SEND', last_error
+            )
+
+            print(
+                'UNIT 15 TELEGRAM FAILURE =',
+                attempt,
+                last_error,
+                flush=True
+            )
+
+            # Do not immediately repeat invalid
+            # authentication or invalid requests.
+
+            if any(
+                code in last_error
+                for code in (
+                    'HTTP 400',
+                    'HTTP 401',
+                    'HTTP 403',
+                    'TOKEN_MISSING'
+                )
+            ):
+                break
+
+            if attempt < attempts:
+                _u15_time.sleep(3 * attempt)
+
+    return {
+        'delivered': False,
+        'message_id': None,
+        'error': last_error
+    }
+
+
+def unit15_telegram(message):
+    return bool(
+        unit15_send_message(message)['delivered']
+    )
+
+
+# ============================================================
+# PERSISTENT NOTIFICATION DELIVERY
+# ============================================================
+
+def unit15_flush_notifications():
+    if not _UNIT15_NOTIFICATION_LOCK.acquire(
+        blocking=False
+    ):
+        return 0
+
+    delivered_count = 0
+
+    try:
+        pending = unit15_pending_notifications()
+
+        for record in pending[:20]:
+            notification_id = record[
+                'notification_id'
+            ]
+
+            result = unit15_send_message(
+                record['message'],
+                attempts=1
+            )
+
+            unit15_update_notification(
+                notification_id,
+                result['delivered'],
+                result.get('message_id')
+            )
+
+            if result['delivered']:
+                delivered_count += 1
+
+            else:
+                print(
+                    'UNIT 15 NOTIFICATION RETRY =',
+                    notification_id,
+                    flush=True
+                )
+
+                break
+
+        return delivered_count
+
+    finally:
+        _UNIT15_NOTIFICATION_LOCK.release()
+
+
+# ============================================================
+# FIVE-MINUTE EQUITY SNAPSHOTS
+# ============================================================
+
+def unit15_poll_equity():
+    global _UNIT15_LAST_EQUITY_POLL
+
+    now = _u15_time.time()
+
+    if (
+        now - _UNIT15_LAST_EQUITY_POLL
+        < _UNIT15_EQUITY_POLL_SECONDS
+    ):
+        return None
+
+    _UNIT15_LAST_EQUITY_POLL = now
+
+    try:
+        snapshot = unit15_equity_snapshot()
+
+        unit15_health_set('EQUITY')
+
+        print(
+            'UNIT 15 EQUITY SNAPSHOT =',
+            snapshot['equity'],
+            flush=True
+        )
+
+        return snapshot
+
+    except Exception as exc:
+        unit15_health_set(
+            'EQUITY', str(exc)
+        )
+
+        print(
+            'UNIT 15 EQUITY UNAVAILABLE =',
+            type(exc).__name__,
+            str(exc)[:150],
+            flush=True
+        )
+
+        return None
+
+
+# ============================================================
+# TELEGRAM ON-DEMAND COMMAND POLLING
+# ============================================================
+
+def unit15_poll_commands():
+    global _UNIT15_NEXT_POLL
+
+    if not UNIT15_ON_DEMAND:
+        unit15_health_set('TELEGRAM_POLL')
+        return []
+
+    now = _u15_time.monotonic()
+
+    if now < _UNIT15_NEXT_POLL:
+        return []
+
+    chat_id = _u15_os.getenv(
+        'TELEGRAM_CHAT_ID', ''
+    ).strip()
+
+    token = _u15_os.getenv(
+        'TELEGRAM_BOT_TOKEN', ''
+    ).strip()
+
+    if not token or not chat_id:
+        error = 'TELEGRAM CONFIGURATION MISSING'
+
+        unit15_health_set(
+            'TELEGRAM_POLL', error
+        )
+
+        _UNIT15_NEXT_POLL = now + 60
+
+        print(
+            'UNIT 15 TELEGRAM POLLING ERROR =',
+            error,
+            flush=True
+        )
+
+        return []
+
+    offset = unit15_state_get(
+        'TELEGRAM_OFFSET', None
+    )
+
+    query = {
+        'timeout': 0,
+        'limit': 100
+    }
+
+    if offset is not None:
+        query['offset'] = int(offset)
+
+    try:
+        reply = unit15_telegram_api(
+            'getUpdates', query
+        )
+
+        updates = reply.get('result', [])
+
+        if not isinstance(updates, list):
+            raise RuntimeError(
+                'TELEGRAM INVALID UPDATES'
+            )
+
+    except Exception as exc:
+        error = str(exc)[:250]
+
+        unit15_health_set(
+            'TELEGRAM_POLL', error
+        )
+
+        delay = 30
+
+        if 'HTTP 409' in error:
+            delay = 60
+
+        elif any(
+            code in error
+            for code in (
+                'HTTP 401',
+                'HTTP 403',
+                'HTTP 429'
+            )
+        ):
+            delay = 60
+
+        _UNIT15_NEXT_POLL = (
+            _u15_time.monotonic() + delay
+        )
+
+        print(
+            'UNIT 15 TELEGRAM POLLING ERROR =',
+            error,
+            flush=True
+        )
+
+        print(
+            'UNIT 15 TELEGRAM POLL RETRY SECONDS =',
+            delay,
+            flush=True
+        )
+
+        return []
+
+    aliases = {
+        '/report': 8,
+        '/report1h': 1,
+        '/report8h': 8,
+        '/report24h': 24
+    }
+
+    received = []
+
+    for update in sorted(
+        updates,
+        key=lambda item: item.get('update_id', 0)
+    ):
+        uid = update.get('update_id')
+
+        if uid is None:
+            continue
+
+        uid = int(uid)
+
+        message = (
+            update.get('message')
+            or update.get('edited_message')
+            or {}
+        )
+
+        sender = str(
+            (message.get('chat') or {}).get('id')
+        )
+
+        if sender == chat_id:
+            text = str(
+                message.get('text', '')
+            ).strip()
+
+            command = (
+                text.split(' ', 1)[0]
+                .split('@', 1)[0]
+                .lower()
+            )
+
+            hours = aliases.get(command)
+
+            if hours is not None:
+                unit15_store_command(
+                    uid, command, hours
+                )
+
+                received.append(hours)
+
+                print(
+                    'UNIT 15 COMMAND RECEIVED =',
+                    command,
+                    flush=True
+                )
+
+        offset = max(
+            int(offset or 0), uid + 1
+        )
+
+        unit15_state_set(
+            'TELEGRAM_OFFSET', offset
+        )
+
+    unit15_health_set('TELEGRAM_POLL')
+
+    _UNIT15_NEXT_POLL = (
+        _u15_time.monotonic()
+        + _UNIT15_POLL_SECONDS
+    )
+
+    return received
+
+
+# ============================================================
+# PERSISTENT COMMAND EXECUTION
+# ============================================================
+
+def unit15_process_commands():
+    if not UNIT15_ON_DEMAND:
+        return 0
+
+    completed = 0
+
+    for record in unit15_pending_commands()[:10]:
+        uid = int(record['update_id'])
+        hours = int(record['report_hours'])
+
+        report_key = 'COMMAND:' + str(uid)
+
+        if unit15_report_delivered(report_key):
+            unit15_complete_command(uid)
+            completed += 1
+            continue
+
+        end = _U15_DT.fromtimestamp(
+            record['received_at'] / 1000,
+            tz=_UNIT15_TZ
+        )
+
+        try:
+            delivered = unit15_report(
+                hours=hours,
+                notification='ON_DEMAND',
+                end=end,
+                report_key=report_key
+            )
+
+        except Exception as exc:
+            delivered = False
+
+            print(
+                'UNIT 15 COMMAND ERROR =',
+                type(exc).__name__,
+                str(exc)[:150],
+                flush=True
+            )
+
+        if delivered:
+            unit15_complete_command(uid)
+
+            completed += 1
+
+            print(
+                'UNIT 15 COMMAND COMPLETED =',
+                uid,
+                flush=True
+            )
+
+        else:
+            print(
+                'UNIT 15 COMMAND RETRY =',
+                uid,
+                flush=True
+            )
+
+    return completed
+
+
+# ============================================================
+# AUTOMATIC REPORT SCHEDULING
+# 05:00 / 13:00 / 21:00 WAT
+# ============================================================
+
+def unit15_due_slots(now):
+    slots = []
+
+    for days_back in (1, 0):
+        day = (
+            now - _U15_TD(days=days_back)
+        ).date()
+
+        for hour in _UNIT15_SLOTS:
+            slot = _U15_DT(
+                day.year,
+                day.month,
+                day.day,
+                hour,
+                0,
+                tzinfo=_UNIT15_TZ
+            )
+
+            minutes_late = (
+                now - slot
+            ).total_seconds() / 60
+
+            if (
+                0 <= minutes_late
+                <= _UNIT15_CATCHUP_MINUTES
+            ):
+                slots.append(slot)
+
+    return sorted(slots)
+
+
+def unit15_register_due_reports():
+    if not UNIT15_8H_ENABLED:
+        return 0
+
+    count = 0
+
+    for slot in unit15_due_slots(unit15_now()):
+        key = (
+            'SCHEDULED:'
+            + slot.strftime('%Y-%m-%d %H:%M')
+        )
+
+        if unit15_report_delivered(key):
+            continue
+
+        unit15_register_report(
+            report_key=key,
+            hours=8,
+            notification='SCHEDULED_8H',
+            window_end=int(
+                slot.timestamp() * 1000
+            )
+        )
+
+        count += 1
+
+    return count
+
+
+def unit15_pending_scheduled_reports():
+    db = unit15_db()
+
+    try:
+        rows = db.execute("""
+            SELECT *
+            FROM unit15_report_delivery
+            WHERE state = 'PENDING'
+            AND notification = 'SCHEDULED_8H'
+            ORDER BY window_end
+        """).fetchall()
+
+        return [dict(row) for row in rows]
+
+    finally:
+        db.close()
+
+
+def unit15_process_scheduled_reports():
+    if not UNIT15_8H_ENABLED:
+        return 0
+
+    unit15_register_due_reports()
+
+    completed = 0
+
+    pending = unit15_pending_scheduled_reports()
+
+    for record in pending[:3]:
+        key = record['report_key']
+
+        end = _U15_DT.fromtimestamp(
+            record['window_end'] / 1000,
+            tz=_UNIT15_TZ
+        )
+
+        print(
+            'UNIT 15 SCHEDULE SLOT DUE =',
+            key,
+            flush=True
+        )
+
+        delivered = unit15_report(
+            hours=int(record['report_hours']),
+            notification='SCHEDULED_8H',
+            end=end,
+            report_key=key
+        )
+
+        if delivered:
+            completed += 1
+
+            print(
+                'UNIT 15 SCHEDULE DELIVERED =',
+                key,
+                flush=True
+            )
+
+        else:
+            print(
+                'UNIT 15 SCHEDULE RETRY =',
+                key,
+                flush=True
+            )
+
+    return completed
+
+
+# ============================================================
+# MANUAL DEMO CONTROLLER REPORTING INTERFACE
+# ============================================================
+
+def unit15_manual_controller_status():
+    command = _u15_os.getenv(
+        'DEMO_POSITION_CONTROL', 'OFF'
+    ).strip().upper()
+
+    armed = (
+        _u15_os.getenv(
+            'DEMO_CONTROL_ARM', 'NO'
+        ).strip().upper() == 'YES'
+    )
+
+    valid = {
+        'OFF',
+        'INSPECT',
+        'STATUS',
+        'CLOSE_LONG',
+        'CLOSE_SHORT',
+        'CLOSE_ALL'
+    }
+
+    return {
+        'manual_controller_available': True,
+        'manual_command': command,
+        'manual_command_valid': command in valid,
+        'manual_close_armed': armed,
+        'manual_control_active': command != 'OFF',
+        'reporting_independent': True,
+        'exchange_write': False
+    }
+
+
+# ============================================================
+# CONFIRMED EXECUTION NOTIFICATIONS
+# ============================================================
+
+def unit15_queue_execution_notice(
+    symbol, side, action, execution
+):
+    if not isinstance(execution, dict):
+        return False
+
+    confirmed = unit15_num(
+        execution.get('confirmed_filled', '0')
+    ) or _U15_D(0)
+
+    complete = bool(
+        execution.get('complete')
+        or execution.get('confirmed')
+    )
+
+    if not complete or confirmed <= 0:
+        return False
+
+    order_id = (
+        execution.get('exchange_order_id')
+        or execution.get('order_id')
+        or execution.get('client_id')
+    )
+
+    if not order_id:
+        return False
+
+    notification_id = (
+        'EXECUTION:'
+        + str(symbol)
+        + ':'
+        + str(action)
+        + ':'
+        + str(order_id)
+    )
+
+    message = (
+        'WEEX DEMO EXECUTION\n'
+        + str(symbol)
+        + '\nPosition: '
+        + str(side)
+        + '\nAction: '
+        + str(action)
+        + '\nConfirmed quantity: '
+        + str(confirmed)
+        + '\nOrder ID: '
+        + str(order_id)
+        + '\nStatus: CONFIRMED'
+    )
+
+    unit15_queue_notification(
+        notification_id, message
+    )
+
+    return True
+
+
+# ============================================================
+# UNIT 14 EXECUTION HANDOVER
+# ============================================================
+
+def unit15_process_unit14_result(unit_14_result):
+    if not isinstance(unit_14_result, dict):
+        return {
+            'received': False,
+            'notifications': 0
+        }
+
+    _, active_symbol = unit15_active_symbols()
+
+    symbol = (
+        unit_14_result.get('symbol')
+        or active_symbol
+    )
+
+    outcomes = unit_14_result.get(
+        'position_results', []
+    )
+
+    if not outcomes:
+        outcomes = [unit_14_result]
+
+    queued = 0
+
+    for outcome in outcomes:
+        if not isinstance(outcome, dict):
+            continue
+
+        side = str(
+            outcome.get('position_side', '')
+        ).upper()
+
+        stage = outcome.get('stage')
+
+        # H1 / H2 / R1 / R2.
+
+        if stage in ('H1', 'H2', 'R1', 'R2'):
+            close_record = outcome.get(
+                'close_record', {}
+            )
+
+            open_record = outcome.get(
+                'open_record', {}
+            )
+
+            close_action, open_action = (
+                unit_14_pair_actions(stage)
+            )
+
+            opposite = (
+                unit_14_opposite_side(side)
+                if side in ('LONG', 'SHORT')
+                else ''
+            )
+
+            if stage in ('H1', 'H2'):
+                close_side = side
+                open_side = opposite
+
+            else:
+                close_side = opposite
+                open_side = side
+
+            queued += int(
+                unit15_queue_execution_notice(
+                    symbol,
+                    close_side,
+                    close_action,
+                    close_record
+                )
+            )
+
+            queued += int(
+                unit15_queue_execution_notice(
+                    symbol,
+                    open_side,
+                    open_action,
+                    open_record
+                )
+            )
+
+        # B1 - B5.
+
+        backup = outcome.get(
+            'backup_execution', {}
+        )
+
+        if backup:
+            action = (
+                backup.get('action')
+                or 'B' + str(
+                    outcome.get(
+                        'backup_submitted_stage', ''
+                    )
+                )
+            )
+
+            queued += int(
+                unit15_queue_execution_notice(
+                    symbol, side, action, backup
+                )
+            )
+
+        # BREAK-EVEN.
+
+        breakeven = outcome.get(
+            'breakeven_execution', {}
+        )
+
+        if breakeven:
+            queued += int(
+                unit15_queue_execution_notice(
+                    symbol,
+                    side,
+                    'BE-C',
+                    breakeven
+                )
+            )
+
+        # TP3.
+
+        tp3 = outcome.get(
+            'tp3_execution', {}
+        )
+
+        if tp3:
+            queued += int(
+                unit15_queue_execution_notice(
+                    symbol,
+                    side,
+                    'TP3-C',
+                    tp3
+                )
+            )
+
+    return {
+        'received': True,
+        'notifications': queued
+    }
+
+
+# ============================================================
+# PERSISTENT STARTUP NOTIFICATION
+# ONE CONFIRMED DELIVERY PER VERSION
+# ============================================================
+
+def unit15_startup_notification():
+    if not UNIT15_STARTUP_NOTIFY:
+        return False
+
+    notification_id = 'UNIT15:STARTUP:V7'
+
+    market, demo = unit15_active_symbols()
+
+    message = (
+        'WEEX DEMO UNIT 15 V7\n'
+        'Reporting worker started\n'
+        f'Market symbol: {market}\n'
+        f'Demo symbol: {demo}\n'
+        'Schedule: 05:00 / 13:00 / 21:00 WAT\n'
+        'Commands: /report, /report1h, '
+        '/report8h, /report24h\n'
+        'SQLite reporting: ENABLED\n'
+        'Reporting independent of BOT_MODE\n'
+        'Startup time: '
+        + unit15_now().strftime(
+            '%Y-%m-%d %H:%M:%S WAT'
+        )
+    )
+
+    # INSERT OR IGNORE preserves the original
+    # message and confirmed delivery record.
+
+    unit15_queue_notification(
+        notification_id,
+        message
+    )
+
+    return True
+
+
+# ============================================================
+# INDEPENDENT REPORTING WORKER
+# ============================================================
+
+def unit15_worker():
+    print('=' * 80, flush=True)
+
+    print(
+        'UNIT 15 V7 REPORTING WORKER STARTED',
+        flush=True
+    )
+
+    print(
+        'UNIT 15 SCHEDULE = '
+        '05:00 / 13:00 / 21:00 WAT',
+        flush=True
+    )
+
+    print(
+        'UNIT 15 SQLITE DATABASE =',
+        _UNIT15_DB_PATH,
+        flush=True
+    )
+
+    print(
+        'UNIT 15 EXCHANGE WRITE = NONE',
+        flush=True
+    )
+
+    try:
+        queued = unit15_startup_notification()
+
+        unit15_health_set('STARTUP')
+
+        print(
+            'UNIT 15 STARTUP RECORD ENABLED =',
+            queued,
+            flush=True
+        )
+
+    except Exception as exc:
+        unit15_health_set(
+            'STARTUP', str(exc)
+        )
+
+        print(
+            'UNIT 15 STARTUP ERROR =',
+            type(exc).__name__,
+            str(exc)[:150],
+            flush=True
+        )
+
+    while True:
+
+        # UNIVERSAL SYMBOL REGISTRATION.
+
+        try:
+            symbol = unit15_register_symbol()
+
+            if symbol:
+                unit15_contract_multiplier(symbol)
+
+            unit15_health_set('SYMBOL')
+
+        except Exception as exc:
+            unit15_health_set(
+                'SYMBOL', str(exc)
+            )
+
+            print(
+                'UNIT 15 SYMBOL REGISTER ERROR =',
+                type(exc).__name__,
+                flush=True
+            )
+
+        # EQUITY SNAPSHOTS.
+
+        try:
+            unit15_poll_equity()
+
+        except Exception as exc:
+            unit15_health_set(
+                'EQUITY', str(exc)
+            )
+
+        # PERSISTENT NOTIFICATION DELIVERY.
+
+        try:
+            unit15_flush_notifications()
+
+            unit15_health_set('NOTIFICATION')
+
+        except Exception as exc:
+            unit15_health_set(
+                'NOTIFICATION', str(exc)
+            )
+
+        # TELEGRAM COMMANDS.
+
+        if UNIT15_ON_DEMAND:
+            try:
+                unit15_poll_commands()
+
+            except Exception as exc:
+                unit15_health_set(
+                    'TELEGRAM_POLL', str(exc)
+                )
+
+                print(
+                    'UNIT 15 TELEGRAM POLLING ERROR =',
+                    str(exc)[:250],
+                    flush=True
+                )
+
+            try:
+                unit15_process_commands()
+
+                unit15_health_set(
+                    'COMMAND_EXECUTION'
+                )
+
+            except Exception as exc:
+                unit15_health_set(
+                    'COMMAND_EXECUTION', str(exc)
+                )
+
+        # AUTOMATIC EIGHT-HOUR REPORTS.
+
+        if UNIT15_8H_ENABLED:
+            try:
+                unit15_process_scheduled_reports()
+
+                unit15_health_set('SCHEDULER')
+
+            except Exception as exc:
+                unit15_health_set(
+                    'SCHEDULER', str(exc)
+                )
+
+        _u15_time.sleep(
+            _UNIT15_POLL_SECONDS
+        )
+
+
+# ============================================================
+# SINGLE WORKER SUPERVISION
+# ============================================================
+
+def unit15_start_worker():
+    global _UNIT15_THREAD
+
+    if not UNIT15_ENABLED:
+        return 'DISABLED'
+
+    with _UNIT15_WORKER_LOCK:
+
+        if (
+            _UNIT15_THREAD is not None
+            and _UNIT15_THREAD.is_alive()
+        ):
+            return 'RUNNING'
+
+        worker = _u15_thread.Thread(
+            target=unit15_worker,
+            name='WEEX-UNIT15-REPORTING',
+            daemon=False
+        )
+
+        _UNIT15_THREAD = worker
+
+        worker.start()
+
+    return 'RUNNING'
+
+
+# ============================================================
+# CONTINUOUS SCAN V4 HANDOVER INTERFACE
+# ============================================================
+
+def fresh_unit_15_hybrid_adapter(
+    config, unit_14_result
+):
+    errors = []
+
+    status = 'NOT_STARTED'
+
+    received = (
+        unit_14_result
+        if isinstance(unit_14_result, dict)
+        else {}
+    )
+
+    manual_status = (
+        unit15_manual_controller_status()
+    )
+
+    notification_result = {
+        'received': False,
+        'notifications': 0
+    }
+
+    if UNIT15_ENABLED:
+
+        try:
+            unit15_configuration_check()
+
+        except Exception as exc:
+            errors.append(
+                'CONFIGURATION:'
+                + type(exc).__name__
+            )
+
+        try:
+            symbol = unit15_register_symbol()
+
+            if symbol:
+                unit15_contract_multiplier(symbol)
+
+        except Exception as exc:
+            errors.append(
+                'SYMBOL:'
+                + type(exc).__name__
+            )
+
+        try:
+            notification_result = (
+                unit15_process_unit14_result(
+                    received
+                )
+            )
+
+        except Exception as exc:
+            errors.append(
+                'HANDOVER:'
+                + type(exc).__name__
+            )
+
+        try:
+            status = unit15_start_worker()
+
+        except Exception as exc:
+            status = 'WORKER_START_ERROR'
+
+            errors.append(
+                'WORKER:'
+                + type(exc).__name__
+            )
+
+        # INCLUDE BACKGROUND REPORTING ERRORS.
+
+        errors.extend(
+            unit15_health_errors()
+        )
+
+    else:
+        status = 'DISABLED'
+
+    reporting_health = (
+        'DISABLED'
+        if status == 'DISABLED'
+        else 'DEGRADED'
+        if errors
+        else 'NO_KNOWN_ERRORS'
+    )
+
+    print(
+        'UNIT 15 RECEIVED UNIT 14 STATUS =',
+        received.get('status'),
+        flush=True
+    )
+
+    print(
+        'UNIT 15 HYBRID ADAPTER STATUS =',
+        status,
+        flush=True
+    )
+
+    print(
+        'UNIT 15 MANUAL CONTROLLER =',
+        manual_status['manual_command'],
+        flush=True
+    )
+
+    print(
+        'UNIT 15 REPORTING HEALTH =',
+        reporting_health,
+        flush=True
+    )
+
+    print(
+        'UNIT 15 REPORTING ERRORS =',
+        errors,
+        flush=True
+    )
+
+    return {
+        'unit': 15,
+        'version': 'V7',
+        'status': status,
+
+        'unit_14_status': received.get('status'),
+
+        'unit_14_position_results': received.get(
+            'position_results', []
+        ),
+
+        'unit_14_exchange_write': bool(
+            received.get('exchange_write', False)
+        ),
+
+        'exchange_write': False,
+        'real_cash_execution': False,
+
+        'scheduled_8h_enabled': UNIT15_8H_ENABLED,
+        'on_demand_enabled': UNIT15_ON_DEMAND,
+
+        'performance_report_hours': (1, 8, 24),
+
+        'timezone': 'Africa/Lagos',
+
+        'manual_controller': manual_status,
+
+        'notification_result': notification_result,
+
+        'reporting_independent': True,
+
+        'reporting_health': reporting_health,
+
+        'errors': errors
+    }
+
+
+# ============================================================
+# UNIT 15 INITIALIZATION
+# ============================================================
+
+try:
+    _u15_db_check = unit15_db()
+
+    _u15_db_check.close()
+
+    FRESH_UNIT_15_VALIDATION_READY = True
+
+except Exception as exc:
+    FRESH_UNIT_15_VALIDATION_READY = False
+
+    print(
+        'UNIT 15 SQLITE INIT ERROR =',
+        type(exc).__name__,
+        str(exc)[:150],
+        flush=True
+    )
+
+
+FRESH_RECONSTRUCTION_UNIT_15_RESULT = (
+    fresh_unit_15_hybrid_adapter(
+        FRESH_RECONSTRUCTION_CONFIG,
+        FRESH_RECONSTRUCTION_UNIT_14_RESULT
+    )
+)
+
+print(
+    'FRESH RECONSTRUCTION UNIT 15 V7 READY =',
+    FRESH_UNIT_15_VALIDATION_READY,
+    flush=True
+)
+
+print(
+    'UNIT 15 FINAL STATUS =',
+    FRESH_RECONSTRUCTION_UNIT_15_RESULT.get(
+        'status'
+    ),
+    flush=True
+)
+
+
+# ============================================================
+# END UNIT 15 V7 RECONSTRUCTION
+# END PART 3 OF 3
+# CONTINUOUS SCAN V4 FOLLOWS
+# ============================================================
+
+
+# ============================================================
+# COMPLETE CONTINUOUS SCAN CONTROLLER V4
+# PART 1 OF 3
+# CONFIGURATION / UNIVERSAL CONTRACT SPECIFICATIONS
+# ZERO INDENTATION
+# ============================================================
+
+import os as _scan_os
+import time as _scan_time
+import threading as _scan_thread
+import traceback as _scan_traceback
+import urllib.request as _scan_http
+import urllib.parse as _scan_url
+from datetime import datetime as _SCAN_DT
+from zoneinfo import ZoneInfo as _SCAN_Zone
+
+# ============================================================
+# SCAN CONFIGURATION
+# ============================================================
+
+SCAN_INTERVAL_SECONDS = int(
+    _scan_os.getenv('SCAN_INTERVAL_SECONDS', '30')
+)
+
+if not 30 <= SCAN_INTERVAL_SECONDS <= 60:
+    raise RuntimeError('SCAN INTERVAL MUST BE 30-60 SECONDS')
+
+SCAN_TZ = _SCAN_Zone('Africa/Lagos')
+SCAN_LOCK = _scan_thread.Lock()
+SCAN_NUMBER = 0
+SCAN_LAST_MARKET_SUCCESS = None
+SCAN_LAST_MANAGEMENT_SUCCESS = None
+SCAN_LAST_STATUS = 'NOT_STARTED'
+SCAN_LAST_ATR_SYMBOL = None
+SCAN_LAST_ATR_TIME = None
+
+# ============================================================
+# COMMON DECIMAL HELPERS
+# ============================================================
+
+def scan_decimal(value):
+    number = Decimal(str(value))
+    if not number.is_finite():
+        raise ValueError('NONFINITE_DECIMAL')
+    return number
+
+
+def scan_positive_decimal(value, name):
+    number = scan_decimal(value)
+    if number <= 0:
+        raise ValueError('INVALID_' + name)
+    return number
+
+
+def scan_floor(value, step):
+    value = scan_decimal(value)
+    step = scan_positive_decimal(step, 'STEP')
+    return (
+        value / step
+    ).to_integral_value(rounding=ROUND_DOWN) * step
+
+
+def scan_ceil(value, step):
+    value = scan_decimal(value)
+    step = scan_positive_decimal(step, 'STEP')
+    return (
+        value / step
+    ).to_integral_value(rounding=ROUND_CEILING) * step
+
+
+# ============================================================
+# IDLE UNIT 12 HANDOVER
+# POSITION MANAGEMENT REMAINS AVAILABLE
+# ============================================================
+
+def scan_idle_unit12_result(reason):
+    return {
+        'unit': 12,
+        'status': 'IDLE',
+        'skip_reason': str(reason),
+        'active_mode': 'NONE',
+        'direction': 'NONE',
+        'signal_qualified': False,
+        'execution_intent': False,
+        'execution_authorized': False,
+        'position_exists': False,
+        'demo_submission_attempted': False,
+        'demo_submission_completed': False,
+        'real_submission_attempted': False,
+        'exchange_write': False,
+        'management_path_permitted': True
+    }
+
+
+# ============================================================
+# ERROR HANDOVER
+# ============================================================
+
+def scan_error_unit12_result(reason):
+    result = scan_idle_unit12_result(reason)
+    result['status'] = 'ERROR'
+    result['execution_error'] = str(reason)
+    return result
+
+
+# ============================================================
+# UNIVERSAL PRECISION INDEX CONVERSION
+# POSITIVE / ZERO / NEGATIVE INDEX
+# ============================================================
+
+def scan_precision_step(value, name):
+    if value is None or isinstance(value, bool):
+        raise ValueError('INVALID_' + name)
+
+    number = scan_decimal(value)
+
+    if (
+        number != number.to_integral_value()
+        or number < -18
+        or number > 18
+    ):
+        raise ValueError('INVALID_' + name)
+
+    return Decimal('1').scaleb(-int(number))
+
+
+# ============================================================
+# PUBLIC WEEX CONTRACT INFORMATION
+# ============================================================
+
+def scan_public_contract_information(config, symbol):
+    symbol = str(symbol).strip().upper()
+
+    if not symbol or not symbol.endswith('USDT'):
+        raise ValueError('INVALID_MARKET_SYMBOL')
+
+    exchange = config.get('exchange', {})
+
+    base_url = str(
+        exchange.get(
+            'contract_base_url',
+            'https://api-contract.weex.com'
+        )
+    ).rstrip('/')
+
+    if base_url != 'https://api-contract.weex.com':
+        raise ValueError('UNEXPECTED_MARKET_API_HOST')
+
+    query = _scan_url.urlencode({'symbol': symbol})
+
+    url = (
+        base_url
+        + '/capi/v3/market/exchangeInfo?'
+        + query
+    )
+
+    request = _scan_http.Request(
+        url,
+        method='GET',
+        headers={
+            'Accept': 'application/json',
+            'User-Agent': 'WEEX-Contract-Specs-V3'
+        }
+    )
+
+    with _scan_http.urlopen(
+        request,
+        timeout=15
+    ) as response:
+
+        if response.status != 200:
+            raise RuntimeError(
+                'CONTRACT_INFO_HTTP_'
+                + str(response.status)
+            )
+
+        payload = json.loads(
+            response.read().decode('utf-8')
+        )
+
+    if not isinstance(payload, dict):
+        raise ValueError(
+            'INVALID_CONTRACT_INFO_RESPONSE'
+        )
+
+    rows = payload.get('symbols')
+
+    if not isinstance(rows, list):
+        raise ValueError(
+            'CONTRACT_SYMBOL_LIST_MISSING'
+        )
+
+    selected = next(
+        (
+            row for row in rows
+            if isinstance(row, dict)
+            and str(
+                row.get('symbol', '')
+            ).upper() == symbol
+        ),
+        None
+    )
+
+    if selected is None:
+        raise ValueError(
+            'SYMBOL_NOT_IN_EXCHANGE_INFO'
+        )
+
+    return selected
+
+
+# ============================================================
+# NORMALIZE EXCHANGE CONTRACT SPECIFICATIONS
+# ============================================================
+
+def scan_normalize_contract(symbol, selected):
+
+    if str(
+        selected.get('quoteAsset', '')
+    ).upper() != 'USDT':
+        raise ValueError('NOT_USDT_QUOTED')
+
+    if selected.get('size_increment') is not None:
+        quantity_step = scan_positive_decimal(
+            selected['size_increment'],
+            'QUANTITY_STEP'
+        )
+    else:
+        quantity_step = scan_precision_step(
+            selected['quantityPrecision'],
+            'QUANTITY_PRECISION'
+        )
+
+    if selected.get('tick_size') is not None:
+        price_step = scan_positive_decimal(
+            selected['tick_size'],
+            'PRICE_STEP'
+        )
+    else:
+        price_step = scan_precision_step(
+            selected['pricePrecision'],
+            'PRICE_PRECISION'
+        )
+
+    minimum_quantity = scan_positive_decimal(
+        selected['minOrderSize'],
+        'MINIMUM_ORDER_SIZE'
+    )
+
+    contract_value = scan_positive_decimal(
+        selected['contractVal'],
+        'CONTRACT_VALUE'
+    )
+
+    return {
+        'quantity_step': float(quantity_step),
+        'minimum_quantity': float(minimum_quantity),
+        'price_step': float(price_step),
+        'contract_multiplier': 1.0,
+        'contract_value': float(contract_value),
+        'specifications_symbol': symbol,
+        'symbol_specifications_confirmed': True
+    }
+
+
+# ============================================================
+# UNIT 9 UNIVERSAL CONTRACT SPECIFICATION LOADER
+# PRESERVE EXISTING CALLABLE INTERFACE
+# ============================================================
+
+def unit_9_load_symbol_specifications(config, symbol):
+
+    symbol = str(symbol).strip().upper()
+
+    precision = config.setdefault(
+        'market_precision', {}
+    )
+
+    precision['symbol_specifications_confirmed'] = False
+
+    previous_symbol = str(
+        precision.get('specifications_symbol', '')
+    ).upper()
+
+    if previous_symbol != symbol:
+
+        for key in (
+            'quantity_step',
+            'minimum_quantity',
+            'price_step',
+            'contract_multiplier',
+            'contract_value',
+            'specifications_symbol'
+        ):
+            precision.pop(key, None)
+
+    try:
+
+        selected = scan_public_contract_information(
+            config,
+            symbol
+        )
+
+        print(
+            'UNIT 9 EXCHANGE PRECISION FIELDS =',
+            {
+                key: selected.get(key)
+                for key in (
+                    'quantityPrecision',
+                    'size_increment',
+                    'pricePrecision',
+                    'tick_size',
+                    'minOrderSize',
+                    'contractVal'
+                )
+            },
+            flush=True
+        )
+
+        values = scan_normalize_contract(
+            symbol,
+            selected
+        )
+
+        precision.update(values)
+
+        print(
+            'UNIT 9 CONTRACT SPECIFICATIONS = LOADED',
+            flush=True
+        )
+
+        print(
+            'UNIT 9 CONTRACT SYMBOL =',
+            symbol,
+            flush=True
+        )
+
+        print(
+            'UNIT 9 QUANTITY STEP =',
+            precision['quantity_step'],
+            flush=True
+        )
+
+        print(
+            'UNIT 9 MINIMUM QUANTITY =',
+            precision['minimum_quantity'],
+            flush=True
+        )
+
+        print(
+            'UNIT 9 PRICE STEP =',
+            precision['price_step'],
+            flush=True
+        )
+
+        print(
+            'UNIT 9 CONTRACT VALUE =',
+            precision['contract_value'],
+            flush=True
+        )
+
+        print(
+            'UNIT 9 CONTRACT MULTIPLIER =',
+            precision['contract_multiplier'],
+            flush=True
+        )
+
+        print(
+            'UNIT 9 QUANTITY BASIS = BASE_ASSET',
+            flush=True
+        )
+
+        return True
+
+    except Exception as exc:
+
+        precision['symbol_specifications_confirmed'] = False
+
+        print(
+            'UNIT 9 CONTRACT SPECIFICATIONS = UNAVAILABLE',
+            flush=True
+        )
+
+        print(
+            'UNIT 9 CONTRACT SYMBOL =',
+            symbol,
+            flush=True
+        )
+
+        print(
+            'UNIT 9 CONTRACT REASON =',
+            str(exc),
+            flush=True
+        )
+
+        return False
+
+
+# ============================================================
+# CURRENT SYMBOL CONTRACT DETAILS
+# ============================================================
+
+def scan_contract_details(config):
+
+    precision = config.get(
+        'market_precision', {}
+    )
+
+    symbol = str(
+        config['exchange']['market_symbol']
+    ).upper()
+
+    if str(
+        precision.get('specifications_symbol', '')
+    ).upper() != symbol:
+
+        raise RuntimeError(
+            'CONTRACT_SYMBOL_MISMATCH'
+        )
+
+    return {
+        'symbol': symbol,
+
+        'quantity_step': scan_positive_decimal(
+            precision['quantity_step'],
+            'QUANTITY_STEP'
+        ),
+
+        'minimum_quantity': scan_positive_decimal(
+            precision['minimum_quantity'],
+            'MINIMUM_QUANTITY'
+        ),
+
+        'price_step': scan_positive_decimal(
+            precision['price_step'],
+            'PRICE_STEP'
+        ),
+
+        'contract_multiplier': scan_positive_decimal(
+            precision.get('contract_multiplier', 1),
+            'CONTRACT_MULTIPLIER'
+        ),
+
+        'confirmed': bool(
+            precision.get(
+                'symbol_specifications_confirmed'
+            )
+        )
+    }
+
+
+# ============================================================
+# RESULT ERROR DETECTION
+# DIAGNOSTIC ONLY
+# ============================================================
+
+def scan_result_has_error(result):
+
+    if not isinstance(result, dict):
+        return True
+
+    status = str(
+        result.get('status', '')
+    ).upper()
+
+    if (
+        'ERROR' in status
+        or status in ('FAIL', 'FAILED')
+        or result.get('execution_error')
+    ):
+        return True
+
+    for item in result.get(
+        'position_results', []
+    ) or []:
+
+        if isinstance(item, dict):
+
+            if scan_result_has_error(item):
+                return True
+
+    return False
+
+
+# ============================================================
+# END CONTINUOUS SCAN CONTROLLER V4
+# END PART 1 OF 3
+# ZERO INDENTATION
+#
+# NEXT:
+# TP NET ROI / ENTRY MARGIN ACCEPTANCE
+# PERSISTENT CONFIGURATION AND NOTIFICATIONS
+# ============================================================  
+
+
+# ============================================================
+# COMPLETE CONTINUOUS SCAN CONTROLLER V4
+# PART 2 OF 3
+# TP NET ROI / ENTRY MARGIN / PERSISTENT CONFIGURATION
+# ZERO INDENTATION
+# ============================================================
+
+import json
+from datetime import datetime, timezone
+from decimal import (
+    Decimal,
+    ROUND_DOWN,
+    ROUND_CEILING,
+    ROUND_FLOOR,
+)
+
+# ============================================================
+# CONFIGURATION FORMATTING
+# ============================================================
+
+def scan_config_amount(value):
+    return format(
+        scan_decimal(value).normalize(), 'f'
+    )
+
+
+def scan_config_timestamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+# ============================================================
+# PERSISTENT CONFIGURATION DATABASE
+# PRESERVE EXISTING SQLITE HISTORY
+# ============================================================
+
+def scan_configuration_db():
+
+    db = unit_8_symbol_switch_db()
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS
+        scan_configuration_v3 (
+            setting TEXT PRIMARY KEY,
+            decision_key TEXT NOT NULL,
+            status TEXT NOT NULL,
+            requested TEXT,
+            accepted TEXT,
+            minimum TEXT,
+            reason TEXT,
+            updated_at TEXT NOT NULL
+        )
+    """)
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS
+        scan_configuration_history_v3 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            setting TEXT NOT NULL,
+            decision_key TEXT NOT NULL,
+            status TEXT NOT NULL,
+            requested TEXT,
+            accepted TEXT,
+            minimum TEXT,
+            reason TEXT,
+            created_at TEXT NOT NULL
+        )
+    """)
+
+    return db
+
+
+# ============================================================
+# READ PERSISTED CONFIGURATION
+# ============================================================
+
+def scan_configuration_read(setting):
+
+    db = scan_configuration_db()
+
+    try:
+
+        row = db.execute("""
+            SELECT
+                decision_key,
+                status,
+                requested,
+                accepted,
+                minimum,
+                reason
+            FROM scan_configuration_v3
+            WHERE setting = ?
+        """, (setting,)).fetchone()
+
+        if row is None:
+            return None
+
+        return {
+            'decision_key': row[0],
+            'status': row[1],
+
+            'requested':
+                json.loads(row[2])
+                if row[2] is not None
+                else None,
+
+            'accepted':
+                json.loads(row[3])
+                if row[3] is not None
+                else None,
+
+            'minimum':
+                json.loads(row[4])
+                if row[4] is not None
+                else None,
+
+            'reason': row[5]
+        }
+
+    finally:
+        db.close()
+
+
+# ============================================================
+# PERSIST DECISION BEFORE TELEGRAM NOTIFICATION
+# PREVENT REPEATED CONFIGURATION NOTIFICATIONS
+# ============================================================
+
+def scan_configuration_commit(
+    setting,
+    decision_key,
+    status,
+    requested,
+    accepted,
+    minimum,
+    reason,
+    message=None,
+):
+
+    db = scan_configuration_db()
+
+    try:
+
+        db.execute('BEGIN IMMEDIATE')
+
+        previous = db.execute("""
+            SELECT
+                decision_key,
+                status
+            FROM scan_configuration_v3
+            WHERE setting = ?
+        """, (setting,)).fetchone()
+
+        changed = (
+            previous is None
+            or previous[0] != decision_key
+            or previous[1] != status
+        )
+
+        notify = changed
+
+        if setting == 'ENTRY_MARGIN':
+
+            if (
+                previous is not None
+                and previous[0] == decision_key
+            ):
+
+                if status == 'QUEUED':
+
+                    notify = False
+
+                elif status in (
+                    'ACCEPTED',
+                    'REJECTED'
+                ):
+
+                    already_notified = db.execute("""
+                        SELECT 1
+                        FROM scan_configuration_history_v3
+                        WHERE setting = ?
+                          AND decision_key = ?
+                          AND status = ?
+                        LIMIT 1
+                    """, (
+                        setting,
+                        decision_key,
+                        status
+                    )).fetchone()
+
+                    notify = already_notified is None
+
+        now = scan_config_timestamp()
+
+        values = (
+            setting,
+            decision_key,
+            status,
+            json.dumps(requested, default=str),
+            json.dumps(accepted, default=str),
+            json.dumps(minimum, default=str),
+            reason,
+            now
+        )
+
+        db.execute("""
+            INSERT INTO scan_configuration_v3 (
+                setting,
+                decision_key,
+                status,
+                requested,
+                accepted,
+                minimum,
+                reason,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+
+            ON CONFLICT(setting)
+            DO UPDATE SET
+                decision_key = excluded.decision_key,
+                status = excluded.status,
+                requested = excluded.requested,
+                accepted = excluded.accepted,
+                minimum = excluded.minimum,
+                reason = excluded.reason,
+                updated_at = excluded.updated_at
+        """, values)
+
+        if changed:
+
+            db.execute("""
+                INSERT INTO
+                scan_configuration_history_v3 (
+                    setting,
+                    decision_key,
+                    status,
+                    requested,
+                    accepted,
+                    minimum,
+                    reason,
+                    created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, values)
+
+            if message and notify:
+
+                unit_8_symbol_event(
+                    db,
+                    setting + '_' + status,
+                    message
+                )
+
+        db.execute('COMMIT')
+
+        return changed
+
+    except Exception:
+
+        if db.in_transaction:
+            db.execute('ROLLBACK')
+
+        raise
+
+    finally:
+        db.close()
+
+
+# ============================================================
+# RESTORE PREVIOUSLY ACCEPTED TP VALUES
+# ============================================================
+
+def scan_previous_tp_values(config):
+
+    previous = scan_configuration_read(
+        'TP_NET_ROI'
+    )
+
+    if previous:
+
+        accepted = previous.get('accepted')
+
+        if isinstance(accepted, dict):
+
+            if (
+                accepted.get('TP1') is not None
+                and accepted.get('TP2') is not None
+            ):
+
+                return {
+                    'TP1': scan_decimal(
+                        accepted['TP1']
+                    ),
+                    'TP2': scan_decimal(
+                        accepted['TP2']
+                    )
+                }
+
+    db = scan_configuration_db()
+
+    try:
+
+        exists = db.execute("""
+            SELECT name
+            FROM sqlite_master
+            WHERE type = 'table'
+            AND name = 'tp_net_roi_state'
+        """).fetchone()
+
+        if exists:
+
+            row = db.execute("""
+                SELECT
+                    accepted_tp1,
+                    accepted_tp2
+                FROM tp_net_roi_state
+                WHERE id = 1
+            """).fetchone()
+
+            if row:
+
+                return {
+                    'TP1': scan_decimal(row[0]),
+                    'TP2': scan_decimal(row[1])
+                }
+
+    finally:
+        db.close()
+
+    return None
+
+
+# ============================================================
+# PUBLISH ACCEPTED TP CONFIGURATION
+# ============================================================
+
+def scan_publish_tp_values(config, accepted):
+
+    if accepted is None:
+        return False
+
+    strategy = config['strategy']
+
+    tp1 = scan_decimal(accepted['TP1'])
+    tp2 = scan_decimal(accepted['TP2'])
+
+    strategy[
+        'tp1_net_roi_floor_percent'
+    ] = float(tp1)
+
+    strategy[
+        'tp2_net_roi_floor_percent'
+    ] = float(tp2)
+
+    strategy[
+        'tp1_tp2_min_roi_separation_percent'
+    ] = float(tp2 - tp1)
+
+    return True
+
+
+# ============================================================
+# CONSOLIDATED TP ROI RENDER INPUT
+# TP_NET_ROI_FLOOR_PERCENT=TP1:20,TP2:40
+# ============================================================
+
+def scan_parse_tp_roi(raw):
+
+    requested = {}
+
+    for item in str(raw).split(','):
+
+        key, value = item.strip().split(':', 1)
+
+        key = key.strip().upper()
+
+        if key in requested:
+            raise ValueError('DUPLICATE_TP_KEY')
+
+        requested[key] = scan_positive_decimal(
+            value.strip(),
+            key
+        )
+
+    if set(requested) != {'TP1', 'TP2'}:
+        raise ValueError('TP1_AND_TP2_REQUIRED')
+
+    return requested
+
+
+# ============================================================
+# CALCULATE TP NET ROI MINIMUMS
+# EXCHANGE PRICE PRECISION AND ESTIMATED FEES
+# ============================================================
+
+def scan_tp_minimums(config, account, market):
+
+    contract = scan_contract_details(config)
+
+    if not contract['confirmed']:
+        raise RuntimeError(
+            'CONTRACT_SPECS_UNAVAILABLE'
+        )
+
+    price = scan_positive_decimal(
+        market['price'],
+        'MARKET_PRICE'
+    )
+
+    tick = contract['price_step']
+
+    long_leverage = scan_positive_decimal(
+        account['long_leverage'],
+        'LONG_LEVERAGE'
+    )
+
+    short_leverage = scan_positive_decimal(
+        account['short_leverage'],
+        'SHORT_LEVERAGE'
+    )
+
+    fee = scan_decimal(
+        config['strategy'].get(
+            'futures_taker_fee_percent',
+            '0.08'
+        )
+    )
+
+    if fee < 0 or fee >= 50:
+        raise ValueError('INVALID_TRADING_FEE')
+
+    fee_move = (
+        Decimal('2')
+        * fee
+        / Decimal('100')
+    )
+
+    long_be = price * (
+        Decimal('1') + fee_move
+    )
+
+    short_be = price * (
+        Decimal('1') - fee_move
+    )
+
+    long_first = (
+        (long_be / tick).to_integral_value(
+            rounding=ROUND_FLOOR
+        )
+        + Decimal('1')
+    ) * tick
+
+    short_first = (
+        (short_be / tick).to_integral_value(
+            rounding=ROUND_CEILING
+        )
+        - Decimal('1')
+    ) * tick
+
+    short_second = short_first - tick
+
+    if short_second <= 0:
+        raise RuntimeError(
+            'SHORT_TP_PRICE_UNAVAILABLE'
+        )
+
+    long_min_roi = (
+        (long_first - price)
+        / price
+        * Decimal('100')
+        * long_leverage
+        - Decimal('2')
+        * fee
+        * long_leverage
+    )
+
+    short_min_roi = (
+        (price - short_first)
+        / price
+        * Decimal('100')
+        * short_leverage
+        - Decimal('2')
+        * fee
+        * short_leverage
+    )
+
+    long_roi_tick = (
+        tick / price
+        * Decimal('100')
+        * long_leverage
+    )
+
+    short_roi_tick = (
+        tick / price
+        * Decimal('100')
+        * short_leverage
+    )
+
+    minimum_tp1 = max(
+        long_min_roi,
+        short_min_roi
+    ).quantize(
+        Decimal('0.000001'),
+        rounding=ROUND_CEILING
+    )
+
+    minimum_tp2 = max(
+        long_min_roi + long_roi_tick,
+        short_min_roi + short_roi_tick
+    ).quantize(
+        Decimal('0.000001'),
+        rounding=ROUND_CEILING
+    )
+
+    return {
+        'price': price,
+        'price_step': tick,
+        'fee': fee,
+        'long_leverage': long_leverage,
+        'short_leverage': short_leverage,
+        'long_first': long_first,
+        'short_first': short_first,
+        'long_minimum_roi': long_min_roi,
+        'short_minimum_roi': short_min_roi,
+        'minimum_tp1': minimum_tp1,
+        'minimum_tp2': minimum_tp2,
+        'source': 'EXCHANGE_SPECS_ESTIMATED_FEES',
+        'fill_verified': False
+    }
+
+
+# ============================================================
+# VALIDATE TP TARGETS USING EXISTING UNIT 13
+# ============================================================
+
+def scan_validate_tp_targets(
+    requested,
+    minimums,
+):
+
+    tp1 = requested['TP1']
+    tp2 = requested['TP2']
+
+    if tp1 < minimums['minimum_tp1']:
+
+        raise ValueError(
+            'TP1 '
+            + scan_config_amount(tp1)
+            + '% below calculated executable minimum '
+            + scan_config_amount(
+                minimums['minimum_tp1']
+            )
+            + '%.'
+        )
+
+    if tp2 <= tp1:
+        raise ValueError('TP2 must exceed TP1.')
+
+    if tp2 < minimums['minimum_tp2']:
+
+        raise ValueError(
+            'TP2 '
+            + scan_config_amount(tp2)
+            + '% below calculated minimum '
+            + scan_config_amount(
+                minimums['minimum_tp2']
+            )
+            + '%.'
+        )
+
+    targets = {}
+
+    for side, leverage in (
+        ('LONG', minimums['long_leverage']),
+        ('SHORT', minimums['short_leverage'])
+    ):
+
+        t1, t2 = unit_13_v4_targets(
+            minimums['price'],
+            leverage,
+            side,
+            minimums['price_step'],
+            tp1,
+            tp2,
+            minimums['fee']
+        )
+
+        t1 = scan_decimal(t1)
+        t2 = scan_decimal(t2)
+
+        if side == 'LONG':
+
+            valid = (
+                t2 > t1 > minimums['price']
+            )
+
+        else:
+
+            valid = (
+                Decimal('0')
+                < t2
+                < t1
+                < minimums['price']
+            )
+
+        if not valid:
+
+            raise ValueError(
+                side
+                + '_TP_TARGETS_NOT_EXECUTABLE'
+            )
+
+        targets[side] = {
+            'TP1': str(t1),
+            'TP2': str(t2)
+        }
+
+    return targets
+
+
+# ============================================================
+# UNIT 8 TP NET ROI ACCEPTANCE CONTROLLER
+# RECEIVE / CHECK / DECIDE / PERSIST / NOTIFY
+# ============================================================
+
+def unit_8_tp_net_roi_control(
+    config,
+    account,
+    market,
+):
+
+    symbol = str(
+        config['exchange']['market_symbol']
+    ).strip().upper()
+
+    raw = _scan_os.getenv(
+        'TP_NET_ROI_FLOOR_PERCENT',
+        'TP1:20,TP2:40'
+    ).strip()
+
+    accepted = scan_previous_tp_values(config)
+
+    scan_publish_tp_values(config, accepted)
+
+    result = {
+        'status': 'PENDING',
+        'eligible': False,
+        'minimum_tp1': None,
+        'minimum_tp2': None,
+
+        'accepted_tp1':
+            accepted['TP1']
+            if accepted else None,
+
+        'accepted_tp2':
+            accepted['TP2']
+            if accepted else None,
+
+        'minimum_tp1_fill_verified': False
+    }
+
+    print(
+        'UNIT 8 TP ROI RENDER INPUT =',
+        raw,
+        flush=True
+    )
+
+    try:
+
+        minimums = scan_tp_minimums(
+            config,
+            account,
+            market
+        )
+
+    except Exception as exc:
+
+        result.update({
+            'status': 'CONTRACT_PARAMETERS_PENDING',
+            'reason': str(exc)
+        })
+
+        print(
+            'UNIT 8 TP ROI PENDING =',
+            str(exc),
+            flush=True
+        )
+
+        return result
+
+    result.update({
+        'minimum_tp1': minimums['minimum_tp1'],
+        'minimum_tp2': minimums['minimum_tp2'],
+        'minimum_tp1_source': minimums['source']
+    })
+
+    requested = None
+    targets = {}
+    reason = ''
+
+    decision_key = symbol + '|' + raw
+
+    try:
+
+        requested = scan_parse_tp_roi(raw)
+
+        decision_key = (
+            symbol
+            + '|'
+            + scan_config_amount(requested['TP1'])
+            + '|'
+            + scan_config_amount(requested['TP2'])
+        )
+
+        targets = scan_validate_tp_targets(
+            requested,
+            minimums
+        )
+
+        status = 'ACCEPTED'
+
+        accepted = dict(requested)
+
+        message = (
+            f"{symbol} TP1 accepted, "
+            f"{scan_config_amount(accepted['TP1'])}% "
+            "net ROI floor enabled.\n"
+            f"{symbol} TP2 accepted, "
+            f"{scan_config_amount(accepted['TP2'])}% "
+            "net ROI floor enabled."
+        )
+
+    except Exception as exc:
+
+        status = 'REJECTED'
+
+        reason = str(exc)
+
+        message = (
+            f'{symbol} TP net ROI rejected.\n'
+            + reason
+            + '\nCalculated TP1 minimum: '
+            + scan_config_amount(
+                minimums['minimum_tp1']
+            )
+            + '%.\nCalculated TP2 minimum: '
+            + scan_config_amount(
+                minimums['minimum_tp2']
+            )
+            + '%.\nBased on exchange price '
+            + 'precision and estimated fees.'
+        )
+
+        if accepted:
+
+            message += (
+                '\nRetained TP1: '
+                + scan_config_amount(accepted['TP1'])
+                + '%, TP2: '
+                + scan_config_amount(accepted['TP2'])
+                + '%.'
+            )
+
+        else:
+
+            message += (
+                '\nNo previously accepted '
+                'TP configuration available.'
+            )
+
+    scan_configuration_commit(
+        setting='TP_NET_ROI',
+        decision_key=decision_key,
+        status=status,
+
+        requested=(
+            requested
+            if requested is not None
+            else raw
+        ),
+
+        accepted=accepted,
+
+        minimum={
+            'TP1': minimums['minimum_tp1'],
+            'TP2': minimums['minimum_tp2']
+        },
+
+        reason=reason,
+        message=message
+    )
+
+    scan_publish_tp_values(config, accepted)
+
+    retained_eligible = False
+
+    if accepted:
+
+        try:
+
+            scan_validate_tp_targets(
+                accepted,
+                minimums
+            )
+
+            retained_eligible = True
+
+        except Exception:
+
+            retained_eligible = False
+
+    result.update({
+        'status': status,
+        'eligible': retained_eligible,
+
+        'accepted_tp1':
+            accepted['TP1']
+            if accepted else None,
+
+        'accepted_tp2':
+            accepted['TP2']
+            if accepted else None,
+
+        'retained_configuration':
+            status == 'REJECTED'
+            and accepted is not None,
+
+        'targets': targets,
+        'reason': reason
+    })
+
+    print(
+        'UNIT 8 TP NET ROI STATUS =',
+        status,
+        flush=True
+    )
+
+    print(
+        'UNIT 8 MINIMUM TP1 NET ROI =',
+        result['minimum_tp1'],
+        flush=True
+    )
+
+    print(
+        'UNIT 8 MINIMUM TP2 NET ROI =',
+        result['minimum_tp2'],
+        flush=True
+    )
+
+    print(
+        'UNIT 8 ACCEPTED TP1 NET ROI =',
+        result['accepted_tp1'],
+        flush=True
+    )
+
+    print(
+        'UNIT 8 ACCEPTED TP2 NET ROI =',
+        result['accepted_tp2'],
+        flush=True
+    )
+
+    print(
+        'UNIT 8 TP CONFIGURATION ELIGIBLE =',
+        result['eligible'],
+        flush=True
+    )
+
+    return result
+
+
+# ============================================================
+# SINGLE ENTRY MARGIN RENDER INPUT
+# ============================================================
+
+def scan_requested_initial_usdt(config):
+
+    raw = _scan_os.getenv(
+        'INITIAL_ENTRY_MARGIN_USDT'
+    )
+
+    if raw is None or not raw.strip():
+
+        raw = str(
+            config['strategy']['initial_fixed_usdt']
+        )
+
+        source = 'EXISTING_CONFIGURATION'
+
+    else:
+
+        source = 'INITIAL_ENTRY_MARGIN_USDT'
+
+    return raw.strip(), source
+
+
+# ============================================================
+# PREVIOUSLY ACCEPTED ENTRY MARGIN
+# ============================================================
+
+def scan_previous_initial_usdt():
+
+    previous = scan_configuration_read(
+        'ENTRY_MARGIN'
+    )
+
+    if previous:
+
+        accepted = previous.get('accepted')
+
+        if isinstance(accepted, dict):
+
+            value = accepted.get('INITIAL_USDT')
+
+            if value is not None:
+
+                return scan_positive_decimal(
+                    value,
+                    'ACCEPTED_INITIAL_USDT'
+                )
+
+    return None
+
+
+def scan_publish_initial_usdt(config, margin):
+
+    if margin is None:
+        return False
+
+    margin = scan_positive_decimal(
+        margin,
+        'INITIAL_USDT'
+    )
+
+    config['strategy'][
+        'initial_fixed_usdt'
+    ] = float(margin)
+
+    return True
+
+
+# ============================================================
+# ACCOUNT POSITION STATE
+# ============================================================
+
+def scan_entry_position_state(account):
+
+    positions = account.get('positions')
+
+    verified = (
+        account.get('demo_positions_verified')
+        is True
+    )
+
+    if not verified or not isinstance(
+        positions, list
+    ):
+
+        return {
+            'verified': False,
+            'flat': None,
+            'count': None,
+            'status': 'POSITION_UNVERIFIED'
+        }
+
+    active = []
+
+    for position in positions:
+
+        if not isinstance(position, dict):
+            raise ValueError(
+                'INVALID_POSITION_RECORD'
+            )
+
+        size = scan_decimal(
+            position.get('size', '0')
+        )
+
+        if size < 0:
+            raise ValueError(
+                'INVALID_POSITION_SIZE'
+            )
+
+        if size > 0:
+            active.append(position)
+
+    flat = not bool(active)
+
+    reported_flat = account.get(
+        'position_flat_verified'
+    )
+
+    if (
+        isinstance(reported_flat, bool)
+        and reported_flat != flat
+    ):
+
+        return {
+            'verified': False,
+            'flat': None,
+            'count': len(active),
+            'status': 'POSITION_STATE_INCONSISTENT'
+        }
+
+    return {
+        'verified': True,
+        'flat': flat,
+        'count': len(active),
+
+        'status':
+            'FLAT' if flat else 'OCCUPIED'
+    }
+
+
+# ============================================================
+# MINIMUM ENTRY MARGIN
+# SYMMETRICAL QUANTITY AND EXECUTABLE TP ALLOCATION
+# ============================================================
+
+def scan_minimum_initial_usdt(
+    config,
+    account,
+    market,
+):
+
+    contract = scan_contract_details(config)
+
+    if not contract['confirmed']:
+        raise RuntimeError(
+            'CONTRACT_SPECS_UNAVAILABLE'
+        )
+
+    price = scan_positive_decimal(
+        market['price'],
+        'MARKET_PRICE'
+    )
+
+    step = contract['quantity_step']
+
+    minimum = contract['minimum_quantity']
+
+    multiplier = contract['contract_multiplier']
+
+    leverage = min(
+        scan_positive_decimal(
+            account['long_leverage'],
+            'LONG_LEVERAGE'
+        ),
+        scan_positive_decimal(
+            account['short_leverage'],
+            'SHORT_LEVERAGE'
+        )
+    )
+
+    strategy = config['strategy']
+
+    allocations = [
+        scan_positive_decimal(
+            strategy[key],
+            key
+        )
+
+        for key in (
+            'tp1_allocation_percent',
+            'tp2_allocation_percent',
+            'tp3_allocation_percent'
+        )
+    ]
+
+    if sum(allocations) != Decimal('100'):
+
+        raise ValueError(
+            'TP_ALLOCATIONS_MUST_TOTAL_100'
+        )
+
+    executable_minimum = scan_ceil(
+        minimum,
+        step
+    )
+
+    required_quantity = max(
+        executable_minimum
+        * Decimal('100')
+        / allocation
+
+        for allocation in allocations
+    )
+
+    # Preserve symmetrical hedge sizing.
+
+    entry_quantity = scan_ceil(
+        max(
+            required_quantity,
+            executable_minimum * 2
+        ),
+        step * Decimal('2')
+    )
+
+    # Use the existing Unit 13 allocation function.
+
+    q1, q2, q3 = unit_13_v4_allocation(
+        entry_quantity,
+        step,
+        allocations[0],
+        allocations[1],
+        minimum=executable_minimum
+    )
+
+    q1 = scan_decimal(q1)
+    q2 = scan_decimal(q2)
+    q3 = scan_decimal(q3)
+
+    if min(q1, q2, q3) < executable_minimum:
+
+        raise RuntimeError(
+            'TP_ALLOCATION_SIZING_INCONSISTENT'
+        )
+
+    minimum_margin = (
+        entry_quantity
+        * price
+        * multiplier
+        / leverage
+    )
+
+    minimum_margin = minimum_margin.quantize(
+        Decimal('0.01'),
+        rounding=ROUND_CEILING
+    )
+
+    return {
+        'minimum_margin': minimum_margin,
+        'minimum_order_quantity': executable_minimum,
+        'required_entry_quantity': entry_quantity,
+        'quantity_step': step,
+        'price': price,
+        'leverage': leverage,
+        'contract_multiplier': multiplier,
+        'tp1_quantity': q1,
+        'tp2_quantity': q2,
+        'tp3_quantity': q3
+    }
+
+
+# ============================================================
+# UNIT 8 ENTRY MARGIN ACCEPTANCE CONTROLLER
+# RECEIVE / CHECK / ACCEPT OR REJECT / PERSIST / NOTIFY
+# ============================================================
+
+def unit_8_entry_margin_control(
+    config,
+    account,
+    market,
+):
+
+    symbol = str(
+        config['exchange']['market_symbol']
+    ).strip().upper()
+
+    coin = (
+        symbol[:-4]
+        if symbol.endswith('USDT')
+        else symbol
+    )
+
+    raw, source = scan_requested_initial_usdt(
+        config
+    )
+
+    accepted = scan_previous_initial_usdt()
+
+    scan_publish_initial_usdt(
+        config,
+        accepted
+    )
+
+    print(
+        'UNIT 8 INITIAL_USDT RECEIVED =',
+        raw,
+        flush=True
+    )
+
+    print(
+        'UNIT 8 INITIAL_USDT SOURCE =',
+        source,
+        flush=True
+    )
+
+    result = {
+        'eligible': False,
+        'status': 'PENDING',
+        'accepted_margin': accepted,
+        'minimum_margin': None,
+        'source': source
+    }
+
+    decision_key = symbol + '|' + raw
+
+    requested = None
+    minimum_margin = None
+    reason = ''
+    message = None
+    status = 'PENDING'
+
+    try:
+
+        requested = scan_positive_decimal(
+            raw,
+            'INITIAL_USDT'
+        )
+
+        decision_key = (
+            symbol
+            + '|'
+            + scan_config_amount(requested)
+        )
+
+    except Exception as exc:
+
+        status = 'REJECTED'
+
+        reason = str(exc)
+
+        message = (
+            f'{coin} entry rejected, '
+            f'invalid INITIAL_USDT value: {raw}.'
+        )
+
+    if status != 'REJECTED':
+
+        try:
+
+            position_state = (
+                scan_entry_position_state(account)
+            )
+
+        except Exception as exc:
+
+            result.update({
+                'status': 'POSITION_STATE_INCONSISTENT',
+                'reason': str(exc)
+            })
+
+            return result
+
+        print(
+            'ENTRY POSITION COUNT =',
+            position_state['count'],
+            flush=True
+        )
+
+        print(
+            'ENTRY POSITION FLAT =',
+            position_state['flat'],
+            flush=True
+        )
+
+        if not position_state['verified']:
+
+            result['status'] = (
+                position_state['status']
+            )
+
+            return result
+
+        try:
+
+            sizing = scan_minimum_initial_usdt(
+                config,
+                account,
+                market
+            )
+
+            minimum_margin = sizing[
+                'minimum_margin'
+            ]
+
+            result.update(sizing)
+
+        except Exception as exc:
+
+            result.update({
+                'status': 'ENTRY_SIZING_PENDING',
+                'reason': str(exc)
+            })
+
+            print(
+                'UNIT 8 ENTRY SIZING PENDING =',
+                str(exc),
+                flush=True
+            )
+
+            return result
+
+        # Reject insufficient entry margin.
+
+        if requested < minimum_margin:
+
+            status = 'REJECTED'
+
+            reason = 'BELOW_EXECUTABLE_MINIMUM'
+
+            message = (
+                f'{coin} entry rejected, '
+                f'${scan_config_amount(requested)} '
+                'below min of '
+                f'${scan_config_amount(minimum_margin)}.'
+            )
+
+        # Confirm symmetrical executable quantity.
+
+        elif any(
+
+            scan_floor(
+                requested
+                * scan_positive_decimal(
+                    account[key],
+                    key
+                )
+                / (
+                    sizing['price']
+                    * sizing['contract_multiplier']
+                ),
+                sizing['quantity_step']
+                * Decimal('2')
+            ) / Decimal('2')
+            < sizing['minimum_order_quantity']
+
+            for key in (
+                'long_leverage',
+                'short_leverage'
+            )
+
+        ):
+
+            status = 'REJECTED'
+
+            reason = (
+                'INSUFFICIENT_SYMMETRICAL_QUANTITY'
+            )
+
+            message = (
+                f'{coin} entry rejected, '
+                f'${scan_config_amount(requested)} '
+                'cannot fund the minimum symmetrical '
+                'quantity. Suggested minimum: '
+                f'${scan_config_amount(minimum_margin)}.'
+            )
+
+        # Queue valid input while position exists.
+
+        elif not position_state['flat']:
+
+            status = 'QUEUED'
+
+            reason = 'POSITION_EXISTS'
+
+            message = (
+                f'${scan_config_amount(requested)} '
+                f'{coin} queued, position exists.'
+            )
+
+        # Accept valid input when account is flat.
+
+        else:
+
+            status = 'ACCEPTED'
+
+            accepted = requested
+
+            message = (
+                f'{coin} entry accepted, '
+                f'${scan_config_amount(accepted)} '
+                'entry enabled.'
+            )
+
+    # Persist the actual decision before notification.
+
+    scan_configuration_commit(
+        setting='ENTRY_MARGIN',
+        decision_key=decision_key,
+        status=status,
+
+        requested=(
+            str(requested)
+            if requested is not None
+            else raw
+        ),
+
+        accepted=(
+            {'INITIAL_USDT': str(accepted)}
+            if accepted is not None
+            else None
+        ),
+
+        minimum=(
+            str(minimum_margin)
+            if minimum_margin is not None
+            else None
+        ),
+
+        reason=reason,
+        message=message
+    )
+
+    scan_publish_initial_usdt(
+        config,
+        accepted
+    )
+
+    eligible = status == 'ACCEPTED'
+
+    result.update({
+        'eligible': eligible,
+        'status': status,
+        'requested_margin': requested,
+        'accepted_margin': accepted,
+        'minimum_margin': minimum_margin,
+
+        'margin':
+            str(accepted)
+            if accepted is not None
+            else None,
+
+        'minimum':
+            str(minimum_margin)
+            if minimum_margin is not None
+            else None,
+
+        'reason': reason,
+
+        'retained_configuration':
+            status != 'ACCEPTED'
+            and accepted is not None
+    })
+
+    print(
+        'UNIT 8 ENTRY MARGIN STATUS =',
+        status,
+        flush=True
+    )
+
+    print(
+        'UNIT 8 REQUESTED INITIAL_USDT =',
+        requested,
+        flush=True
+    )
+
+    print(
+        'UNIT 8 ACCEPTED INITIAL_USDT =',
+        accepted,
+        flush=True
+    )
+
+    print(
+        'UNIT 8 MINIMUM REQUIRED MARGIN =',
+        minimum_margin,
+        flush=True
+    )
+
+    print(
+        'UNIT 12 ENTRY ELIGIBLE =',
+        eligible,
+        flush=True
+    )
+
+    print(
+        'UNIT 8 ENTRY MARGIN REASON =',
+        reason,
+        flush=True
+    )
+
+    return result
+
+
+# ============================================================
+# PRESERVE EXISTING ENTRY MARGIN CALLABLE INTERFACE
+# ============================================================
+
+def unit_8_render_entry_margin(
+    config,
+    account,
+    market,
+):
+
+    return unit_8_entry_margin_control(
+        config,
+        account,
+        market
+    )
+
+
+# ============================================================
+# RESTORE ACCEPTED CONFIGURATION ON STARTUP
+# ============================================================
+
+def scan_restore_accepted_configuration(config):
+
+    tp_values = scan_previous_tp_values(
+        config
+    )
+
+    margin = scan_previous_initial_usdt()
+
+    tp_restored = scan_publish_tp_values(
+        config,
+        tp_values
+    )
+
+    margin_restored = scan_publish_initial_usdt(
+        config,
+        margin
+    )
+
+    print(
+        'SCAN ACCEPTED TP CONFIG RESTORED =',
+        tp_restored,
+        flush=True
+    )
+
+    print(
+        'SCAN ACCEPTED INITIAL_USDT RESTORED =',
+        margin_restored,
+        flush=True
+    )
+
+    return {
+        'tp_restored': tp_restored,
+        'margin_restored': margin_restored,
+        'accepted_tp': tp_values,
+        'accepted_initial_usdt': margin
+    }
+
+
+# ============================================================
+# CONFIGURATION NOTIFICATION DELIVERY
+# REUSE EXISTING UNIT 8 TELEGRAM EVENT QUEUE
+# ============================================================
+
+def scan_flush_configuration_notifications():
+
+    try:
+
+        delivered = unit_8_symbol_telegram_flush()
+
+        print(
+            'SCAN SYMBOL TELEGRAM DELIVERED =',
+            delivered,
+            flush=True
+        )
+
+        return delivered
+
+    except Exception as exc:
+
+        print(
+            'SCAN CONFIGURATION TELEGRAM ERROR =',
+            repr(exc),
+            flush=True
+        )
+
+        return None
+
+
+# ============================================================
+# END CONTINUOUS SCAN CONTROLLER V4
+# END PART 2 OF 3
+# ZERO INDENTATION
+#
+# NEXT:
+# CONTINUOUS EXECUTION PIPELINE
+# UNITS 3-15 HANDOVER
+# POSITION MANAGEMENT
+# SCAN SUPERVISION
+# ============================================================
+
+
+
+# ============================================================
+# COMPLETE CONTINUOUS SCAN CONTROLLER V4
+# PART 3 OF 3
+# CONTINUOUS EXECUTION / MANAGEMENT / SUPERVISION
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# PUBLISH CURRENT ACTIVE SYMBOL PAIR
+# ============================================================
+
+def scan_refresh_active_pair(config):
+
+    active_pair = unit_2_active_symbol_pair()
+
+    market_symbol = str(
+        active_pair.get('market_symbol', '')
+    ).strip().upper()
+
+    demo_symbol = str(
+        active_pair.get('demo_order_symbol', '')
+    ).strip().upper()
+
+    if not market_symbol or not demo_symbol:
+
+        raise RuntimeError(
+            'SCAN ACTIVE SYMBOL PAIR MISSING'
+        )
+
+    exchange = config['exchange']
+
+    exchange['market_symbol'] = market_symbol
+
+    exchange['demo_order_symbol'] = demo_symbol
+
+    exchange['active_symbol_source'] = (
+        active_pair.get('source')
+    )
+
+    print(
+        'SCAN ACTIVE MARKET SYMBOL =',
+        market_symbol,
+        flush=True
+    )
+
+    print(
+        'SCAN ACTIVE DEMO SYMBOL =',
+        demo_symbol,
+        flush=True
+    )
+
+    return market_symbol, demo_symbol
+
+
+# ============================================================
+# FRESH MARKET AND DYNAMIC ATR PUBLICATION
+# UNIT 3 -> UNIT 4
+# ============================================================
+
+def scan_refresh_market_analysis(config):
+
+    global FRESH_RECONSTRUCTION_MARKET_SNAPSHOT
+    global FRESH_RECONSTRUCTION_ANALYSIS_SNAPSHOT
+    global SCAN_LAST_ATR_SYMBOL
+    global SCAN_LAST_ATR_TIME
+    global SCAN_LAST_MARKET_SUCCESS
+
+    market_symbol = str(
+        config['exchange']['market_symbol']
+    ).upper()
+
+    market = fresh_reconstruction_unit_3()
+
+    if not isinstance(market, dict):
+
+        raise RuntimeError(
+            'SCAN UNIT 3 SNAPSHOT INVALID'
+        )
+
+    FRESH_RECONSTRUCTION_MARKET_SNAPSHOT = market
+
+    analysis = fresh_reconstruction_unit_4()
+
+    if not isinstance(analysis, dict):
+
+        raise RuntimeError(
+            'SCAN UNIT 4 SNAPSHOT INVALID'
+        )
+
+    atr = scan_positive_decimal(
+        analysis['atr14'],
+        'ATR14'
+    )
+
+    FRESH_RECONSTRUCTION_ANALYSIS_SNAPSHOT = analysis
+
+    SCAN_LAST_ATR_SYMBOL = market_symbol
+
+    SCAN_LAST_ATR_TIME = _scan_time.time()
+
+    SCAN_LAST_MARKET_SUCCESS = (
+        SCAN_LAST_ATR_TIME
+    )
+
+    print(
+        'SCAN FRESH MARKET TIMESTAMP =',
+        market.get('exchange_time_ms'),
+        flush=True
+    )
+
+    print(
+        'SCAN REFRESHED ATR14 =',
+        atr,
+        flush=True
+    )
+
+    print(
+        'SCAN ATR SYMBOL =',
+        SCAN_LAST_ATR_SYMBOL,
+        flush=True
+    )
+
+    return market, analysis
+
+
+# ============================================================
+# UNIVERSAL SYMBOL SWITCHING
+# FLAT POSITION / QUEUED POSITION
+# ============================================================
+
+def scan_reconcile_symbol(config, account):
+
+    global FRESH_RECONSTRUCTION_SYMBOL_SWITCH_RESULT
+
+    position_state = scan_entry_position_state(
+        account
+    )
+
+    if not position_state['verified']:
+
+        raise RuntimeError(
+            position_state['status']
+        )
+
+    requested_market = _scan_os.getenv(
+        'WEEX_SYMBOL',
+        'BTCUSDT'
+    ).strip().upper()
+
+    discovery = unit_8_discover_demo_contract(
+        requested_market
+    )
+
+    requested_demo = str(
+        discovery.get('demo_symbol') or ''
+    ).strip().upper()
+
+    active_market = str(
+        config['exchange']['market_symbol']
+    ).upper()
+
+    active_demo = str(
+        config['exchange']['demo_order_symbol']
+    ).upper()
+
+    switch_result = unit_8_symbol_switch(
+        requested_market=requested_market,
+        requested_demo=requested_demo,
+        positions=account['positions'],
+        positions_verified=True,
+        contract_verified=False,
+        candidate_ready=(
+            discovery.get('candidate_ready') is True
+        )
+    )
+
+    FRESH_RECONSTRUCTION_SYMBOL_SWITCH_RESULT = (
+        switch_result
+    )
+
+    new_market = str(
+        switch_result.get(
+            'active_market_symbol', ''
+        )
+    ).upper()
+
+    new_demo = str(
+        switch_result.get(
+            'active_demo_symbol', ''
+        )
+    ).upper()
+
+    changed = (
+        new_market != active_market
+        or new_demo != active_demo
+    )
+
+    requested_active = (
+        requested_market == new_market
+        and requested_demo == new_demo
+    )
+
+    print(
+        'SCAN SYMBOL SWITCH STATUS =',
+        switch_result.get('status'),
+        flush=True
+    )
+
+    print(
+        'SCAN ACTIVE MARKET SYMBOL =',
+        new_market,
+        flush=True
+    )
+
+    print(
+        'SCAN ACTIVE DEMO SYMBOL =',
+        new_demo,
+        flush=True
+    )
+
+    print(
+        'SCAN QUEUED MARKET SYMBOL =',
+        switch_result.get('queued_market_symbol'),
+        flush=True
+    )
+
+    print(
+        'SCAN QUEUED DEMO SYMBOL =',
+        switch_result.get('queued_demo_symbol'),
+        flush=True
+    )
+
+    return {
+        'changed': changed,
+        'requested_active': requested_active,
+        'market_symbol': new_market,
+        'demo_symbol': new_demo,
+        'status': switch_result.get('status'),
+        'result': switch_result
+    }
+
+
+# ============================================================
+# COMPLETE ENTRY PIPELINE
+# UNITS 3 THROUGH 12
+# ============================================================
+
+def scan_refresh_entry_pipeline():
+
+    config = FRESH_RECONSTRUCTION_CONFIG
+
+    scan_restore_accepted_configuration(config)
+
+    active_market, active_demo = (
+        scan_refresh_active_pair(config)
+    )
+
+    specifications_loaded = (
+        unit_9_load_symbol_specifications(
+            config,
+            active_market
+        )
+    )
+
+    market, analysis = (
+        scan_refresh_market_analysis(config)
+    )
+
+    if specifications_loaded is not True:
+
+        return scan_idle_unit12_result(
+            'CONTRACT_SPECIFICATIONS_PENDING'
+        )
+
+    # UNIT 5: STRATEGY CANDIDATE
+
+    candidate = fresh_reconstruction_unit_5(
+        config,
+        analysis
+    )
+
+    # UNIT 6: EXECUTION SIGNAL
+
+    execution = fresh_reconstruction_unit_6(
+        config,
+        analysis,
+        candidate
+    )
+
+    # UNIT 7: POSITION SIZING
+
+    sizing = fresh_reconstruction_unit_7(
+        config,
+        execution
+    )
+
+    # UNIT 8: ACCOUNT AND POSITION INFORMATION
+
+    account = fresh_reconstruction_unit_8(
+        config,
+        sizing,
+        market
+    )
+
+    if not isinstance(account, dict):
+
+        raise RuntimeError(
+            'SCAN UNIT 8 ACCOUNT INVALID'
+        )
+
+    # UNIVERSAL SYMBOL SWITCHING
+
+    symbol_decision = scan_reconcile_symbol(
+        config,
+        account
+    )
+
+    if symbol_decision['changed']:
+
+        scan_refresh_active_pair(config)
+
+        print(
+            'SCAN SYMBOL CHANGED =',
+            symbol_decision['market_symbol'],
+            flush=True
+        )
+
+        print(
+            'SCAN NEW SYMBOL REQUIRES FRESH DATA',
+            flush=True
+        )
+
+        return scan_idle_unit12_result(
+            'SYMBOL_CHANGED_REFRESH_NEXT_SCAN'
+        )
+
+    # TP NET ROI CONFIGURATION
+
+    tp_decision = unit_8_tp_net_roi_control(
+        config,
+        account,
+        market
+    )
+
+    print(
+        'SCAN TP NET ROI STATUS =',
+        tp_decision.get('status'),
+        flush=True
+    )
+
+    print(
+        'SCAN TP NET ROI ELIGIBLE =',
+        tp_decision.get('eligible'),
+        flush=True
+    )
+
+    # INITIAL ENTRY MARGIN CONFIGURATION
+
+    margin_decision = unit_8_entry_margin_control(
+        config,
+        account,
+        market
+    )
+
+    print(
+        'SCAN ENTRY MARGIN STATUS =',
+        margin_decision.get('status'),
+        flush=True
+    )
+
+    print(
+        'SCAN UNIT 12 ENTRY ELIGIBLE =',
+        margin_decision.get('eligible'),
+        flush=True
+    )
+
+    # ENTRY ELIGIBILITY ONLY
+    # POSITION MANAGEMENT REMAINS INDEPENDENT
+
+    if not symbol_decision['requested_active']:
+
+        return scan_idle_unit12_result(
+            'SYMBOL_REQUEST_'
+            + str(symbol_decision['status'])
+        )
+
+    if tp_decision.get('eligible') is not True:
+
+        return scan_idle_unit12_result(
+            'TP_NET_ROI_'
+            + str(tp_decision.get('status'))
+        )
+
+    if margin_decision.get('eligible') is not True:
+
+        return scan_idle_unit12_result(
+            'ENTRY_MARGIN_'
+            + str(margin_decision.get('status'))
+        )
+
+    # REFRESH SIZING WITH ACCEPTED CONFIGURATION
+
+    sizing = fresh_reconstruction_unit_7(
+        config,
+        execution
+    )
+
+    account = fresh_reconstruction_unit_8(
+        config,
+        sizing,
+        market
+    )
+
+    if not isinstance(account, dict):
+
+        raise RuntimeError(
+            'SCAN REFRESHED ACCOUNT INVALID'
+        )
+
+    # UNIT 9: ENTRY PREPARATION
+
+    entry = fresh_reconstruction_unit_9(
+        config,
+        account
+    )
+
+    # UNIT 10: EXECUTION BOUNDARY
+
+    boundary = fresh_unit_10_hybrid_adapter(
+        config,
+        entry
+    )
+
+    # UNIT 11: ORDER PAYLOAD
+
+    prepared = fresh_unit_11_hybrid_adapter(
+        config,
+        boundary
+    )
+
+    # UNIT 12: DEMO ENTRY EXECUTION
+
+    submission = (
+        fresh_unit_12_hybrid_execution_adapter(
+            config,
+            prepared
+        )
+    )
+
+    if not isinstance(submission, dict):
+
+        raise RuntimeError(
+            'SCAN UNIT 12 RESULT INVALID'
+        )
+
+    return submission
+
+
+# ============================================================
+# UNIT 13 CONFIRMED TP NOTIFICATIONS
+# PERSISTENT UNIT 15 NOTIFICATION QUEUE
+# ============================================================
+
+def scan_queue_unit13_notifications(unit13):
+
+    outcomes = unit13.get(
+        'position_results',
+        []
+    )
+
+    if not outcomes:
+
+        outcomes = [unit13]
+
+    queued = 0
+
+    for outcome in outcomes:
+
+        if not isinstance(outcome, dict):
+            continue
+
+        symbol = outcome.get('symbol')
+
+        side = outcome.get('position_side')
+
+        action = outcome.get('tp_action')
+
+        if not isinstance(action, dict):
+            continue
+
+        stage = str(
+            action.get('stage', '')
+        ).upper()
+
+        if stage not in ('TP1', 'TP2'):
+            continue
+
+        filled = scan_decimal(
+            action.get('filled_quantity', '0')
+        )
+
+        if filled <= 0:
+            continue
+
+        order_id = (
+            action.get('order_id')
+            or action.get('client_id')
+        )
+
+        if not order_id:
+            continue
+
+        status = str(
+            action.get('status', '')
+        ).upper()
+
+        notification_id = (
+            'UNIT13:'
+            + str(symbol)
+            + ':'
+            + str(side)
+            + ':'
+            + stage
+            + ':'
+            + str(order_id)
+            + ':'
+            + scan_config_amount(filled)
+        )
+
+        message = (
+            'WEEX DEMO TP EXECUTION\n'
+            f'Symbol: {symbol}\n'
+            f'Position: {side}\n'
+            f'Stage: {stage}\n'
+            'Confirmed filled quantity: '
+            f'{scan_config_amount(filled)}\n'
+            f'Order ID: {order_id}\n'
+            f'Exchange status: {status}'
+        )
+
+        unit15_queue_notification(
+            notification_id,
+            message
+        )
+
+        queued += 1
+
+    return queued
+
+
+# ============================================================
+# INDEPENDENT POSITION MANAGEMENT
+# UNIT 13 -> UNIT 14 -> UNIT 15
+# ============================================================
+
+def scan_manage_position(unit12_result):
+
+    global FRESH_RECONSTRUCTION_UNIT_12_RESULT
+    global FRESH_RECONSTRUCTION_UNIT_13_RESULT
+    global FRESH_RECONSTRUCTION_UNIT_14_RESULT
+    global FRESH_RECONSTRUCTION_UNIT_15_RESULT
+
+    config = FRESH_RECONSTRUCTION_CONFIG
+
+    FRESH_RECONSTRUCTION_UNIT_12_RESULT = (
+        unit12_result
+    )
+
+    # ========================================================
+    # UNIT 13: TP EXECUTION
+    # ========================================================
+
+    try:
+
+        unit13 = fresh_unit_13_hybrid_adapter(
+            config,
+            unit12_result
+        )
+
+        if not isinstance(unit13, dict):
+
+            raise RuntimeError(
+                'UNIT13_RESULT_INVALID'
+            )
+
+    except Exception as exc:
+
+        print(
+            'SCAN UNIT 13 ERROR =',
+            repr(exc),
+            flush=True
+        )
+
+        _scan_traceback.print_exc()
+
+        unit13 = unit_13_v4_base_result(
+            unit12_result,
+            'ERROR',
+            str(exc)
+        )
+
+        unit13['execution_error'] = str(exc)
+
+    FRESH_RECONSTRUCTION_UNIT_13_RESULT = unit13
+
+    print(
+        'SCAN UNIT 13 STATUS =',
+        unit13.get('status'),
+        flush=True
+    )
+
+    # ========================================================
+    # UNIT 14: POSITION PROTECTION AND RECOVERY
+    # H1 / H2 / R1 / R2 / B1-B5 / BE / TP3
+    # ========================================================
+
+    try:
+
+        unit14 = fresh_unit_14_hybrid_adapter(
+            config,
+            unit13
+        )
+
+        if not isinstance(unit14, dict):
+
+            raise RuntimeError(
+                'UNIT14_RESULT_INVALID'
+            )
+
+    except Exception as exc:
+
+        print(
+            'SCAN UNIT 14 ERROR =',
+            repr(exc),
+            flush=True
+        )
+
+        _scan_traceback.print_exc()
+
+        unit14 = unit_14_v3_result(unit13)
+
+        unit14.update({
+            'status': 'ERROR',
+            'execution_error': str(exc)
+        })
+
+    FRESH_RECONSTRUCTION_UNIT_14_RESULT = unit14
+
+    print(
+        'SCAN UNIT 14 STATUS =',
+        unit14.get('status'),
+        flush=True
+    )
+
+    # ========================================================
+    # TP EXECUTION NOTIFICATIONS
+    # ========================================================
+
+    try:
+
+        tp_notifications = (
+            scan_queue_unit13_notifications(
+                unit13
+            )
+        )
+
+        print(
+            'SCAN UNIT 13 TP NOTIFICATIONS =',
+            tp_notifications,
+            flush=True
+        )
+
+    except Exception as exc:
+
+        print(
+            'SCAN UNIT 13 NOTIFICATION ERROR =',
+            repr(exc),
+            flush=True
+        )
+
+    # ========================================================
+    # UNIT 15: REPORTING HANDOVER
+    # ========================================================
+
+    try:
+
+        unit15 = fresh_unit_15_hybrid_adapter(
+            config,
+            unit14
+        )
+
+        if not isinstance(unit15, dict):
+
+            raise RuntimeError(
+                'UNIT15_RESULT_INVALID'
+            )
+
+    except Exception as exc:
+
+        print(
+            'SCAN UNIT 15 HANDOVER ERROR =',
+            repr(exc),
+            flush=True
+        )
+
+        _scan_traceback.print_exc()
+
+        unit15 = {
+            'unit': 15,
+            'status': 'HANDOVER_ERROR',
+            'errors': [str(exc)],
+            'exchange_write': False
+        }
+
+    FRESH_RECONSTRUCTION_UNIT_15_RESULT = unit15
+
+    print(
+        'SCAN UNIT 15 STATUS =',
+        unit15.get('status'),
+        flush=True
+    )
+
+    print(
+        'SCAN UNIT 15 HANDOVER =',
+        unit15.get('notification_result', {}),
+        flush=True
+    )
+
+    print(
+        'SCAN UNIT 15 ERRORS =',
+        unit15.get('errors', []),
+        flush=True
+    )
+
+    return unit13, unit14
+
+
+# ============================================================
+# INDEPENDENT MANAGEMENT MARKET REFRESH
+# ============================================================
+
+def scan_management_market_refresh():
+
+    config = FRESH_RECONSTRUCTION_CONFIG
+
+    active_market = str(
+        config['exchange']['market_symbol']
+    ).upper()
+
+    try:
+
+        market, analysis = (
+            scan_refresh_market_analysis(config)
+        )
+
+        print(
+            'SCAN MANAGEMENT ATR REFRESH = PASS',
+            flush=True
+        )
+
+        return True
+
+    except Exception as exc:
+
+        print(
+            'SCAN MANAGEMENT ATR REFRESH = FAILED',
+            flush=True
+        )
+
+        print(
+            'SCAN MANAGEMENT ATR ERROR =',
+            repr(exc),
+            flush=True
+        )
+
+        print(
+            'SCAN MANAGEMENT ATR SYMBOL =',
+            SCAN_LAST_ATR_SYMBOL,
+            flush=True
+        )
+
+        print(
+            'SCAN MANAGEMENT ACTIVE SYMBOL =',
+            active_market,
+            flush=True
+        )
+
+        return False
+
+
+# ============================================================
+# REPORTING STATUS
+# DIAGNOSTIC ONLY
+# ============================================================
+
+def scan_reporting_status():
+
+    result = globals().get(
+        'FRESH_RECONSTRUCTION_UNIT_15_RESULT',
+        {}
+    )
+
+    if not isinstance(result, dict):
+        return False
+
+    if scan_result_has_error(result):
+        return False
+
+    if result.get('errors'):
+        return False
+
+    return True
+
+
+# ============================================================
+# MANUAL DEMO CONTROLLER INTERFACE
+# ORIGINAL V4 INTERFACE
+# ============================================================
+
+def scan_manual_position_control():
+
+    control_mode = _scan_os.getenv(
+        'DEMO_POSITION_CONTROL',
+        'OFF'
+    ).strip().upper()
+
+    if control_mode == 'OFF':
+
+        return {
+            'active': False,
+            'status': 'OFF'
+        }
+
+    try:
+
+        result = dpc_process()
+
+        print(
+            'SCAN DEMO CONTROL STATUS =',
+            result,
+            flush=True
+        )
+
+        return {
+            'active': True,
+            'status': 'MANUAL_CONTROL',
+            'result': result
+        }
+
+    except Exception as exc:
+
+        print(
+            'SCAN DEMO CONTROL ERROR =',
+            repr(exc),
+            flush=True
+        )
+
+        _scan_traceback.print_exc()
+
+        return {
+            'active': True,
+            'status': 'MANUAL_CONTROL_ERROR',
+            'error': str(exc)
+        }
+
+
+# ============================================================
+# COMPLETE CONTINUOUS SCAN CYCLE
+# ============================================================
+
+def scan_one_cycle():
+
+    global SCAN_NUMBER
+    global SCAN_LAST_STATUS
+    global SCAN_LAST_MANAGEMENT_SUCCESS
+
+    if not SCAN_LOCK.acquire(blocking=False):
+
+        print(
+            'SCAN ALREADY RUNNING',
+            flush=True
+        )
+
+        return
+
+    entry_ok = False
+    management_ok = False
+    reporting_ok = False
+
+    SCAN_LAST_STATUS = 'RUNNING'
+
+    try:
+
+        SCAN_NUMBER += 1
+
+        now = _SCAN_DT.now(SCAN_TZ)
+
+        print('=' * 80, flush=True)
+
+        print(
+            'CONTINUOUS SCAN NUMBER =',
+            SCAN_NUMBER,
+            flush=True
+        )
+
+        print(
+            'SCAN TIME WAT =',
+            now.isoformat(),
+            flush=True
+        )
+
+        print(
+            'SCAN BOT_MODE =',
+            _scan_os.getenv(
+                'BOT_MODE',
+                'PAUSE'
+            ),
+            flush=True
+        )
+
+        # ====================================================
+        # MANUAL CONTROLLER PRIORITY
+        # ====================================================
+
+        manual = scan_manual_position_control()
+
+        if manual['active']:
+
+            SCAN_LAST_STATUS = manual['status']
+
+            return
+
+        # ====================================================
+        # NEW ENTRY PIPELINE
+        # ====================================================
+
+        submission = scan_idle_unit12_result(
+            'ENTRY_NOT_ATTEMPTED'
+        )
+
+        try:
+
+            submission = (
+                scan_refresh_entry_pipeline()
+            )
+
+            entry_ok = not scan_result_has_error(
+                submission
+            )
+
+            print(
+                'SCAN UNIT 12 STATUS =',
+                submission.get('status'),
+                flush=True
+            )
+
+            print(
+                'SCAN UNIT 12 REASON =',
+                submission.get('skip_reason'),
+                flush=True
+            )
+
+        except Exception as exc:
+
+            print(
+                'SCAN ENTRY PIPELINE ERROR =',
+                repr(exc),
+                flush=True
+            )
+
+            _scan_traceback.print_exc()
+
+            submission = scan_error_unit12_result(
+                str(exc)
+            )
+
+        # ====================================================
+        # REFRESH MANAGEMENT DATA WHEN NECESSARY
+        # ====================================================
+
+        if (
+            not entry_ok
+
+            or SCAN_LAST_ATR_SYMBOL != str(
+                FRESH_RECONSTRUCTION_CONFIG[
+                    'exchange'
+                ]['market_symbol']
+            ).upper()
+        ):
+
+            try:
+
+                scan_management_market_refresh()
+
+            except Exception as exc:
+
+                print(
+                    'SCAN MANAGEMENT REFRESH ERROR =',
+                    repr(exc),
+                    flush=True
+                )
+
+        # ====================================================
+        # EXISTING AND NEW POSITION MANAGEMENT
+        # INDEPENDENT OF ENTRY PIPELINE SUCCESS
+        # ====================================================
+
+        try:
+
+            unit13, unit14 = (
+                scan_manage_position(submission)
+            )
+
+            unit13_error = scan_result_has_error(
+                unit13
+            )
+
+            unit14_error = scan_result_has_error(
+                unit14
+            )
+
+            management_ok = not (
+                unit13_error or unit14_error
+            )
+
+            if management_ok:
+
+                SCAN_LAST_MANAGEMENT_SUCCESS = (
+                    _scan_time.time()
+                )
+
+            print(
+                'SCAN UNIT 13 MANAGEMENT ERROR =',
+                unit13_error,
+                flush=True
+            )
+
+            print(
+                'SCAN UNIT 14 MANAGEMENT ERROR =',
+                unit14_error,
+                flush=True
+            )
+
+        except Exception as exc:
+
+            management_ok = False
+
+            print(
+                'SCAN POSITION MANAGEMENT ERROR =',
+                repr(exc),
+                flush=True
+            )
+
+            _scan_traceback.print_exc()
+
+        # ====================================================
+        # REPORTING DIAGNOSTICS
+        # ====================================================
+
+        reporting_ok = scan_reporting_status()
+
+        # ====================================================
+        # FINAL SCAN STATUS
+        # ====================================================
+
+        if entry_ok and management_ok:
+
+            SCAN_LAST_STATUS = (
+                'PASS'
+                if reporting_ok
+                else 'PASS_REPORTING_ERROR'
+            )
+
+        elif management_ok:
+
+            SCAN_LAST_STATUS = (
+                'MANAGEMENT_ONLY'
+                if reporting_ok
+                else 'MANAGEMENT_ONLY_REPORTING_ERROR'
+            )
+
+        elif entry_ok:
+
+            SCAN_LAST_STATUS = (
+                'POSITION_MANAGEMENT_ERROR'
+            )
+
+        else:
+
+            SCAN_LAST_STATUS = (
+                'ENTRY_AND_MANAGEMENT_ERROR'
+            )
+
+        print(
+            'SCAN ENTRY PIPELINE SUCCESS =',
+            entry_ok,
+            flush=True
+        )
+
+        print(
+            'SCAN MANAGEMENT SUCCESS =',
+            management_ok,
+            flush=True
+        )
+
+        print(
+            'SCAN REPORTING SUCCESS =',
+            reporting_ok,
+            flush=True
+        )
+
+    except Exception as exc:
+
+        SCAN_LAST_STATUS = 'SCAN_EXECUTION_ERROR'
+
+        print(
+            'SCAN EXECUTION ERROR =',
+            repr(exc),
+            flush=True
+        )
+
+        _scan_traceback.print_exc()
+
+    finally:
+
+        try:
+
+            scan_flush_configuration_notifications()
+
+        finally:
+
+            SCAN_LOCK.release()
+
+        print(
+            'SCAN FINAL STATUS =',
+            SCAN_LAST_STATUS,
+            flush=True
+        )
+
+        print(
+            'SCAN EXCHANGE ENVIRONMENT = DEMO',
+            flush=True
+        )
+
+        print(
+            'SCAN CONTINUES = TRUE',
+            flush=True
+        )
+
+
+# ============================================================
+# OFFLINE VALIDATION FUNCTION
+# NOT AUTOMATICALLY EXECUTED AT STARTUP
+# ============================================================
+
+def scan_validation_v3():
+
+    tests = {}
+
+    tests['NEGATIVE_PRECISION'] = (
+        scan_precision_step(-1, 'TEST')
+        == Decimal('10')
+    )
+
+    tests['ZERO_PRECISION'] = (
+        scan_precision_step(0, 'TEST')
+        == Decimal('1')
+    )
+
+    tests['POSITIVE_PRECISION'] = (
+        scan_precision_step(3, 'TEST')
+        == Decimal('0.001')
+    )
+
+    tests['FRACTIONAL_QUANTITY'] = (
+        scan_floor('6.5', '0.5')
+        == Decimal('6.5')
+    )
+
+    tp = scan_parse_tp_roi(
+        'TP1:20,TP2:40'
+    )
+
+    tests['TP_CONFIGURATION'] = (
+        tp['TP1'] == Decimal('20')
+        and tp['TP2'] == Decimal('40')
+    )
+
+    idle = scan_idle_unit12_result('TEST')
+
+    error = scan_error_unit12_result('TEST')
+
+    tests['IDLE_NOT_ERROR'] = (
+        not scan_result_has_error(idle)
+    )
+
+    tests['ERROR_DETECTION'] = (
+        scan_result_has_error(error)
+    )
+
+    try:
+
+        db = scan_configuration_db()
+
+        db.close()
+
+        tests['CONFIGURATION_SQLITE'] = True
+
+    except Exception:
+
+        tests['CONFIGURATION_SQLITE'] = False
+
+    interfaces = (
+        'fresh_reconstruction_unit_3',
+        'fresh_reconstruction_unit_4',
+        'fresh_reconstruction_unit_5',
+        'fresh_reconstruction_unit_6',
+        'fresh_reconstruction_unit_7',
+        'fresh_reconstruction_unit_8',
+        'fresh_reconstruction_unit_9',
+        'fresh_unit_10_hybrid_adapter',
+        'fresh_unit_11_hybrid_adapter',
+        'fresh_unit_12_hybrid_execution_adapter',
+        'fresh_unit_13_hybrid_adapter',
+        'fresh_unit_14_hybrid_adapter',
+        'fresh_unit_15_hybrid_adapter',
+        'unit_8_symbol_switch',
+        'unit_8_symbol_telegram_flush'
+    )
+
+    for name in interfaces:
+
+        tests[name] = callable(
+            globals().get(name)
+        )
+
+    for name, passed in tests.items():
+
+        print(
+            'SCAN TEST:',
+            name,
+            '=',
+            'PASS' if passed else 'FAIL',
+            flush=True
+        )
+
+    passed = sum(
+        bool(value)
+        for value in tests.values()
+    )
+
+    failed = len(tests) - passed
+
+    print(
+        'SCAN VALIDATION TESTS PASSED =',
+        passed,
+        flush=True
+    )
+
+    print(
+        'SCAN VALIDATION TESTS FAILED =',
+        failed,
+        flush=True
+    )
+
+    print(
+        'SCAN VALIDATION RESULT =',
+        'PASS' if failed == 0 else 'FAIL',
+        flush=True
+    )
+
+    return failed == 0
+
+
+# ============================================================
+# CONTINUOUS SCAN SUPERVISOR
+# ============================================================
+
+def scan_forever():
+
+    print('=' * 80, flush=True)
+
+    print(
+        'CONTINUOUS SCAN CONTROLLER V4 STARTED',
+        flush=True
+    )
+
+    print(
+        'SCAN INTERVAL SECONDS =',
+        SCAN_INTERVAL_SECONDS,
+        flush=True
+    )
+
+    print(
+        'SCAN INITIAL_USDT CONTROLLER = V3',
+        flush=True
+    )
+
+    print(
+        'SCAN TP NET ROI CONTROLLER = V3',
+        flush=True
+    )
+
+    print(
+        'SCAN UNIVERSAL SYMBOL SWITCHING = ENABLED',
+        flush=True
+    )
+
+    print(
+        'SCAN FRESH ATR PUBLICATION = ENABLED',
+        flush=True
+    )
+
+    print(
+        'SCAN UNIT 13 = TP1 / TP2',
+        flush=True
+    )
+
+    print(
+        'SCAN UNIT 14 = H1 H2 R1 R2 B1-B5 BE TP3',
+        flush=True
+    )
+
+    print(
+        'SCAN UNIT 15 = CONTINUOUS HANDOVER',
+        flush=True
+    )
+
+    print(
+        'SCAN MANAGEMENT INDEPENDENT OF BOT_MODE',
+        flush=True
+    )
+
+    # RESTORE PREVIOUSLY ACCEPTED CONFIGURATION
+
+    try:
+
+        scan_restore_accepted_configuration(
+            FRESH_RECONSTRUCTION_CONFIG
+        )
+
+    except Exception as exc:
+
+        print(
+            'SCAN CONFIGURATION RESTORE ERROR =',
+            repr(exc),
+            flush=True
+        )
+
+    scan_flush_configuration_notifications()
+
+    print('=' * 80, flush=True)
+
+    # ========================================================
+    # CONTINUOUS EXECUTION
+    # ========================================================
+
+    while True:
+
+        started = _scan_time.monotonic()
+
+        try:
+
+            scan_one_cycle()
+
+        except Exception as exc:
+
+            print(
+                'SCAN SUPERVISOR ERROR =',
+                repr(exc),
+                flush=True
+            )
+
+            _scan_traceback.print_exc()
+
+        elapsed = (
+            _scan_time.monotonic() - started
+        )
+
+        sleep_for = max(
+            5.0,
+            SCAN_INTERVAL_SECONDS - elapsed
+        )
+
+        print(
+            'SCAN ELAPSED SECONDS =',
+            round(elapsed, 2),
+            flush=True
+        )
+
+        print(
+            'SCAN NEXT SLEEP SECONDS =',
+            round(sleep_for, 2),
+            flush=True
+        )
+
+        _scan_time.sleep(sleep_for)
+
+
+# ============================================================
+# END COMPLETE CONTINUOUS SCAN CONTROLLER V4
+# END PART 3 OF 3
+# ZERO INDENTATION
+# =============================================================
+
+
+
+# ============================================================
+# WEEX DEMO POSITION CONTROLLER V2
+# COMPLETE REPLACEMENT
+# ZERO INDENTATION
+#
+# COMPATIBLE WITH:
+# UNIT 13 V6
+# UNIT 14 V4
+# UNIT 15 V6
+# CONTINUOUS SCAN V3
+#
+# UNIVERSAL SYMBOL PRECISION
+# PERSISTENT SQLITE RECONCILIATION
+# INDEPENDENT LONG AND SHORT CLOSING
+# ============================================================
+
+import os as _dpc_os
+import json as _dpc_json
+import time as _dpc_time
+import sqlite3 as _dpc_sql
+import hashlib as _dpc_hashlib
+import uuid as _dpc_uuid
+
+from decimal import Decimal as _DPC_D
+from decimal import ROUND_DOWN as _DPC_ROUND_DOWN
+
+
+# ============================================================
+# PERSISTENT DATABASE
+# ============================================================
+
+_DPC_JOURNAL_DIR = (
+    "/var/data/demo_position_control"
+)
+
+_DPC_DB_PATH = _dpc_os.path.join(
+    _DPC_JOURNAL_DIR,
+    "manual_execution_v2.sqlite3",
+)
+
+
+# ============================================================
+# EXISTING RENDER ENVIRONMENT INTERFACE
+# ============================================================
+
+def dpc_setting(name, default=""):
+
+    return _dpc_os.getenv(
+        name,
+        default,
+    ).strip()
+
+
+# ============================================================
+# DECIMAL HELPERS
+# ============================================================
+
+def dpc_decimal(value):
+
+    number = _DPC_D(str(value))
+
+    if not number.is_finite():
+
+        raise ValueError(
+            "DPC_INVALID_DECIMAL"
+        )
+
+    return number
+
+
+def dpc_amount(value):
+
+    return format(
+        dpc_decimal(value).normalize(),
+        "f",
+    )
+
+
+def dpc_now_ms():
+
+    return int(
+        _dpc_time.time() * 1000
+    )
+
+
+# ============================================================
+# ACTIVE SYMBOL INTERFACE
+# ============================================================
+
+def dpc_symbols():
+
+    market, demo = (
+        unit_13_14_active_symbols()
+    )
+
+    return (
+        str(market).upper(),
+        str(demo).upper(),
+    )
+
+
+# ============================================================
+# EXCHANGE POSITION RETRIEVAL
+# ============================================================
+
+def dpc_positions():
+
+    positions = unit_14_v3_positions()
+
+    if not isinstance(
+        positions,
+        dict,
+    ):
+
+        raise RuntimeError(
+            "DPC_INVALID_POSITION_RESPONSE"
+        )
+
+    return positions
+
+
+# ============================================================
+# CURRENT EXCHANGE CONTRACT SPECIFICATIONS
+# ============================================================
+
+def dpc_contract_details():
+
+    config = FRESH_RECONSTRUCTION_CONFIG
+
+    market, demo = dpc_symbols()
+
+    loaded = (
+        unit_9_load_symbol_specifications(
+            config,
+            market,
+        )
+    )
+
+    if loaded is not True:
+
+        raise RuntimeError(
+            "DPC_CONTRACT_SPECS_UNAVAILABLE"
+        )
+
+    contract = scan_contract_details(
+        config
+    )
+
+    return {
+        "market_symbol":
+            market,
+
+        "demo_symbol":
+            demo,
+
+        "quantity_step":
+            dpc_decimal(
+                contract["quantity_step"]
+            ),
+
+        "minimum_quantity":
+            dpc_decimal(
+                contract["minimum_quantity"]
+            ),
+
+        "contract_multiplier":
+            dpc_decimal(
+                contract["contract_multiplier"]
+            ),
+    }
+
+
+# ============================================================
+# POSITION ENTRY PRICE
+# ============================================================
+
+def dpc_entry_price(position):
+
+    for key in (
+        "avgPrice",
+        "entryPrice",
+        "openPriceAvg",
+    ):
+
+        raw = position.get(key)
+
+        if raw is not None:
+
+            try:
+
+                value = dpc_decimal(raw)
+
+                if value > 0:
+
+                    return value
+
+            except Exception:
+
+                continue
+
+    size = dpc_decimal(
+        position.get("size", "0")
+    )
+
+    open_value = dpc_decimal(
+        position.get("openValue", "0")
+    )
+
+    if size > 0 and open_value > 0:
+
+        return open_value / size
+
+    return None
+
+
+# ============================================================
+# POSITION INSPECTION
+# ============================================================
+
+def dpc_inspect():
+
+    positions = dpc_positions()
+
+    market, demo = dpc_symbols()
+
+    mark = dpc_decimal(
+        unit_14_v3_mark()
+    )
+
+    precision = (
+        FRESH_RECONSTRUCTION_CONFIG.get(
+            "market_precision",
+            {},
+        )
+    )
+
+    multiplier = None
+
+    if (
+        precision.get(
+            "specifications_symbol"
+        ) == market
+
+        and precision.get(
+            "symbol_specifications_confirmed"
+        ) is True
+    ):
+
+        multiplier = dpc_decimal(
+            precision.get(
+                "contract_multiplier",
+                1,
+            )
+        )
+
+    print("=" * 80, flush=True)
+
+    print(
+        "DEMO POSITION CONTROLLER = INSPECT",
+        flush=True,
+    )
+
+    print(
+        "DEMO MARKET SYMBOL =",
+        market,
+        flush=True,
+    )
+
+    print(
+        "DEMO ORDER SYMBOL =",
+        demo,
+        flush=True,
+    )
+
+    print(
+        "DEMO MARK PRICE =",
+        mark,
+        flush=True,
+    )
+
+    print(
+        "DEMO OPEN POSITIONS =",
+        len(positions),
+        flush=True,
+    )
+
+    for side, position in positions.items():
+
+        size = dpc_decimal(
+            position["size"]
+        )
+
+        entry = dpc_entry_price(
+            position
+        )
+
+        leverage = position.get(
+            "leverage",
+            "UNAVAILABLE",
+        )
+
+        liquidation = position.get(
+            "liquidationPrice",
+
+            position.get(
+                "liqPrice",
+                "UNAVAILABLE",
+            ),
+        )
+
+        pnl = None
+
+        if (
+            entry is not None
+            and multiplier is not None
+        ):
+
+            if side == "LONG":
+
+                pnl = (
+                    mark - entry
+                ) * size * multiplier
+
+            elif side == "SHORT":
+
+                pnl = (
+                    entry - mark
+                ) * size * multiplier
+
+        print("-" * 60, flush=True)
+
+        print(
+            "POSITION SIDE =",
+            side,
+            flush=True,
+        )
+
+        print(
+            "POSITION SIZE =",
+            size,
+            flush=True,
+        )
+
+        print(
+            "ENTRY PRICE =",
+            entry,
+            flush=True,
+        )
+
+        print(
+            "MARK PRICE =",
+            mark,
+            flush=True,
+        )
+
+        print(
+            "LEVERAGE =",
+            leverage,
+            flush=True,
+        )
+
+        print(
+            "LIQUIDATION PRICE =",
+            liquidation,
+            flush=True,
+        )
+
+        print(
+            "ESTIMATED UNREALIZED PNL =",
+
+            pnl
+            if pnl is not None
+            else "UNAVAILABLE",
+
+            flush=True,
+        )
+
+        print(
+            "PNL EXCLUDES FEES AND FUNDING",
+            flush=True,
+        )
+
+    print("=" * 80, flush=True)
+
+    return positions
+
+
+# ============================================================
+# SQLITE MANUAL EXECUTION DATABASE
+# EXISTING JSON JOURNAL FILES ARE PRESERVED
+# ============================================================
+
+def dpc_db():
+
+    _dpc_os.makedirs(
+        _DPC_JOURNAL_DIR,
+        exist_ok=True,
+    )
+
+    db = _dpc_sql.connect(
+        _DPC_DB_PATH,
+        timeout=30,
+        isolation_level=None,
+    )
+
+    db.row_factory = _dpc_sql.Row
+
+    db.execute(
+        "PRAGMA journal_mode=WAL"
+    )
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS
+        dpc_commands_v2 (
+            command_key TEXT PRIMARY KEY,
+            command_id TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            position_side TEXT NOT NULL,
+            position_identity TEXT NOT NULL,
+            original_quantity TEXT NOT NULL,
+            state TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+    """)
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS
+        dpc_orders_v2 (
+            client_id TEXT PRIMARY KEY,
+            command_key TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            position_side TEXT NOT NULL,
+            quantity TEXT NOT NULL,
+            confirmed_filled TEXT NOT NULL DEFAULT '0',
+            exchange_order_id TEXT,
+            state TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+    """)
+
+    db.execute("""
+        CREATE INDEX IF NOT EXISTS
+        dpc_order_command_index_v2
+        ON dpc_orders_v2 (
+            command_key
+        )
+    """)
+
+    return db
+
+
+# ============================================================
+# COMMAND IDENTITY
+# SEPARATE LONG AND SHORT COMMAND RECORDS
+# ============================================================
+
+def dpc_command_key(
+    command_id,
+    symbol,
+    side,
+):
+
+    raw = (
+        str(command_id)
+
+        + "|"
+
+        + str(symbol)
+
+        + "|"
+
+        + str(side)
+    )
+
+    return _dpc_hashlib.sha256(
+        raw.encode("utf-8")
+    ).hexdigest()
+
+
+# ============================================================
+# POSITION IDENTITY
+# ============================================================
+
+def dpc_position_identity(position):
+
+    return unit_13_cycle_id(
+        position
+    )
+
+
+# ============================================================
+# LEGACY COMMAND JOURNAL INSPECTION
+# ============================================================
+
+def dpc_legacy_command_exists(
+    command_id,
+):
+
+    digest = _dpc_hashlib.sha256(
+        command_id.encode("utf-8")
+    ).hexdigest()
+
+    path = _dpc_os.path.join(
+        _DPC_JOURNAL_DIR,
+        digest + ".json",
+    )
+
+    return _dpc_os.path.isfile(
+        path
+    )
+
+
+# ============================================================
+# READ EXISTING COMMAND
+# ============================================================
+
+def dpc_read_command(command_key):
+
+    db = dpc_db()
+
+    try:
+
+        row = db.execute("""
+            SELECT *
+            FROM dpc_commands_v2
+            WHERE command_key = ?
+        """, (
+            command_key,
+        )).fetchone()
+
+        return (
+            dict(row)
+            if row is not None
+            else None
+        )
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# REGISTER MANUAL CLOSE COMMAND
+# ============================================================
+
+def dpc_command_claim(
+    command_id,
+    symbol,
+    side,
+    position,
+):
+
+    command_key = dpc_command_key(
+        command_id,
+        symbol,
+        side,
+    )
+
+    identity = dpc_position_identity(
+        position
+    )
+
+    quantity = dpc_decimal(
+        position["size"]
+    )
+
+    now = dpc_now_ms()
+
+    db = dpc_db()
+
+    try:
+
+        db.execute("""
+            INSERT OR IGNORE INTO
+            dpc_commands_v2 (
+                command_key,
+                command_id,
+                symbol,
+                position_side,
+                position_identity,
+                original_quantity,
+                state,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            command_key,
+
+            command_id,
+
+            symbol,
+
+            side,
+
+            identity,
+
+            str(quantity),
+
+            "ACTIVE",
+
+            now,
+
+            now,
+        ))
+
+    finally:
+
+        db.close()
+
+    return dpc_read_command(
+        command_key
+    )
+
+
+# ============================================================
+# UPDATE COMMAND STATE
+# ============================================================
+
+def dpc_update_command(
+    command_key,
+    state,
+):
+
+    db = dpc_db()
+
+    try:
+
+        db.execute("""
+            UPDATE dpc_commands_v2
+            SET
+                state = ?,
+                updated_at = ?
+            WHERE command_key = ?
+        """, (
+            state,
+
+            dpc_now_ms(),
+
+            command_key,
+        ))
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# READ COMMAND ORDER ATTEMPTS
+# ============================================================
+
+def dpc_read_orders(command_key):
+
+    db = dpc_db()
+
+    try:
+
+        rows = db.execute("""
+            SELECT *
+            FROM dpc_orders_v2
+            WHERE command_key = ?
+            ORDER BY created_at
+        """, (
+            command_key,
+        )).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# TERMINAL EXCHANGE ORDER STATES
+# ============================================================
+
+def dpc_terminal(state):
+
+    return str(state).upper() in (
+        "FILLED",
+        "CANCELED",
+        "CANCELLED",
+        "REJECTED",
+        "EXPIRED",
+    )
+
+
+# ============================================================
+# ATOMIC ORDER CLAIM
+# ONLY ONE UNRESOLVED ATTEMPT PER COMMAND
+# ============================================================
+
+def dpc_order_claim(
+    command,
+    quantity,
+):
+
+    db = dpc_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        rows = db.execute("""
+            SELECT state
+            FROM dpc_orders_v2
+            WHERE command_key = ?
+        """, (
+            command["command_key"],
+        )).fetchall()
+
+        for row in rows:
+
+            if not dpc_terminal(
+                row["state"]
+            ):
+
+                db.execute("ROLLBACK")
+
+                return None
+
+        client_id = (
+            "DPC-"
+            + _dpc_uuid.uuid4().hex[:24]
+        )
+
+        now = dpc_now_ms()
+
+        db.execute("""
+            INSERT INTO dpc_orders_v2 (
+                client_id,
+                command_key,
+                symbol,
+                position_side,
+                quantity,
+                confirmed_filled,
+                state,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            client_id,
+
+            command["command_key"],
+
+            command["symbol"],
+
+            command["position_side"],
+
+            str(quantity),
+
+            "0",
+
+            "SUBMITTING",
+
+            now,
+
+            now,
+        ))
+
+        db.execute("COMMIT")
+
+        return client_id
+
+    except Exception:
+
+        if db.in_transaction:
+
+            db.execute("ROLLBACK")
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# UPDATE ORDER ATTEMPT
+# PRESERVE CONFIRMED FILLED QUANTITY
+# ============================================================
+
+def dpc_update_order(
+    client_id,
+    state,
+    exchange_order_id=None,
+    confirmed_filled=None,
+):
+
+    db = dpc_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        row = db.execute("""
+            SELECT *
+            FROM dpc_orders_v2
+            WHERE client_id = ?
+        """, (
+            client_id,
+        )).fetchone()
+
+        if row is None:
+
+            db.execute("ROLLBACK")
+
+            return False
+
+        previous_filled = dpc_decimal(
+            row["confirmed_filled"]
+        )
+
+        if confirmed_filled is None:
+
+            filled = previous_filled
+
+        else:
+
+            filled = max(
+                previous_filled,
+
+                dpc_decimal(
+                    confirmed_filled
+                ),
+            )
+
+        previous_id = row[
+            "exchange_order_id"
+        ]
+
+        if (
+            previous_id
+
+            and exchange_order_id
+
+            and str(previous_id)
+            != str(exchange_order_id)
+        ):
+
+            raise RuntimeError(
+                "DPC_EXCHANGE_ORDER_ID_CONFLICT"
+            )
+
+        order_id = (
+            exchange_order_id
+            or previous_id
+        )
+
+        if row["state"] == "FILLED":
+
+            state = "FILLED"
+
+        db.execute("""
+            UPDATE dpc_orders_v2
+            SET
+                state = ?,
+                confirmed_filled = ?,
+                exchange_order_id = ?,
+                updated_at = ?
+            WHERE client_id = ?
+        """, (
+            str(state).upper(),
+
+            str(filled),
+
+            order_id,
+
+            dpc_now_ms(),
+
+            client_id,
+        ))
+
+        db.execute("COMMIT")
+
+        return True
+
+    except Exception:
+
+        if db.in_transaction:
+
+            db.execute("ROLLBACK")
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# EXCHANGE ORDER HISTORY
+# ============================================================
+
+def dpc_history(symbol):
+
+    history = unit_14_v3_history(
+        demo_symbol=symbol,
+    )
+
+    if not isinstance(history, list):
+
+        raise RuntimeError(
+            "DPC_INVALID_HISTORY_RESPONSE"
+        )
+
+    return history
+
+
+# ============================================================
+# MATCH EXACT MANUAL CLOSE ORDER
+# ============================================================
+
+def dpc_match_order(
+    attempt,
+    history,
+):
+
+    matches = []
+
+    expected_side = (
+        "SELL"
+
+        if attempt["position_side"] == "LONG"
+
+        else "BUY"
+    )
+
+    for record in history:
+
+        if not isinstance(
+            record,
+            dict,
+        ):
+
+            continue
+
+        client_id = (
+            record.get("clientOrderId")
+
+            or record.get(
+                "newClientOrderId"
+            )
+        )
+
+        order_id = record.get(
+            "orderId"
+        )
+
+        client_match = (
+            client_id is not None
+
+            and str(client_id)
+            == attempt["client_id"]
+        )
+
+        exchange_match = (
+            attempt.get(
+                "exchange_order_id"
+            ) is not None
+
+            and order_id is not None
+
+            and str(order_id)
+            == str(
+                attempt["exchange_order_id"]
+            )
+        )
+
+        if not (
+            client_match
+            or exchange_match
+        ):
+
+            continue
+
+        if str(
+            record.get("symbol", "")
+        ).upper() != attempt["symbol"]:
+
+            continue
+
+        if str(
+            record.get(
+                "positionSide",
+                "",
+            )
+        ).upper() != attempt[
+            "position_side"
+        ]:
+
+            continue
+
+        if str(
+            record.get("side", "")
+        ).upper() != expected_side:
+
+            continue
+
+        matches.append(record)
+
+    if not matches:
+
+        return None
+
+    return max(
+        matches,
+
+        key=lambda record: (
+            dpc_decimal(
+                record.get(
+                    "executedQty",
+                    "0",
+                ) or "0"
+            ),
+
+            int(
+                record.get(
+                    "updateTime",
+                    0,
+                ) or 0
+            ),
+        ),
+    )
+
+
+# ============================================================
+# RECONCILE ALL ATTEMPTS FOR ONE COMMAND
+# ============================================================
+
+def dpc_reconcile_command(command):
+
+    attempts = dpc_read_orders(
+        command["command_key"]
+    )
+
+    if attempts:
+
+        history = dpc_history(
+            command["symbol"]
+        )
+
+        for attempt in attempts:
+
+            if dpc_terminal(
+                attempt["state"]
+            ):
+
+                continue
+
+            matched = dpc_match_order(
+                attempt,
+                history,
+            )
+
+            if matched is None:
+
+                continue
+
+            filled = dpc_decimal(
+                matched.get(
+                    "executedQty",
+                    "0",
+                ) or "0"
+            )
+
+            state = str(
+                matched.get(
+                    "status",
+                    attempt["state"],
+                )
+            ).upper()
+
+            dpc_update_order(
+                attempt["client_id"],
+
+                state,
+
+                matched.get("orderId"),
+
+                filled,
+            )
+
+    attempts = dpc_read_orders(
+        command["command_key"]
+    )
+
+    confirmed = sum(
+        (
+            dpc_decimal(
+                attempt[
+                    "confirmed_filled"
+                ]
+            )
+
+            for attempt in attempts
+        ),
+
+        _DPC_D("0"),
+    )
+
+    pending = any(
+        not dpc_terminal(
+            attempt["state"]
+        )
+
+        for attempt in attempts
+    )
+
+    original = dpc_decimal(
+        command["original_quantity"]
+    )
+
+    return {
+        "confirmed_filled":
+            confirmed,
+
+        "pending":
+            pending,
+
+        "original_quantity":
+            original,
+
+        "remaining_quantity":
+            max(
+                _DPC_D("0"),
+
+                original - confirmed,
+            ),
+
+        "attempts":
+            attempts,
+    }
+
+
+# ============================================================
+# MANUAL CLOSE NOTIFICATION
+# CONFIRMED EXECUTION ONLY
+# ============================================================
+
+def dpc_notify_completion(
+    command,
+    confirmed_quantity,
+):
+
+    notification_id = (
+        "DPC:"
+
+        + command["command_key"]
+
+        + ":"
+
+        + dpc_amount(
+            confirmed_quantity
+        )
+    )
+
+    message = (
+        "WEEX DEMO MANUAL CLOSE\n"
+
+        f"Symbol: {command['symbol']}\n"
+
+        f"Position: {command['position_side']}\n"
+
+        "Confirmed closed quantity: "
+
+        f"{dpc_amount(confirmed_quantity)}\n"
+
+        "Status: CLOSED_CONFIRMED"
+    )
+
+    try:
+
+        unit15_queue_notification(
+            notification_id,
+            message,
+        )
+
+    except Exception as exc:
+
+        print(
+            "DPC NOTIFICATION ERROR =",
+            repr(exc),
+            flush=True,
+        )
+
+
+# ============================================================
+# SUBMIT MANUAL MARKET CLOSE
+# REUSE UNIT 14 EXECUTION INTERFACE
+# ============================================================
+
+def dpc_submit_close(
+    command,
+    quantity,
+):
+
+    client_id = dpc_order_claim(
+        command,
+        quantity,
+    )
+
+    if client_id is None:
+
+        return "RECONCILIATION_PENDING"
+
+    print(
+        "DEMO CONTROL SUBMITTING CLOSE =",
+        command["position_side"],
+        flush=True,
+    )
+
+    print(
+        "DEMO CONTROL CLOSE QUANTITY =",
+        quantity,
+        flush=True,
+    )
+
+    print(
+        "DEMO CONTROL CLIENT ORDER ID =",
+        client_id,
+        flush=True,
+    )
+
+    try:
+
+        reply = unit_14_submit_close(
+            command["symbol"],
+
+            command["position_side"],
+
+            quantity,
+
+            client_id,
+        )
+
+    except Exception as exc:
+
+        dpc_update_order(
+            client_id,
+            "ACK_UNKNOWN",
+        )
+
+        print(
+            "DEMO CONTROL ACK UNKNOWN =",
+            repr(exc),
+            flush=True,
+        )
+
+        return "ACK_UNKNOWN"
+
+    print(
+        "DEMO CONTROL ORDER RESPONSE =",
+        reply,
+        flush=True,
+    )
+
+    if isinstance(reply, dict):
+
+        order_id = reply.get(
+            "orderId"
+        )
+
+        if order_id:
+
+            dpc_update_order(
+                client_id,
+
+                "ACKNOWLEDGED",
+
+                order_id,
+            )
+
+            return "ACKNOWLEDGED"
+
+        response_status = str(
+            reply.get(
+                "status",
+                "",
+            )
+        ).upper()
+
+        if response_status == "REJECTED":
+
+            dpc_update_order(
+                client_id,
+                "REJECTED",
+            )
+
+            return "REJECTED"
+
+    dpc_update_order(
+        client_id,
+        "ACK_UNKNOWN",
+    )
+
+    return "ACK_UNKNOWN"
+
+
+# ============================================================
+# COMPLETE MANUAL POSITION CLOSE
+# PERSISTENT RECONCILIATION AND PARTIAL FILL CONTINUATION
+# ============================================================
+
+def dpc_close(
+    side,
+    command_id,
+):
+
+    side = str(side).upper()
+
+    if side not in (
+        "LONG",
+        "SHORT",
+    ):
+
+        raise ValueError(
+            "DPC_INVALID_POSITION_SIDE"
+        )
+
+    market, symbol = dpc_symbols()
+
+    command_key = dpc_command_key(
+        command_id,
+        symbol,
+        side,
+    )
+
+    command = dpc_read_command(
+        command_key
+    )
+
+    # ========================================================
+    # PRESERVE COMPLETED COMMANDS
+    # DO NOT CLOSE A NEW POSITION WITH AN OLD COMMAND
+    # ========================================================
+
+    if command is not None:
+
+        if command["state"] in (
+            "CLOSED_CONFIRMED",
+            "POSITION_CHANGED",
+            "POSITION_ALREADY_FLAT",
+        ):
+
+            return command["state"]
+
+    # ========================================================
+    # LEGACY JOURNAL COMPATIBILITY
+    # OLD UNRESOLVED COMMANDS REQUIRE A NEW EXPLICIT ID
+    # ========================================================
+
+    if command is None:
+
+        if dpc_legacy_command_exists(
+            command_id
+        ):
+
+            return "LEGACY_COMMAND_REQUIRES_REVIEW"
+
+    positions = dpc_positions()
+
+    position = positions.get(
+        side
+    )
+
+    # ========================================================
+    # REGISTER NEW COMMAND
+    # ========================================================
+
+    if command is None:
+
+        if position is None:
+
+            return "NO_POSITION"
+
+        command = dpc_command_claim(
+            command_id,
+
+            symbol,
+
+            side,
+
+            position,
+        )
+
+    # ========================================================
+    # RECONCILE PREVIOUS ATTEMPTS
+    # ========================================================
+
+    reconciliation = (
+        dpc_reconcile_command(
+            command
+        )
+    )
+
+    confirmed = reconciliation[
+        "confirmed_filled"
+    ]
+
+    print(
+        "DEMO CONTROL CONFIRMED FILLED =",
+        confirmed,
+        flush=True,
+    )
+
+    print(
+        "DEMO CONTROL PENDING ORDER =",
+        reconciliation["pending"],
+        flush=True,
+    )
+
+    # ========================================================
+    # RE-READ EXCHANGE POSITION AFTER RECONCILIATION
+    # ========================================================
+
+    position = dpc_positions().get(
+        side
+    )
+
+    if position is None:
+
+        if (
+            not reconciliation["pending"]
+
+            and confirmed >= reconciliation[
+                "original_quantity"
+            ]
+        ):
+
+            dpc_update_command(
+                command_key,
+                "CLOSED_CONFIRMED",
+            )
+
+            dpc_notify_completion(
+                command,
+                confirmed,
+            )
+
+            return "CLOSED_CONFIRMED"
+
+        if reconciliation["pending"]:
+
+            return "FLAT_RECONCILIATION_PENDING"
+
+        dpc_update_command(
+            command_key,
+            "POSITION_ALREADY_FLAT",
+        )
+
+        return "POSITION_ALREADY_FLAT"
+
+    # ========================================================
+    # DO NOT REUSE COMMAND ON A DIFFERENT POSITION
+    # ========================================================
+
+    current_identity = (
+        dpc_position_identity(
+            position
+        )
+    )
+
+    if current_identity != command[
+        "position_identity"
+    ]:
+
+        if reconciliation["pending"]:
+
+            return "POSITION_CHANGED_RECONCILIATION_PENDING"
+
+        dpc_update_command(
+            command_key,
+            "POSITION_CHANGED",
+        )
+
+        return "POSITION_CHANGED"
+
+    # ========================================================
+    # UNKNOWN OR OPEN ORDER
+    # RECONCILE BEFORE ANOTHER SUBMISSION
+    # ========================================================
+
+    if reconciliation["pending"]:
+
+        return "RECONCILIATION_PENDING"
+
+    # ========================================================
+    # CURRENT CONTRACT QUANTITY PRECISION
+    # ========================================================
+
+    contract = dpc_contract_details()
+
+    step = contract[
+        "quantity_step"
+    ]
+
+    minimum = contract[
+        "minimum_quantity"
+    ]
+
+    current_size = dpc_decimal(
+        position["size"]
+    )
+
+    remaining_target = reconciliation[
+        "remaining_quantity"
+    ]
+
+    quantity = min(
+        current_size,
+        remaining_target,
+    )
+
+    quantity = (
+        quantity / step
+    ).to_integral_value(
+        rounding=_DPC_ROUND_DOWN
+    ) * step
+
+    if quantity <= 0:
+
+        return "TARGET_FILLED_POSITION_REMAINS"
+
+    if quantity < minimum:
+
+        print(
+            "DEMO CONTROL REMAINING QUANTITY =",
+            quantity,
+            flush=True,
+        )
+
+        print(
+            "DEMO CONTROL EXCHANGE MINIMUM =",
+            minimum,
+            flush=True,
+        )
+
+        return "BELOW_EXCHANGE_MINIMUM"
+
+    # ========================================================
+    # IMMEDIATE POSITION RECHECK
+    # ========================================================
+
+    latest = dpc_positions().get(
+        side
+    )
+
+    if latest is None:
+
+        return "POSITION_CHANGED"
+
+    if dpc_position_identity(
+        latest
+    ) != current_identity:
+
+        return "POSITION_CHANGED"
+
+    latest_size = dpc_decimal(
+        latest["size"]
+    )
+
+    if latest_size != current_size:
+
+        return "POSITION_SIZE_CHANGED"
+
+    # ========================================================
+    # EXECUTE REMAINING CLOSE QUANTITY
+    # ========================================================
+
+    submission = dpc_submit_close(
+        command,
+        quantity,
+    )
+
+    print(
+        "DEMO CONTROL SUBMISSION STATUS =",
+        submission,
+        flush=True,
+    )
+
+    # ========================================================
+    # IMMEDIATE EXCHANGE RECONCILIATION
+    # ========================================================
+
+    reconciliation = (
+        dpc_reconcile_command(
+            command
+        )
+    )
+
+    confirmed = reconciliation[
+        "confirmed_filled"
+    ]
+
+    remaining_position = (
+        dpc_positions().get(side)
+    )
+
+    if (
+        remaining_position is None
+
+        and not reconciliation["pending"]
+
+        and confirmed >= reconciliation[
+            "original_quantity"
+        ]
+    ):
+
+        dpc_update_command(
+            command_key,
+            "CLOSED_CONFIRMED",
+        )
+
+        dpc_notify_completion(
+            command,
+            confirmed,
+        )
+
+        return "CLOSED_CONFIRMED"
+
+    if reconciliation["pending"]:
+
+        return "RECONCILIATION_PENDING"
+
+    if remaining_position is None:
+
+        dpc_update_command(
+            command_key,
+            "POSITION_ALREADY_FLAT",
+        )
+
+        return "POSITION_ALREADY_FLAT"
+
+    return "REMAINING_POSITION_PENDING"
+
+
+# ============================================================
+# RENDER MANUAL POSITION COMMAND PROCESSOR
+# EXISTING ENVIRONMENT VARIABLES PRESERVED
+# ============================================================
+
+def dpc_process():
+
+    command = dpc_setting(
+        "DEMO_POSITION_CONTROL",
+        "OFF",
+    ).upper()
+
+    arm = dpc_setting(
+        "DEMO_CONTROL_ARM",
+        "NO",
+    ).upper()
+
+    command_id = dpc_setting(
+        "DEMO_CONTROL_COMMAND_ID",
+        "",
+    )
+
+    # Refresh the active symbol because
+    # manual mode bypasses the entry pipeline.
+
+    scan_refresh_active_pair(
+        FRESH_RECONSTRUCTION_CONFIG
+    )
+
+    if command == "OFF":
+
+        return "OFF"
+
+    # ========================================================
+    # INSPECTION COMMANDS
+    # ========================================================
+
+    if command in (
+        "INSPECT",
+        "STATUS",
+    ):
+
+        dpc_inspect()
+
+        return "INSPECTED"
+
+    # ========================================================
+    # EXISTING MANUAL CLOSE COMMANDS
+    # ========================================================
+
+    if command not in (
+        "CLOSE_LONG",
+        "CLOSE_SHORT",
+        "CLOSE_ALL",
+    ):
+
+        print(
+            "DEMO CONTROL UNKNOWN COMMAND =",
+            command,
+            flush=True,
+        )
+
+        return "REJECTED"
+
+    if arm != "YES":
+
+        print(
+            "DEMO CONTROL CLOSE NOT ARMED",
+            flush=True,
+        )
+
+        return "NOT_ARMED"
+
+    if not command_id:
+
+        print(
+            "DEMO CONTROL COMMAND ID REQUIRED",
+            flush=True,
+        )
+
+        return "REJECTED"
+
+    # ========================================================
+    # INDEPENDENT LONG AND SHORT CLOSING
+    # ========================================================
+
+    if command == "CLOSE_ALL":
+
+        results = {}
+
+        for side in (
+            "LONG",
+            "SHORT",
+        ):
+
+            try:
+
+                results[side] = dpc_close(
+                    side,
+
+                    command_id
+                    + "-"
+                    + side,
+                )
+
+            except Exception as exc:
+
+                results[side] = (
+                    "ERROR:"
+                    + str(exc)
+                )
+
+                print(
+                    "DEMO CONTROL SIDE ERROR =",
+                    side,
+                    repr(exc),
+                    flush=True,
+                )
+
+        print(
+            "DEMO CONTROL CLOSE ALL RESULTS =",
+            results,
+            flush=True,
+        )
+
+        completed_states = (
+            "CLOSED_CONFIRMED",
+            "NO_POSITION",
+            "POSITION_ALREADY_FLAT",
+        )
+
+        if all(
+            state in completed_states
+
+            for state in results.values()
+        ):
+
+            return "CLOSE_ALL_CONFIRMED_FLAT"
+
+        return (
+            "CLOSE_ALL_PENDING:"
+            + _dpc_json.dumps(results)
+        )
+
+    # ========================================================
+    # SINGLE POSITION CLOSING
+    # ========================================================
+
+    side = command.split(
+        "_",
+        1,
+    )[1]
+
+    result = dpc_close(
+        side,
+        command_id,
+    )
+
+    print(
+        "DEMO CONTROL RESULT =",
+        result,
+        flush=True,
+    )
+
+    return result
+
+
+# ============================================================
+# END WEEX DEMO POSITION CONTROLLER V2
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# START COMPLETE CONTINUOUS SCAN CONTROLLER V3
+# ALL FUNCTIONS NOW DEFINED
+# SINGLE ACTIVATION
+# ============================================================
+
+scan_forever()
+
+
+# ============================================================
+# END COMPLETE MAIN.PY
+# ============================================================
