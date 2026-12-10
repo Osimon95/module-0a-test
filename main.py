@@ -22,6 +22,18 @@ from decimal import Decimal, ROUND_DOWN, ROUND_UP
 
 UNIT13_V9_VERSION = "V9"
 
+UNIT13_V4_BASE = "https://api-contract.weex.com"
+
+UNIT13_V4_POSITION = "/capi/v3/sim/position/allPosition"
+
+UNIT13_V4_ORDER = "/capi/v3/sim/order"
+
+UNIT13_V4_HISTORY = "/capi/v3/sim/order/history"
+
+
+# ============================================================
+# 13.1 DECIMAL AND QUANTITY CALCULATIONS
+# ============================================================
 
 def unit_13_v4_D(
     value,
