@@ -3017,3 +3017,1099 @@ except Exception as exc:
 # UNIT 6 FOLLOWS
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# WEEX BOT - COMPLETE LEAN UNIT 6
+# FINAL ADJUSTABLE SIGNAL QUALIFICATION
+# INDEPENDENT SCALP QUALITY AND FEE COVERAGE
+# BREAKOUT / STRUCTURE / SCALP
+# DEMO AND LIVE CASH COMPATIBLE
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 6.1 NUMERICAL HELPERS
+# ============================================================
+
+def unit_6_v9_number(value, label):
+
+    if isinstance(value, bool):
+        raise ValueError("UNIT 6 INVALID " + label)
+
+    result = float(value)
+
+    if not math.isfinite(result):
+        raise ValueError("UNIT 6 NONFINITE " + label)
+
+    return result
+
+
+def unit_6_v9_bool(value, label):
+
+    if type(value) is not bool:
+        raise ValueError("UNIT 6 INVALID " + label)
+
+    return value
+
+
+def unit_6_v9_clamp(value, minimum, maximum):
+
+    return max(minimum, min(maximum, value))
+
+
+def unit_6_v9_side(value):
+
+    return (
+        "LONG" if value > 0
+        else "SHORT" if value < 0
+        else "NONE"
+    )
+
+
+# ============================================================
+# 6.2 FINAL SIGNAL QUALIFICATION
+# ============================================================
+
+def fresh_reconstruction_unit_6(
+    unit_2_config,
+    unit_4_analysis,
+    unit_5_candidate
+):
+
+    if not all(
+        isinstance(item, dict)
+        for item in (
+            unit_2_config,
+            unit_4_analysis,
+            unit_5_candidate
+        )
+    ):
+        raise ValueError(
+            "UNIT 6 INPUT UNAVAILABLE"
+        )
+
+    analysis = dict(unit_4_analysis)
+    candidate = dict(unit_5_candidate)
+
+    strategy = dict(
+        unit_2_config["strategy"]
+    )
+
+    qualification = unit_2_config["qualification"]
+
+    common = dict(qualification["common"])
+    scalp = dict(qualification["scalp"])
+
+    symbol = unit_2_config["exchange"]["market_symbol"]
+
+    if (
+        analysis.get("symbol") != symbol
+        or candidate.get("symbol") != symbol
+    ):
+        raise ValueError(
+            "UNIT 6 SYMBOL MISMATCH"
+        )
+
+    def a(key):
+
+        return unit_6_v9_number(
+            analysis[key], key
+        )
+
+    def c(key):
+
+        return unit_6_v9_number(
+            candidate[key], key
+        )
+
+    def setting(key, default):
+
+        return unit_6_v9_number(
+            scalp.get(key, default), key
+        )
+
+    def flag(key):
+
+        return unit_6_v9_bool(
+            candidate.get(key, False), key
+        )
+
+    # --------------------------------------------------------
+    # MARKET INPUTS
+    # --------------------------------------------------------
+
+    price = a("latest_close")
+    live_price = a("live_mark_price")
+
+    ema19 = a("ema19")
+    ema50 = a("ema50")
+    ema100 = a("ema100")
+    ema200 = a("ema200")
+
+    atr = a("atr14")
+
+    if min(
+        price,
+        live_price,
+        ema19,
+        ema50,
+        ema100,
+        ema200,
+        atr
+    ) <= 0:
+
+        raise ValueError(
+            "UNIT 6 INVALID MARKET INDICATORS"
+        )
+
+    move_1m = a("move_1m_pct")
+    move_5m = a("move_5m_pct")
+    move_15m = a("move_15m_pct")
+
+    atr_pct = atr / price * 100.0
+
+    # --------------------------------------------------------
+    # MARKET FRESHNESS AND SIGNAL EXPIRY
+    # --------------------------------------------------------
+
+    candle_age = c("candidate_age_seconds")
+
+    market_age = (
+        time.time() * 1000
+        - a("exchange_time_ms")
+    ) / 1000.0
+
+    max_candle_age = unit_6_v9_number(
+        common.get(
+            "candle_age_seconds_max", 120
+        ),
+        "MAX CANDLE AGE"
+    )
+
+    max_market_age = unit_6_v9_number(
+        common.get(
+            "market_age_seconds_max", 120
+        ),
+        "MAX MARKET AGE"
+    )
+
+    signal_expiry = unit_6_v9_number(
+        strategy.get(
+            "signal_expiry_seconds", 120
+        ),
+        "SIGNAL EXPIRY"
+    )
+
+    if min(
+        max_candle_age,
+        max_market_age,
+        signal_expiry
+    ) <= 0:
+
+        raise ValueError(
+            "UNIT 6 INVALID FRESHNESS SETTINGS"
+        )
+
+    fresh = bool(
+        candidate.get("candle_data_fresh") is True
+        and 0 <= candle_age <= max_candle_age
+        and -15 <= market_age <= max_market_age
+        and market_age <= signal_expiry
+    )
+
+    # --------------------------------------------------------
+    # EXCLUSIVE STRATEGY EVIDENCE
+    # --------------------------------------------------------
+
+    higher_developing = flag(
+        "higher_mode_developing"
+    )
+
+    breakout_ready = flag("breakout_ready")
+    structure_ready = flag("structure_ready")
+    scalp_ready = flag("scalp_ready")
+
+    conflicting_modes = (
+        sum((
+            breakout_ready,
+            structure_ready,
+            scalp_ready
+        )) > 1
+    )
+
+    mode = str(
+        candidate.get("candidate_mode", "NONE")
+    ).upper()
+
+    stage = str(
+        candidate.get("candidate_stage", "NONE")
+    ).upper()
+
+    incoming_direction = str(
+        candidate.get("direction", "NONE")
+    ).upper()
+
+    qualified = (
+        candidate.get("qualified") is True
+    )
+
+    # ========================================================
+    # 6.3 ADJUSTABLE FEE COVERAGE
+    # ========================================================
+
+    fee_coverage_enabled = unit_6_v9_bool(
+        strategy.get(
+            "signal_fee_coverage_enabled", True
+        ),
+        "FEE COVERAGE ENABLED"
+    )
+
+    estimated_fee = c(
+        "estimated_round_trip_fee_pct"
+    )
+
+    fee_multiplier = setting(
+        "minimum_fee_coverage_multiplier", 2
+    )
+
+    scalp_minimum = setting(
+        "quality_threshold", 70
+    )
+
+    if (
+        estimated_fee < 0
+        or fee_multiplier < 1
+        or not 0 <= scalp_minimum <= 100
+    ):
+
+        raise ValueError(
+            "UNIT 6 INVALID QUALITY OR FEE SETTINGS"
+        )
+
+    fee_estimate_verified = bool(
+        scalp.get("include_entry_fee") is True
+        and scalp.get("include_exit_fee") is True
+        and setting(
+            "estimated_taker_fee_percent", 0
+        ) > 0
+        and estimated_fee > 0
+    )
+
+    required_move_pct = (
+        estimated_fee * fee_multiplier
+    )
+
+    # ========================================================
+    # 6.4 SCALP SIDEWAYS POLICY
+    # ========================================================
+
+    sideways = unit_6_v9_bool(
+        analysis["sideways_candidate"],
+        "SIDEWAYS EVIDENCE"
+    )
+
+    sideways_required = unit_6_v9_bool(
+        scalp.get(
+            "require_sideways_market", True
+        ),
+        "SIDEWAYS REQUIRED"
+    )
+
+    sideways_pass = (
+        sideways or not sideways_required
+    )
+
+    # ========================================================
+    # 6.5 SCALP DIRECTIONAL PERSISTENCE
+    # ========================================================
+
+    scalp_side = str(
+        candidate.get(
+            "scalp_direction_candidate", "NONE"
+        )
+    ).upper()
+
+    if scalp_side not in (
+        "LONG", "SHORT", "NONE"
+    ):
+
+        raise ValueError(
+            "UNIT 6 INVALID SCALP DIRECTION"
+        )
+
+    direction_1m = unit_6_v9_side(move_1m)
+    direction_5m = unit_6_v9_side(move_5m)
+    direction_15m = unit_6_v9_side(move_15m)
+
+    persistence_directions = (
+        direction_1m,
+        direction_5m,
+        direction_15m,
+    )
+
+    persistence_window = 3
+    persistence_required = 2
+
+    persistence_confirmations = (
+        sum(
+            side == scalp_side
+            for side in persistence_directions
+        )
+        if scalp_side != "NONE"
+        else 0
+    )
+
+    persistence_pass = (
+        persistence_confirmations
+        >= persistence_required
+    )
+
+    fifteen_minute_support_pass = (
+        direction_15m == scalp_side
+    )
+
+    momentum_conflict = bool(
+        scalp_side != "NONE"
+        and direction_5m not in (
+            scalp_side, "NONE"
+        )
+    )
+
+    # ========================================================
+    # 6.6 EMA COMPRESSION AND PRICE EXTENSION
+    # ========================================================
+
+    compression_limit = setting(
+        "ema_compression_atr_max", 0.70
+    )
+
+    compression_atr = a(
+        "ema_compression_atr"
+    )
+
+    ema_compressed = (
+        compression_atr <= compression_limit
+    )
+
+    extension_atr = (
+        abs(price - ema19) / atr
+    )
+
+    extreme_extension = (
+        extension_atr > 1.5
+    )
+
+    spike_ratio = (
+        abs(move_1m)
+        / max(
+            abs(move_5m) / 5.0,
+            0.000001
+        )
+    )
+
+    extreme_spike = (
+        spike_ratio > 2.0
+    )
+
+    late_impulse = (
+        extreme_extension and extreme_spike
+    )
+
+    # ========================================================
+    # 6.7 SCALP QUALITY SCORING
+    #
+    # PRICE ACTION              30 POINTS
+    # DIRECTION PERSISTENCE     20 POINTS
+    # EMA LOCATION              15 POINTS
+    # EMA QUALITY               15 POINTS
+    # VOLATILITY / EXHAUSTION   20 POINTS
+    # TOTAL                    100 POINTS
+    # ========================================================
+
+    price_action_score = 0.0
+    persistence_score = 0.0
+    location_score = 0.0
+    ema_score = 0.0
+    volatility_score = 0.0
+
+    if scalp_side != "NONE":
+
+        price_action_score = (
+            15 * int(direction_5m == scalp_side)
+            + 10 * int(direction_1m == scalp_side)
+            + 5 * int(
+                abs(move_5m) >= setting(
+                    "preliminary_move_5m_percent",
+                    0.015
+                )
+            )
+        )
+
+        persistence_score = (
+            20.0
+            * persistence_confirmations
+            / persistence_window
+        )
+
+        location_pass = (
+            price >= ema19
+            if scalp_side == "LONG"
+            else price <= ema19
+        )
+
+        ema100_location_pass = (
+            price >= ema100
+            if scalp_side == "LONG"
+            else price <= ema100
+        )
+
+        location_score = (
+            10 * int(location_pass)
+            + 5 * int(ema100_location_pass)
+        )
+
+        ema_alignment_pass = (
+            ema19 >= ema50
+            if scalp_side == "LONG"
+            else ema19 <= ema50
+        )
+
+        ema_score = (
+            10 * int(ema_compressed)
+            + 5 * int(ema_alignment_pass)
+        )
+
+        volatility_score = (
+            10 * int(not extreme_extension)
+            + 5 * int(not extreme_spike)
+            + 5 * int(not late_impulse)
+        )
+
+    quality_score = round(
+        unit_6_v9_clamp(
+            price_action_score
+            + persistence_score
+            + location_score
+            + ema_score
+            + volatility_score,
+            0,
+            100
+        ),
+        2
+    )
+
+    quality_pass = (
+        quality_score >= scalp_minimum
+    )
+
+    # ========================================================
+    # 6.8 STRATEGY-SPECIFIC FEE COVERAGE
+    # ========================================================
+
+    projected_move_pct = 0.0
+
+    fee_coverage_method = "NOT_APPLICABLE"
+
+    # --------------------------------------------------------
+    # STRUCTURE AND BREAKOUT
+    # --------------------------------------------------------
+
+    if (
+        stage == "QUALIFIED"
+        and mode in ("STRUCTURE", "BREAKOUT")
+        and incoming_direction in ("LONG", "SHORT")
+    ):
+
+        support = a("support20")
+        resistance = a("resistance20")
+
+        if 0 < support < resistance:
+
+            if mode == "STRUCTURE":
+
+                target_price = (
+                    resistance
+                    if incoming_direction == "LONG"
+                    else support
+                )
+
+                fee_coverage_method = (
+                    "STRUCTURE_SUPPORT_RESISTANCE"
+                )
+
+            else:
+
+                measured_range = (
+                    resistance - support
+                )
+
+                target_price = (
+                    resistance + measured_range
+                    if incoming_direction == "LONG"
+                    else support - measured_range
+                )
+
+                fee_coverage_method = (
+                    "BREAKOUT_MEASURED_RANGE"
+                )
+
+            target_distance = (
+                target_price - price
+                if incoming_direction == "LONG"
+                else price - target_price
+            )
+
+            projected_move_pct = (
+                max(0.0, target_distance)
+                / price
+                * 100.0
+            )
+
+    # --------------------------------------------------------
+    # SCALP
+    # --------------------------------------------------------
+
+    elif (
+        mode == "SCALP"
+        and stage == "PENDING_UNIT_6"
+    ):
+
+        projected_move_pct = min(
+            abs(move_5m),
+            atr_pct
+        )
+
+        fee_coverage_method = (
+            "SCALP_5M_ATR"
+        )
+
+    fee_coverage_pass = bool(
+        fee_estimate_verified
+        and projected_move_pct >= required_move_pct
+    )
+
+    effective_fee_pass = (
+        not fee_coverage_enabled
+        or fee_coverage_pass
+    )
+
+    # ========================================================
+    # 6.9 FINAL EXCLUSIVE SIGNAL ADMISSION
+    # ========================================================
+
+    execution_intent = False
+
+    active_mode = "NONE"
+    direction = "NONE"
+
+    admission_reason = str(
+        candidate.get(
+            "qualification_reason",
+            "NO_ACCEPTABLE_CANDIDATE"
+        )
+    )
+
+    if not fresh:
+
+        admission_reason = (
+            "MARKET_EVIDENCE_STALE"
+        )
+
+    elif conflicting_modes:
+
+        admission_reason = (
+            "CONFLICTING_READY_STRATEGIES"
+        )
+
+    # --------------------------------------------------------
+    # BREAKOUT / STRUCTURE
+    # --------------------------------------------------------
+
+    elif stage == "QUALIFIED":
+
+        valid_higher_mode = bool(
+            qualified
+            and incoming_direction in (
+                "LONG", "SHORT"
+            )
+            and (
+                (
+                    mode == "BREAKOUT"
+                    and breakout_ready
+                    and flag(
+                        "hybrid_breakout_qualified"
+                    )
+                )
+                or
+                (
+                    mode == "STRUCTURE"
+                    and structure_ready
+                    and flag(
+                        "hybrid_structure_qualified"
+                    )
+                )
+            )
+        )
+
+        if not valid_higher_mode:
+
+            admission_reason = (
+                "QUALIFIED_STATE_INCONSISTENT"
+            )
+
+        elif (
+            fee_coverage_enabled
+            and not fee_estimate_verified
+        ):
+
+            admission_reason = (
+                "QUALIFIED_MODE_FEES_NOT_VERIFIED"
+            )
+
+        elif not effective_fee_pass:
+
+            admission_reason = (
+                "QUALIFIED_MODE_FEE_COVERAGE_FAILED"
+            )
+
+        else:
+
+            execution_intent = True
+
+            active_mode = mode
+            direction = incoming_direction
+
+            admission_reason = (
+                mode
+                + "_QUALIFIED_FOR_NEXT_UNITS"
+            )
+
+    # --------------------------------------------------------
+    # DEVELOPING HIGHER MODE
+    # --------------------------------------------------------
+
+    elif stage == "DEVELOPING":
+
+        admission_reason = (
+            "DEVELOPING_HIGHER_MODE_PROTECTED"
+        )
+
+    # --------------------------------------------------------
+    # SCALP FINAL QUALIFICATION
+    # --------------------------------------------------------
+
+    elif (
+        mode == "SCALP"
+        and stage == "PENDING_UNIT_6"
+    ):
+
+        scalp_checks = (
+
+            (
+                not (
+                    higher_developing
+                    or breakout_ready
+                    or structure_ready
+                ),
+                "SCALP_BLOCKED_HIGHER_MODE_DEVELOPING"
+            ),
+
+            (
+                scalp_ready,
+                "SCALP_NOT_READY"
+            ),
+
+            (
+                scalp_side in ("LONG", "SHORT"),
+                "SCALP_DIRECTION_MISSING"
+            ),
+
+            (
+                sideways_pass,
+                "SCALP_SIDEWAYS_REQUIREMENT_FAILED"
+            ),
+
+            (
+                not momentum_conflict,
+                "SCALP_MOMENTUM_CONFLICT"
+            ),
+
+            (
+                persistence_pass,
+                "SCALP_PERSISTENCE_INSUFFICIENT"
+            ),
+
+            (
+                not late_impulse,
+                "SCALP_LATE_IMPULSE_REJECTED"
+            ),
+
+            (
+                quality_pass,
+                "SCALP_QUALITY_BELOW_THRESHOLD"
+            ),
+
+            (
+                not fee_coverage_enabled
+                or fee_estimate_verified,
+                "SCALP_FEES_NOT_VERIFIED"
+            ),
+
+            (
+                effective_fee_pass,
+                "SCALP_ESTIMATED_FEE_COVERAGE_FAILED"
+            ),
+        )
+
+        failed_reason = next(
+            (
+                reason
+                for passed, reason in scalp_checks
+                if not passed
+            ),
+            None
+        )
+
+        if failed_reason is not None:
+
+            admission_reason = failed_reason
+
+        else:
+
+            execution_intent = True
+
+            active_mode = "SCALP"
+            direction = scalp_side
+
+            admission_reason = (
+                "SCALP_QUALIFIED_FOR_NEXT_UNITS"
+            )
+
+    signal_qualified = execution_intent
+
+    # ========================================================
+    # 6.10 QUALITY DIAGNOSTICS
+    # ========================================================
+
+    quality_details = {
+
+        "price_action_score":
+            price_action_score,
+
+        "persistence_score":
+            round(persistence_score, 2),
+
+        "ema_location_score":
+            location_score,
+
+        "ema_quality_score":
+            ema_score,
+
+        "volatility_score":
+            volatility_score,
+
+        "extreme_extension":
+            extreme_extension,
+
+        "extreme_spike":
+            extreme_spike,
+
+        "late_impulse":
+            late_impulse,
+
+        "estimated_move_pct":
+            projected_move_pct,
+
+        "estimated_round_trip_fee_pct":
+            estimated_fee,
+
+        "required_move_pct":
+            required_move_pct,
+
+        "fee_coverage_pass":
+            fee_coverage_pass,
+
+        "fee_estimate_verified":
+            fee_estimate_verified,
+
+        "fee_coverage_enabled":
+            fee_coverage_enabled,
+
+        "effective_fee_coverage_pass":
+            effective_fee_pass,
+
+        "fee_coverage_method":
+            fee_coverage_method,
+    }
+
+    # ========================================================
+    # 6.11 COMPLETE UNIT 7 HANDOVER
+    # ========================================================
+
+    execution_candidate = {
+
+        "symbol": symbol,
+
+        "execution_intent":
+            execution_intent,
+
+        "active_mode":
+            active_mode,
+
+        "direction":
+            direction,
+
+        "signal_qualified":
+            signal_qualified,
+
+        "unit_5_reason":
+            candidate.get(
+                "qualification_reason", "UNKNOWN"
+            ),
+
+        "admission_reason":
+            admission_reason,
+
+        "leverage_target":
+            None,
+
+        "leverage_regime":
+            "FIXED_RENDER_SETTING",
+
+        "sideways_regime":
+            sideways,
+
+        "ema_compressed":
+            ema_compressed,
+
+        "compression_threshold_pct":
+            compression_limit,
+
+        "momentum_conflict":
+            momentum_conflict,
+
+        "persistence_window":
+            persistence_window,
+
+        "persistence_required":
+            persistence_required,
+
+        "persistence_confirmations":
+            persistence_confirmations,
+
+        "persistence_directions":
+            persistence_directions,
+
+        "persistence_pass":
+            persistence_pass,
+
+        "fifteen_minute_support_pass":
+            fifteen_minute_support_pass,
+
+        "scalp_quality_score":
+            quality_score,
+
+        "scalp_quality_minimum":
+            scalp_minimum,
+
+        "scalp_quality_pass":
+            quality_pass,
+
+        "scalp_quality_details":
+            quality_details,
+
+        "candidate_mode":
+            mode,
+
+        "candidate_stage":
+            stage,
+
+        "higher_mode_developing":
+            higher_developing,
+
+        "unit_5_evidence_version":
+            candidate.get(
+                "strategy_evidence_version"
+            ),
+
+        "unit_4_evidence_version":
+            analysis.get(
+                "strategy_evidence_version"
+            ),
+
+        "classification_version":
+            "UNIT6_V9_ADJUSTABLE",
+
+        "market_data_fresh":
+            fresh,
+
+        "market_age_seconds":
+            market_age,
+
+        "signal_expiry_seconds":
+            signal_expiry,
+
+        "signal_reference_time_ms":
+            int(a("exchange_time_ms")),
+
+        "position_sizing_performed":
+            False,
+
+        "order_payload_created":
+            False,
+
+        "exchange_write":
+            False,
+
+        "read_only":
+            True,
+
+        "trade_authorized":
+            False,
+    }
+
+    # ========================================================
+    # 6.12 CONCISE RENDER REPORT
+    # ========================================================
+
+    report = {
+
+        "MARKET SYMBOL":
+            symbol,
+
+        "MARKET DATA FRESH":
+            fresh,
+
+        "INPUT CANDIDATE MODE":
+            mode,
+
+        "INPUT STAGE":
+            stage,
+
+        "HIGHER MODE DEVELOPING":
+            higher_developing,
+
+        "SIDEWAYS REGIME":
+            sideways,
+
+        "SCALP DIRECTION":
+            scalp_side,
+
+        "SCALP QUALITY SCORE":
+            quality_score,
+
+        "SCALP QUALITY MINIMUM":
+            scalp_minimum,
+
+        "SCALP QUALITY PASS":
+            quality_pass,
+
+        "SCALP PERSISTENCE":
+            str(persistence_confirmations)
+            + " / "
+            + str(persistence_required),
+
+        "SIGNAL FEE COVERAGE ENABLED":
+            fee_coverage_enabled,
+
+        "FEE COVERAGE ADMISSION GATE":
+            "ENFORCED"
+            if fee_coverage_enabled
+            else "BYPASSED",
+
+        "ESTIMATED PRICE MOVE %":
+            round(projected_move_pct, 5),
+
+        "ESTIMATED ROUND TRIP FEE %":
+            round(estimated_fee, 5),
+
+        "REQUIRED FEE COVERAGE MOVE %":
+            round(required_move_pct, 5),
+
+        "FEE COVERAGE PASS":
+            fee_coverage_pass,
+
+        "EFFECTIVE FEE COVERAGE PASS":
+            effective_fee_pass,
+
+        "FEE COVERAGE METHOD":
+            fee_coverage_method,
+
+        "ACTIVE MODE":
+            active_mode,
+
+        "DIRECTION":
+            direction,
+
+        "SIGNAL QUALIFIED":
+            signal_qualified,
+
+        "EXECUTION INTENT":
+            execution_intent,
+
+        "ADMISSION REASON":
+            admission_reason,
+
+        "LEVERAGE CONTROL":
+            "FIXED RENDER",
+
+        "EXCHANGE WRITE":
+            "NONE",
+
+        "STATUS":
+            "READY",
+    }
+
+    for key, value in report.items():
+
+        log(
+            "UNIT 6 "
+            + key
+            + " = "
+            + str(value)
+        )
+
+    return execution_candidate
+
+
+# ============================================================
+# 6.13 INDEPENDENT STARTUP EXECUTION
+# ============================================================
+
+FRESH_UNIT_6_VALIDATION_READY = False
+
+FRESH_UNIT_6_OPTIMIZATION_READY = False
+
+FRESH_RECONSTRUCTION_EXECUTION_CANDIDATE = None
+
+try:
+
+    FRESH_RECONSTRUCTION_EXECUTION_CANDIDATE = (
+        fresh_reconstruction_unit_6(
+            FRESH_RECONSTRUCTION_CONFIG,
+            FRESH_RECONSTRUCTION_ANALYSIS_SNAPSHOT,
+            FRESH_RECONSTRUCTION_SIGNAL_CANDIDATE
+        )
+    )
+
+    FRESH_UNIT_6_OPTIMIZATION_READY = True
+
+    log("UNIT 6 INITIALIZATION = PASS")
+
+except Exception as exc:
+
+    log(
+        "UNIT 6 INITIALIZATION ERROR = "
+        + str(exc)
+    )
+
+    log("UNIT 6 STATUS = UNAVAILABLE")
+
+
+# ============================================================
+# END COMPLETE LEAN UNIT 6
+# UNIT 7 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
