@@ -1894,3 +1894,1126 @@ FRESH_UNIT_4_OPTIMIZATION_READY = True
 # UNIT 5 FOLLOWS
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# WEEX BOT - COMPLETE LEAN UNIT 5
+# EXCLUSIVE MARKET REGIME CLASSIFICATION
+# BREAKOUT / STRUCTURE / SCALP
+# INDEPENDENT CLASSIFICATION STATE
+# DEMO AND LIVE CASH COMPATIBLE
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 5.1 NUMERICAL AND DIRECTIONAL HELPERS
+# ============================================================
+
+def unit_5_v8_number(value, name):
+
+    if isinstance(value, bool):
+        raise ValueError("UNIT 5 INVALID " + name)
+
+    result = float(value)
+
+    if not math.isfinite(result):
+        raise ValueError("UNIT 5 NONFINITE " + name)
+
+    return result
+
+
+def unit_5_v8_direction(value):
+
+    return (
+        "LONG" if value > 0
+        else "SHORT" if value < 0
+        else "NONE"
+    )
+
+
+def unit_5_v8_side_matches(value, side):
+
+    return (
+        (side == "LONG" and value > 0)
+        or
+        (side == "SHORT" and value < 0)
+    )
+
+
+def unit_5_v8_settings(config, group):
+
+    return dict(config["qualification"][group])
+
+
+# ============================================================
+# 5.2 INDEPENDENT MARKET CLASSIFICATION
+# ============================================================
+
+def fresh_reconstruction_unit_5(
+    unit_2_config,
+    unit_4_snapshot
+):
+
+    analysis = dict(unit_4_snapshot)
+
+    common = unit_5_v8_settings(
+        unit_2_config, "common"
+    )
+
+    b = unit_5_v8_settings(
+        unit_2_config, "breakout"
+    )
+
+    s = unit_5_v8_settings(
+        unit_2_config, "structure"
+    )
+
+    p = unit_5_v8_settings(
+        unit_2_config, "scalp"
+    )
+
+    def n(key):
+
+        return unit_5_v8_number(
+            analysis[key], key
+        )
+
+    def flag(key):
+
+        value = analysis[key]
+
+        if type(value) is not bool:
+            raise ValueError(
+                "UNIT 5 INVALID FLAG " + key
+            )
+
+        return value
+
+    def setting_number(section, key, default):
+
+        return unit_5_v8_number(
+            section.get(key, default), key
+        )
+
+    def setting_bool(section, key, default):
+
+        value = section.get(key, default)
+
+        if type(value) is not bool:
+            raise ValueError(
+                "UNIT 5 INVALID SETTING " + key
+            )
+
+        return value
+
+    # --------------------------------------------------------
+    # MARKET INPUTS
+    # --------------------------------------------------------
+
+    symbol = analysis["symbol"]
+
+    live_price = n("live_mark_price")
+    previous_close = n("previous_close")
+    latest_close = n("latest_close")
+
+    ema19 = n("ema19")
+    ema50 = n("ema50")
+    ema200 = n("ema200")
+
+    atr14 = n("atr14")
+
+    separation = abs(
+        n("ema19_50_separation_pct")
+    )
+
+    if min(
+        live_price,
+        previous_close,
+        latest_close,
+        ema19,
+        ema50,
+        ema200,
+        atr14
+    ) <= 0:
+
+        raise ValueError(
+            "UNIT 5 INVALID MARKET INDICATORS"
+        )
+
+    candle_age = (
+        n("exchange_time_ms")
+        - n("latest_close_time_ms")
+    ) / 1000.0
+
+    max_age = setting_number(
+        common,
+        "candle_age_seconds_max",
+        120.0
+    )
+
+    market_age = (
+        time.time() * 1000
+        - n("exchange_time_ms")
+    ) / 1000.0
+
+    market_max_age = setting_number(
+        common,
+        "market_age_seconds_max",
+        120.0
+    )
+
+    if not (
+        0 <= candle_age <= max_age
+        and -15 <= market_age <= market_max_age
+    ):
+
+        raise ValueError(
+            "UNIT 5 STALE MARKET EVIDENCE"
+        )
+
+    periods = (1, 5, 15, 30, 60, 120)
+
+    moves = {
+        period: n("move_%dm_pct" % period)
+        for period in periods
+    }
+
+    directions = {
+        period: unit_5_v8_direction(moves[period])
+        for period in periods
+    }
+
+    short_move = n("short_term_move_pct")
+
+    ema_structure = analysis["ema_structure"]
+
+    ema_direction = (
+        "LONG" if ema19 > ema50 > ema200
+        else "SHORT" if ema19 < ema50 < ema200
+        else "NONE"
+    )
+
+    direction_evidence = analysis[
+        "direction_evidence"
+    ]
+
+    long_votes = n("direction_long_votes")
+    short_votes = n("direction_short_votes")
+
+    if (
+        long_votes < 0
+        or short_votes < 0
+        or long_votes + short_votes > 3
+        or not long_votes.is_integer()
+        or not short_votes.is_integer()
+    ):
+
+        raise ValueError(
+            "UNIT 5 INVALID DIRECTION VOTES"
+        )
+
+    def vote_count(side):
+
+        return (
+            long_votes if side == "LONG"
+            else short_votes if side == "SHORT"
+            else 0
+        )
+
+    def votes_pass(side, section):
+
+        required = setting_number(
+            section,
+            "direction_votes_required",
+            common.get(
+                "direction_votes_required", 2
+            )
+        )
+
+        if (
+            required != int(required)
+            or not 1 <= required <= 3
+        ):
+
+            raise ValueError(
+                "UNIT 5 INVALID VOTE THRESHOLD"
+            )
+
+        return (
+            side in ("LONG", "SHORT")
+            and vote_count(side) >= required
+        )
+
+    def momentum_pass(side, section):
+
+        if side not in ("LONG", "SHORT"):
+            return False
+
+        fast = setting_number(
+            section, "fast_momentum_minutes", 5
+        )
+
+        slow = setting_number(
+            section, "slow_momentum_minutes", 15
+        )
+
+        if fast not in moves or slow not in moves:
+
+            raise ValueError(
+                "UNIT 5 UNSUPPORTED MOMENTUM WINDOW"
+            )
+
+        return (
+            (
+                not setting_bool(
+                    section,
+                    "require_fast_momentum",
+                    True
+                )
+                or unit_5_v8_side_matches(
+                    moves[fast], side
+                )
+            )
+            and
+            (
+                not setting_bool(
+                    section,
+                    "require_slow_momentum",
+                    True
+                )
+                or unit_5_v8_side_matches(
+                    moves[slow], side
+                )
+            )
+        )
+
+    def evidence_side(long_key, short_key):
+
+        long_signal = flag(long_key)
+        short_signal = flag(short_key)
+
+        if long_signal and short_signal:
+
+            raise ValueError(
+                "UNIT 5 CONFLICTING DIRECTION EVIDENCE"
+            )
+
+        return (
+            "LONG" if long_signal
+            else "SHORT" if short_signal
+            else "NONE"
+        )
+
+    # --------------------------------------------------------
+    # UNIT 4 STRATEGY EVIDENCE
+    # --------------------------------------------------------
+
+    breakout_side = evidence_side(
+        "breakout_confirmed_long",
+        "breakout_confirmed_short"
+    )
+
+    developing_breakout_direction = evidence_side(
+        "breakout_developing_long",
+        "breakout_developing_short"
+    )
+
+    developing_structure_direction = evidence_side(
+        "structure_developing_long",
+        "structure_developing_short"
+    )
+
+    structure_trend = analysis[
+        "structure_trend_direction"
+    ]
+
+    structure_ema_mode = analysis[
+        "structure_ema_alignment_mode"
+    ]
+
+    sideways_evidence = flag(
+        "sideways_candidate"
+    )
+
+    overextended = flag(
+        "price_overextended"
+    )
+
+    # --------------------------------------------------------
+    # ORIGINAL DIRECTIONAL DIAGNOSTICS
+    # --------------------------------------------------------
+
+    scalp_direction = (
+        "LONG"
+        if ema19 > ema50 and moves[5] > 0
+        else "SHORT"
+        if ema19 < ema50 and moves[5] < 0
+        else "NONE"
+    )
+
+    scalp_move = abs(moves[5])
+
+    scalp_1m_support = (
+        scalp_direction != "NONE"
+        and directions[1] == scalp_direction
+    )
+
+    structure_direction = (
+        ema_direction
+        if ema_direction != "NONE"
+        and directions[15] == ema_direction
+        else "NONE"
+    )
+
+    structure_move = abs(moves[15])
+
+    breakout_primary = directions[30]
+
+    breakout_fast_support = (
+        breakout_primary != "NONE"
+        and breakout_primary in (
+            directions[5], directions[15]
+        )
+    )
+
+    breakout_direction = "NONE"
+
+    if breakout_fast_support:
+
+        if (
+            breakout_primary == "LONG"
+            and ema19 > ema50
+            and latest_close > ema19
+            and latest_close > ema200
+        ):
+
+            breakout_direction = "LONG"
+
+        elif (
+            breakout_primary == "SHORT"
+            and ema19 < ema50
+            and latest_close < ema19
+            and latest_close < ema200
+        ):
+
+            breakout_direction = "SHORT"
+
+    breakout_move = abs(moves[30])
+
+    # ========================================================
+    # 5.3 BREAKOUT CLASSIFICATION
+    # ========================================================
+
+    breakout_enabled = setting_bool(
+        b, "enabled", True
+    )
+
+    breakout_votes_ok = votes_pass(
+        breakout_side, b
+    )
+
+    breakout_momentum_ok = momentum_pass(
+        breakout_side, b
+    )
+
+    breakout_qualified = bool(
+        breakout_enabled
+        and breakout_side != "NONE"
+        and breakout_side == direction_evidence
+        and breakout_votes_ok
+        and breakout_momentum_ok
+    )
+
+    # STRUCTURE overextension is not applied
+    # to confirmed BREAKOUT evidence.
+
+    breakout_developing = bool(
+        developing_breakout_direction != "NONE"
+    )
+
+    # ========================================================
+    # 5.4 STRUCTURE CLASSIFICATION
+    # ========================================================
+
+    structure_enabled = setting_bool(
+        s, "enabled", True
+    )
+
+    structure_side = structure_trend
+
+    structure_votes_ok = votes_pass(
+        structure_side, s
+    )
+
+    structure_momentum_ok = momentum_pass(
+        structure_side, s
+    )
+
+    extension_atr = (
+        abs(latest_close - ema19) / atr14
+    )
+
+    max_structure_extension = setting_number(
+        s, "max_price_extension_atr", 2.0
+    )
+
+    structure_extension_ok = (
+        extension_atr <= max_structure_extension
+    )
+
+    structure_qualified = bool(
+        structure_enabled
+        and structure_side != "NONE"
+        and direction_evidence == structure_side
+        and developing_structure_direction == structure_side
+        and structure_votes_ok
+        and structure_momentum_ok
+        and structure_extension_ok
+        and not overextended
+    )
+
+    structure_developing = bool(
+        developing_structure_direction != "NONE"
+    )
+
+    # ========================================================
+    # 5.5 SCALP PRELIMINARY CLASSIFICATION
+    # ========================================================
+
+    scalp_enabled = setting_bool(
+        p, "enabled", True
+    )
+
+    scalp_ema_min = setting_number(
+        p,
+        "preliminary_ema_separation_percent",
+        0.03
+    )
+
+    scalp_move_min = setting_number(
+        p,
+        "preliminary_move_5m_percent",
+        0.015
+    )
+
+    if min(scalp_ema_min, scalp_move_min) < 0:
+
+        raise ValueError(
+            "UNIT 5 INVALID SCALP THRESHOLD"
+        )
+
+    original_scalp_signal = bool(
+        scalp_direction != "NONE"
+        and separation >= scalp_ema_min
+        and scalp_move >= scalp_move_min
+    )
+
+    price_first_scalp_signal = bool(
+        directions[5] != "NONE"
+        and scalp_move >= scalp_move_min
+        and directions[1] == directions[5]
+    )
+
+    scalp_direction_candidate = scalp_direction
+
+    if (
+        scalp_direction_candidate == "NONE"
+        and price_first_scalp_signal
+    ):
+
+        scalp_direction_candidate = directions[5]
+
+    scalp_preliminary = bool(
+        scalp_enabled
+        and (
+            original_scalp_signal
+            or price_first_scalp_signal
+        )
+        and scalp_direction_candidate != "NONE"
+    )
+
+    scalp_require_sideways = setting_bool(
+        p, "require_sideways_market", True
+    )
+
+    scalp_sideways_ok = (
+        sideways_evidence
+        or not scalp_require_sideways
+    )
+
+    scalp_quality_minimum = setting_number(
+        p, "quality_threshold", 70.0
+    )
+
+    fee_multiplier = setting_number(
+        p,
+        "minimum_fee_coverage_multiplier",
+        2.0
+    )
+
+    if not (
+        0 <= scalp_quality_minimum <= 100
+        and fee_multiplier >= 1
+    ):
+
+        raise ValueError(
+            "UNIT 5 INVALID SCALP QUALITY SETTINGS"
+        )
+
+    fee_sides = (
+        int(p.get("include_entry_fee") is True)
+        + int(p.get("include_exit_fee") is True)
+    )
+
+    round_trip_fee = (
+        setting_number(
+            p, "estimated_taker_fee_percent", 0.08
+        ) * fee_sides
+        + setting_number(
+            p, "estimated_slippage_percent", 0.0
+        )
+    )
+
+    # ========================================================
+    # 5.6 EXCLUSIVE REGIME ARBITRATION
+    # ========================================================
+
+    higher_mode_developing = bool(
+        breakout_developing
+        or structure_developing
+    )
+
+    qualified = False
+
+    active_mode = "NONE"
+    direction = "NONE"
+
+    candidate_mode = "NONE"
+    candidate_stage = "NONE"
+
+    breakout_ready = False
+    structure_ready = False
+    scalp_ready = False
+
+    reason = "NO_ACCEPTABLE_CANDIDATE"
+
+    # PRIORITY 1: CONFIRMED BREAKOUT
+
+    if breakout_qualified:
+
+        qualified = True
+
+        active_mode = "BREAKOUT"
+        direction = breakout_side
+
+        candidate_mode = "BREAKOUT"
+        candidate_stage = "QUALIFIED"
+
+        breakout_ready = True
+
+        reason = "HYBRID_BREAKOUT_CONFIRMED"
+
+    # PRIORITY 2: QUALIFIED STRUCTURE
+
+    elif structure_qualified:
+
+        qualified = True
+
+        active_mode = "STRUCTURE"
+        direction = structure_side
+
+        candidate_mode = "STRUCTURE"
+        candidate_stage = "QUALIFIED"
+
+        structure_ready = True
+
+        reason = "HYBRID_STRUCTURE_QUALIFIED"
+
+    # PROTECT DEVELOPING BREAKOUT
+
+    elif breakout_developing:
+
+        candidate_mode = "BREAKOUT"
+        candidate_stage = "DEVELOPING"
+
+        reason = "BREAKOUT_DEVELOPING_PROTECTED"
+
+    # PROTECT DEVELOPING STRUCTURE
+
+    elif structure_developing:
+
+        candidate_mode = "STRUCTURE"
+        candidate_stage = "DEVELOPING"
+
+        reason = "STRUCTURE_DEVELOPING_PROTECTED"
+
+    # PRIORITY 3: SCALP
+
+    elif scalp_preliminary and scalp_sideways_ok:
+
+        candidate_mode = "SCALP"
+        candidate_stage = "PENDING_UNIT_6"
+
+        scalp_ready = True
+
+        reason = "SCALP_PENDING_UNIT_6_QUALITY"
+
+    elif scalp_preliminary:
+
+        candidate_stage = "REJECTED"
+
+        reason = "SCALP_NOT_SIDEWAYS_MARKET"
+
+    # ========================================================
+    # 5.7 CLASSIFICATION DIAGNOSTICS
+    # ========================================================
+
+    breakout_rejection_reason = "NOT_CONFIRMED"
+
+    if breakout_qualified:
+
+        breakout_rejection_reason = "NONE"
+
+    elif breakout_side != "NONE":
+
+        if breakout_side != direction_evidence:
+
+            breakout_rejection_reason = (
+                "DIRECTION_MISMATCH"
+            )
+
+        elif not breakout_votes_ok:
+
+            breakout_rejection_reason = (
+                "INSUFFICIENT_VOTES"
+            )
+
+        elif not breakout_momentum_ok:
+
+            breakout_rejection_reason = (
+                "MOMENTUM_FAILED"
+            )
+
+        else:
+
+            breakout_rejection_reason = (
+                "ADMISSION_FAILED_OTHER"
+            )
+
+    elif breakout_developing:
+
+        breakout_rejection_reason = "DEVELOPING"
+
+    structure_rejection_reason = (
+        "NONE" if structure_qualified
+        else "DEVELOPING" if structure_developing
+        else "NOT_QUALIFIED"
+    )
+
+    scalp_rejection_reason = (
+        "PRELIMINARY_FAILED"
+        if not scalp_preliminary
+        else "NOT_SIDEWAYS_MARKET"
+        if not scalp_sideways_ok
+        else "PENDING_UNIT_6"
+    )
+
+    if (
+        not qualified
+        and candidate_stage == "REJECTED"
+        and breakout_side != "NONE"
+    ):
+
+        reason = (
+            "BREAKOUT_REJECTED_"
+            + breakout_rejection_reason
+        )
+
+    # ========================================================
+    # 5.8 ORIGINAL 42-FIELD HANDOVER
+    # ========================================================
+
+    candidate = {
+
+        "symbol": symbol,
+
+        "qualified": qualified,
+        "active_mode": active_mode,
+        "direction": direction,
+        "qualification_reason": reason,
+
+        "live_mark_price": live_price,
+
+        "ema19": ema19,
+        "ema50": ema50,
+        "ema200": ema200,
+
+        "ema19_50_separation_pct": separation,
+
+        "ema_structure": ema_structure,
+        "ema_direction": ema_direction,
+
+        "momentum_direction": directions[1],
+
+        "direction_agreement": (
+            structure_direction != "NONE"
+        ),
+
+        "short_term_move_pct": short_move,
+
+        "absolute_short_term_move_pct":
+            abs(short_move),
+
+        "previous_close": previous_close,
+        "latest_close": latest_close,
+
+        "price_above_ema19": live_price > ema19,
+        "price_above_ema50": live_price > ema50,
+        "price_above_ema200": live_price > ema200,
+
+        "latest_close_above_previous": (
+            latest_close > previous_close
+        ),
+
+        "scalp_direction": scalp_direction,
+        "scalp_move_pct": scalp_move,
+        "scalp_1m_support": scalp_1m_support,
+
+        "structure_direction": structure_direction,
+        "structure_move_pct": structure_move,
+
+        "breakout_direction": breakout_direction,
+        "breakout_move_pct": breakout_move,
+
+        "breakout_fast_support":
+            breakout_fast_support,
+    }
+
+    candidate.update({
+
+        "move_%dm_pct" % period: moves[period]
+
+        for period in periods
+    })
+
+    candidate.update({
+
+        "momentum_%dm_direction" % period:
+            directions[period]
+
+        for period in periods
+    })
+
+    # ========================================================
+    # 5.9 EXTENDED UNIT 6 HANDOVER
+    # ========================================================
+
+    candidate.update({
+
+        "candidate_mode": candidate_mode,
+        "candidate_stage": candidate_stage,
+
+        "higher_mode_developing":
+            higher_mode_developing,
+
+        "breakout_candidate": bool(
+            breakout_qualified
+            or breakout_developing
+        ),
+
+        "structure_candidate": bool(
+            structure_qualified
+            or structure_developing
+        ),
+
+        "breakout_ready": breakout_ready,
+        "structure_ready": structure_ready,
+        "scalp_ready": scalp_ready,
+
+        "sideways_context": sideways_evidence,
+
+        "direction_evidence":
+            direction_evidence,
+
+        "scalp_quality_minimum":
+            scalp_quality_minimum,
+
+        "scalp_price_weight_percent":
+            setting_number(
+                p,
+                "price_action_weight_percent",
+                50
+            ),
+
+        "estimated_round_trip_fee_pct":
+            round_trip_fee,
+
+        "scalp_minimum_fee_coverage":
+            fee_multiplier,
+
+        "candle_data_fresh": True,
+
+        "read_only": True,
+
+        "trade_authorized": False,
+        "order_payload_created": False,
+
+        "strategy_evidence_version":
+            "U5_HYBRID_ADJUSTABLE_V3",
+
+        "unit_4_evidence_version":
+            "U4_HYBRID_V2",
+
+        "classification_revision": "V3.1",
+
+        "candidate_protected": (
+            candidate_stage == "DEVELOPING"
+        ),
+
+        "candidate_age_seconds": candle_age,
+
+        "classification_source":
+            "UNIT5_V8_ADJUSTABLE",
+
+        "original_unit5_qualified": (
+            breakout_qualified
+            or structure_qualified
+            or scalp_preliminary
+        ),
+
+        "original_unit5_mode": (
+            "BREAKOUT" if breakout_qualified
+            else "STRUCTURE" if structure_qualified
+            else "SCALP" if scalp_preliminary
+            else "NONE"
+        ),
+
+        "original_unit5_direction": (
+            breakout_side if breakout_qualified
+            else structure_side if structure_qualified
+            else scalp_direction_candidate
+            if scalp_preliminary
+            else "NONE"
+        ),
+
+        "original_unit5_reason":
+            "INTEGRATED_V8_CLASSIFIER",
+
+        "original_hybrid_conflict": False,
+
+        "optimization_version": "UNIT5_V8",
+
+        "hybrid_structure_qualified":
+            structure_qualified,
+
+        "hybrid_breakout_qualified":
+            breakout_qualified,
+
+        "structure_direction_votes":
+            vote_count(structure_side),
+
+        "structure_extension_atr":
+            extension_atr,
+
+        "structure_extension_pass":
+            structure_extension_ok,
+
+        "structure_momentum_agreement":
+            structure_momentum_ok,
+
+        "breakout_confirmation_votes":
+            vote_count(breakout_side),
+
+        "developing_breakout_direction":
+            developing_breakout_direction,
+
+        "developing_structure_direction":
+            developing_structure_direction,
+
+        "scalp_preliminary":
+            scalp_preliminary,
+
+        "qualification_tuning_revision":
+            "UNIT5_V8_FULLY_ADJUSTABLE",
+
+        "structure_ema_alignment_mode":
+            structure_ema_mode,
+
+        "structure_trend_direction":
+            structure_trend,
+
+        "structure_votes_pass":
+            structure_votes_ok,
+
+        "structure_momentum_pass":
+            structure_momentum_ok,
+
+        "breakout_votes_pass":
+            breakout_votes_ok,
+
+        "breakout_momentum_pass":
+            breakout_momentum_ok,
+
+        "scalp_preliminary_ema_min_pct":
+            scalp_ema_min,
+
+        "scalp_preliminary_move_min_pct":
+            scalp_move_min,
+
+        "scalp_sideways_required":
+            scalp_require_sideways,
+
+        "scalp_sideways_pass":
+            scalp_sideways_ok,
+
+        "scalp_direction_candidate":
+            scalp_direction_candidate,
+
+        "scalp_quality_pending_unit6":
+            scalp_ready,
+    })
+
+    # ========================================================
+    # 5.10 CONCISE CLASSIFICATION REPORT
+    # ========================================================
+
+    report = {
+
+        "MARKET SYMBOL": symbol,
+
+        "BREAKOUT CONFIRMED":
+            breakout_side != "NONE",
+
+        "BREAKOUT VOTES PASS":
+            breakout_votes_ok,
+
+        "BREAKOUT MOMENTUM PASS":
+            breakout_momentum_ok,
+
+        "BREAKOUT ADMISSION":
+            breakout_qualified,
+
+        "BREAKOUT DEVELOPING":
+            breakout_developing,
+
+        "BREAKOUT REJECTION":
+            breakout_rejection_reason,
+
+        "STRUCTURE EMA MODE":
+            structure_ema_mode,
+
+        "STRUCTURE TREND":
+            structure_trend,
+
+        "STRUCTURE VOTES PASS":
+            structure_votes_ok,
+
+        "STRUCTURE MOMENTUM PASS":
+            structure_momentum_ok,
+
+        "STRUCTURE EXTENSION ATR":
+            extension_atr,
+
+        "STRUCTURE ADMISSION":
+            structure_qualified,
+
+        "STRUCTURE DEVELOPING":
+            structure_developing,
+
+        "STRUCTURE REJECTION":
+            structure_rejection_reason,
+
+        "SCALP PRELIMINARY":
+            scalp_preliminary,
+
+        "SCALP DIRECTION":
+            scalp_direction_candidate,
+
+        "SCALP SIDEWAYS PASS":
+            scalp_sideways_ok,
+
+        "SCALP REJECTION":
+            scalp_rejection_reason,
+
+        "SCALP QUALITY MINIMUM":
+            scalp_quality_minimum,
+
+        "ESTIMATED ROUND TRIP FEE PERCENT":
+            round_trip_fee,
+
+        "HIGHER MODE DEVELOPING":
+            higher_mode_developing,
+
+        "CANDIDATE MODE":
+            candidate_mode,
+
+        "CANDIDATE STAGE":
+            candidate_stage,
+
+        "ACTIVE MODE":
+            active_mode,
+
+        "DIRECTION":
+            direction,
+
+        "QUALIFIED":
+            qualified,
+
+        "REASON":
+            reason,
+
+        "STATUS":
+            "READY",
+    }
+
+    for key, value in report.items():
+
+        log(
+            "UNIT 5 "
+            + key
+            + " = "
+            + str(value)
+        )
+
+    return candidate
+
+
+# ============================================================
+# 5.11 STARTUP CLASSIFICATION
+# ============================================================
+
+FRESH_UNIT_5_VALIDATION_READY = False
+
+FRESH_UNIT_5_OPTIMIZATION_READY = False
+
+FRESH_RECONSTRUCTION_SIGNAL_CANDIDATE = None
+
+try:
+
+    FRESH_RECONSTRUCTION_SIGNAL_CANDIDATE = (
+        fresh_reconstruction_unit_5(
+            FRESH_RECONSTRUCTION_CONFIG,
+            FRESH_RECONSTRUCTION_ANALYSIS_SNAPSHOT
+        )
+    )
+
+    FRESH_UNIT_5_OPTIMIZATION_READY = True
+
+    log("UNIT 5 INITIALIZATION = PASS")
+
+except Exception as exc:
+
+    log(
+        "UNIT 5 INITIALIZATION ERROR = "
+        + str(exc)
+    )
+
+    log("UNIT 5 STATUS = UNAVAILABLE")
+
+
+# ============================================================
+# END COMPLETE LEAN UNIT 5
+# UNIT 6 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
