@@ -8009,3 +8009,1059 @@ except Exception as exc:
 # UNIT 9 FOLLOWS
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# WEEX BOT - COMPLETE LEAN UNIT 9
+# UNIVERSAL ENTRY PREPARATION
+# ACCEPTED ENTRY MARGIN HANDOVER
+# CONSECUTIVE SIGNAL CONFIRMATION
+# FIXED RENDER LEVERAGE
+# DEMO AND LIVE CASH COMPATIBLE
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 9.1 INDEPENDENT SIGNAL CONFIRMATION STATE
+#
+# NEW ENTRY SIGNALS ONLY
+# NO EXISTING POSITION MANAGEMENT DEPENDENCY
+# ============================================================
+
+UNIT_9_CONFIRMATION_STATE = {}
+
+UNIT_9_CONFIRMATION_LOCK = threading.RLock()
+
+
+def unit_9_reset_confirmations(account_id=None):
+
+    with UNIT_9_CONFIRMATION_LOCK:
+
+        if account_id is None:
+
+            UNIT_9_CONFIRMATION_STATE.clear()
+
+        else:
+
+            UNIT_9_CONFIRMATION_STATE.pop(
+                account_id, None
+            )
+
+
+# ============================================================
+# 9.2 CONSECUTIVE SIGNAL CONFIRMATION
+#
+# SAME ACCOUNT
+# SAME ENVIRONMENT
+# SAME SYMBOL
+# SAME STRATEGY
+# SAME DIRECTION
+#
+# REPEATED SNAPSHOT DOES NOT INCREASE COUNT
+# ============================================================
+
+def unit_9_confirm_signal(
+    account_id,
+    environment,
+    symbol,
+    mode,
+    direction,
+    reference_time_ms,
+    required_confirmations,
+    expiry_seconds
+):
+
+    now_ms = int(time.time() * 1000)
+
+    reference_time_ms = int(
+        reference_time_ms
+    )
+
+    required = int(
+        required_confirmations
+    )
+
+    expiry_ms = int(
+        float(expiry_seconds) * 1000
+    )
+
+    if required < 1 or expiry_ms <= 0:
+
+        raise ValueError(
+            "UNIT 9 INVALID CONFIRMATION SETTINGS"
+        )
+
+    identity = (
+
+        environment,
+
+        symbol,
+
+        mode,
+
+        direction,
+    )
+
+    with UNIT_9_CONFIRMATION_LOCK:
+
+        if not (
+            -15000
+            <= now_ms - reference_time_ms
+            <= expiry_ms
+        ):
+
+            UNIT_9_CONFIRMATION_STATE.pop(
+                account_id, None
+            )
+
+            return {
+
+                "confirmations": 0,
+
+                "required_confirmations":
+                    required,
+
+                "confirmation_pass": False,
+
+                "reason":
+                    "SIGNAL_EXPIRED",
+            }
+
+        previous = (
+            UNIT_9_CONFIRMATION_STATE.get(
+                account_id
+            )
+        )
+
+        reset_required = (
+
+            previous is None
+
+            or previous["identity"] != identity
+
+            or now_ms
+                - previous["last_seen_ms"]
+                > expiry_ms
+
+            or reference_time_ms
+                < previous["reference_time_ms"]
+        )
+
+        if reset_required:
+
+            state = {
+
+                "identity":
+                    identity,
+
+                "confirmations":
+                    1,
+
+                "reference_time_ms":
+                    reference_time_ms,
+
+                "first_seen_ms":
+                    now_ms,
+
+                "last_seen_ms":
+                    now_ms,
+            }
+
+        else:
+
+            state = dict(previous)
+
+            if (
+                reference_time_ms
+                > previous["reference_time_ms"]
+            ):
+
+                state["confirmations"] = min(
+
+                    previous["confirmations"] + 1,
+
+                    required
+                )
+
+                state["reference_time_ms"] = (
+                    reference_time_ms
+                )
+
+                state["last_seen_ms"] = now_ms
+
+        UNIT_9_CONFIRMATION_STATE[
+            account_id
+        ] = state
+
+        passed = (
+            state["confirmations"] >= required
+        )
+
+        return {
+
+            "confirmations":
+                state["confirmations"],
+
+            "required_confirmations":
+                required,
+
+            "confirmation_pass":
+                passed,
+
+            "reference_time_ms":
+                reference_time_ms,
+
+            "first_seen_ms":
+                state["first_seen_ms"],
+
+            "reason":
+                "CONFIRMATIONS_COMPLETE"
+                if passed
+                else "AWAITING_CONFIRMATIONS",
+        }
+
+
+# ============================================================
+# 9.3 ACCEPTED ENTRY MARGIN
+#
+# UNIT 8 IS THE CONFIGURATION AUTHORITY
+# NO SECOND RENDER ACCEPTANCE DECISION
+# ============================================================
+
+def unit_9_accepted_entry_margin(
+    unit_8_result
+):
+
+    accepted = unit_8_result.get(
+        "accepted_margin"
+    )
+
+    if accepted is None:
+
+        return None
+
+    return unit_7_v10_decimal(
+
+        accepted,
+
+        "ACCEPTED ENTRY MARGIN"
+    )
+
+
+# ============================================================
+# 9.4 MAIN ENTRY PREPARATION
+# ============================================================
+
+def fresh_reconstruction_unit_9(
+    config,
+    unit_8_result
+):
+
+    exchange = config["exchange"]
+
+    strategy = dict(
+        config["strategy"]
+    )
+
+    common = dict(
+        config["qualification"]["common"]
+    )
+
+    market_symbol = exchange[
+        "market_symbol"
+    ]
+
+    order_symbol = exchange[
+        "order_symbol"
+    ]
+
+    environment = config[
+        "execution_environment"
+    ]
+
+    upstream = (
+
+        dict(unit_8_result)
+
+        if isinstance(
+            unit_8_result, dict
+        )
+
+        else {}
+    )
+
+    account_id = upstream.get(
+        "account_id"
+    )
+
+    mode = upstream.get(
+        "active_mode", "NONE"
+    )
+
+    direction = upstream.get(
+        "direction", "NONE"
+    )
+
+    qualified = (
+
+        upstream.get(
+            "signal_qualified"
+        ) is True
+    )
+
+    # --------------------------------------------------------
+    # CONFIRMATION CONFIGURATION
+    # --------------------------------------------------------
+
+    confirmation_setting = strategy.get(
+
+        "mode_confirmations",
+
+        common.get(
+            "mode_confirmations", 3
+        )
+    )
+
+    required_confirmations = int(
+        confirmation_setting
+    )
+
+    signal_expiry = float(
+
+        strategy.get(
+
+            "signal_expiry_seconds",
+
+            common.get(
+                "candidate_expiry_seconds",
+                120
+            )
+        )
+    )
+
+    # ========================================================
+    # 9.5 ORIGINAL UNIT 10 HANDOVER CONTRACT
+    # ========================================================
+
+    result = {
+
+        "unit_9_version":
+            "UNIT9_V5_UNIVERSAL",
+
+        "status":
+            "IDLE",
+
+        "symbol":
+            market_symbol,
+
+        "order_symbol":
+            order_symbol,
+
+        "account_id":
+            account_id,
+
+        "execution_environment":
+            environment,
+
+        "active_mode":
+            mode,
+
+        "direction":
+            direction,
+
+        "signal_qualified":
+            qualified,
+
+        "execution_intent":
+            False,
+
+        "trade_plan_ready":
+            False,
+
+        "trade_plan":
+            None,
+
+        "execution_ready":
+            False,
+
+        "execution_candidate":
+            None,
+
+        "skip_reason":
+            "NONE",
+
+        "order_payload_created":
+            False,
+
+        "tp_execution_requested":
+            False,
+
+        "sl_execution_requested":
+            False,
+
+        "entry_margin_usdt":
+            None,
+
+        "entry_margin_source":
+            "UNIT8_ACCEPTED_CONFIGURATION",
+
+        "entry_margin_status":
+            upstream.get(
+                "entry_margin_status",
+                "UNAVAILABLE"
+            ),
+
+        "entry_margin_verified":
+            False,
+
+        "minimum_required_margin":
+            upstream.get(
+                "minimum_required_margin"
+            ),
+
+        "quantity":
+            None,
+
+        "quantity_text":
+            None,
+
+        "selected_leverage":
+            None,
+
+        "leverage_source":
+            "FIXED_RENDER_SETTING",
+
+        "exchange_leverage_verified":
+            False,
+
+        "confirmation_count":
+            0,
+
+        "confirmations_required":
+            required_confirmations,
+
+        "confirmation_pass":
+            False,
+
+        "signal_expiry_seconds":
+            signal_expiry,
+
+        "signal_reference_time_ms":
+            None,
+
+        "margin_budget_prechecked":
+            False,
+
+        "margin_budget_fresh_verified":
+            False,
+
+        "position_flat":
+            upstream.get(
+                "position_flat"
+            ),
+
+        "max_backups":
+            5,
+
+        "backup_sizing_mode":
+            "PERCENT_AVAILABLE_BALANCE",
+
+        "backup_margin_reserved":
+            False,
+
+        "trade_authorized":
+            False,
+
+        "exchange_write":
+            False,
+
+        "read_only":
+            True,
+    }
+
+    # ========================================================
+    # 9.6 CONCISE REPORTING
+    # ========================================================
+
+    def finish(
+        status,
+        reason,
+        reset=False
+    ):
+
+        if reset and account_id:
+
+            unit_9_reset_confirmations(
+                account_id
+            )
+
+        result["status"] = status
+
+        result["skip_reason"] = str(
+            reason
+        )
+
+        report = {
+
+            "MARKET SYMBOL":
+                market_symbol,
+
+            "ACTIVE ORDER SYMBOL":
+                order_symbol,
+
+            "EXECUTION ENVIRONMENT":
+                environment,
+
+            "ACTIVE MODE":
+                result["active_mode"],
+
+            "DIRECTION":
+                result["direction"],
+
+            "ENTRY MARGIN":
+                result["entry_margin_usdt"],
+
+            "ENTRY MARGIN SOURCE":
+                result["entry_margin_source"],
+
+            "ENTRY MARGIN STATUS":
+                result["entry_margin_status"],
+
+            "MINIMUM REQUIRED MARGIN":
+                result["minimum_required_margin"],
+
+            "QUANTITY":
+                result["quantity_text"],
+
+            "RENDER LEVERAGE":
+                result["selected_leverage"],
+
+            "SIGNAL CONFIRMATIONS":
+                str(
+                    result["confirmation_count"]
+                )
+                + " / "
+                + str(
+                    required_confirmations
+                ),
+
+            "CONFIRMATION PASS":
+                result["confirmation_pass"],
+
+            "MAX BACKUPS":
+                5,
+
+            "BACKUP MULTIPLIERS":
+                "NONE",
+
+            "BACKUP MARGIN RESERVED":
+                False,
+
+            "EXECUTION READY":
+                result["execution_ready"],
+
+            "TRADE AUTHORIZED":
+                False,
+
+            "ORDER PAYLOAD CREATED":
+                False,
+
+            "EXCHANGE WRITE":
+                "NONE",
+
+            "STATUS":
+                status,
+
+            "SKIP REASON":
+                reason,
+        }
+
+        for key, value in report.items():
+
+            log(
+
+                "UNIT 9 "
+
+                + key
+
+                + " = "
+
+                + str(value)
+            )
+
+        return result
+
+    # ========================================================
+    # 9.7 RETAIN ACCEPTED ENTRY CONFIGURATION
+    # EVEN WHEN NO NEW SIGNAL EXISTS
+    # ========================================================
+
+    try:
+
+        accepted_margin = (
+            unit_9_accepted_entry_margin(
+                upstream
+            )
+        )
+
+        if accepted_margin is not None:
+
+            result[
+                "entry_margin_usdt"
+            ] = str(accepted_margin)
+
+    except Exception as exc:
+
+        return finish(
+
+            "IDLE",
+
+            "ACCEPTED_MARGIN_INVALID: "
+            + str(exc),
+
+            reset=True
+        )
+
+    # ========================================================
+    # 9.8 NORMAL IDLE HANDOVER
+    #
+    # NO UNIT 8 VERSION RESTRICTION
+    # NO DEMO-ONLY RESTRICTION
+    # ========================================================
+
+    if not upstream:
+
+        return finish(
+
+            "IDLE",
+
+            "UNIT_8_RESULT_UNAVAILABLE",
+
+            reset=True
+        )
+
+    if upstream.get("status") != "READY":
+
+        return finish(
+
+            "IDLE",
+
+            upstream.get(
+                "skip_reason",
+                "UNIT_8_NOT_READY"
+            ),
+
+            reset=True
+        )
+
+    if (
+
+        upstream.get(
+            "execution_intent"
+        ) is not True
+
+        or upstream.get(
+            "trade_plan_ready"
+        ) is not True
+
+        or not qualified
+    ):
+
+        return finish(
+
+            "IDLE",
+
+            "NO_PREPARED_ENTRY_SIGNAL",
+
+            reset=True
+        )
+
+    # ========================================================
+    # 9.9 ENTRY PLAN HANDOVER
+    # ========================================================
+
+    plan = upstream.get(
+        "trade_plan"
+    )
+
+    if not isinstance(plan, dict):
+
+        return finish(
+
+            "IDLE",
+
+            "TRADE_PLAN_UNAVAILABLE",
+
+            reset=True
+        )
+
+    sizing = plan.get(
+        "position_sizing"
+    )
+
+    if not isinstance(sizing, dict):
+
+        return finish(
+
+            "IDLE",
+
+            "POSITION_SIZING_UNAVAILABLE",
+
+            reset=True
+        )
+
+    # --------------------------------------------------------
+    # ESSENTIAL ENTRY IDENTITY
+    # NOT AN EXCHANGE VERIFICATION GATE
+    # --------------------------------------------------------
+
+    if (
+
+        not account_id
+
+        or plan.get("account_id")
+            != account_id
+
+        or plan.get("symbol")
+            != market_symbol
+
+        or plan.get("order_symbol")
+            != order_symbol
+
+        or plan.get("execution_environment")
+            != environment
+
+        or plan.get("active_mode")
+            != mode
+
+        or plan.get("direction")
+            != direction
+
+        or mode not in (
+            "BREAKOUT",
+            "STRUCTURE",
+            "SCALP"
+        )
+
+        or direction not in (
+            "LONG",
+            "SHORT"
+        )
+    ):
+
+        return finish(
+
+            "IDLE",
+
+            "ENTRY_PLAN_IDENTITY_MISMATCH",
+
+            reset=True
+        )
+
+    # ========================================================
+    # 9.10 PRESERVE EXACT UNIT 8 QUANTITY
+    #
+    # NO RESIZING
+    # NO FIXED QUANTITY PRECISION
+    # NO FIXED CONTRACT MULTIPLIER
+    # NO HARDCODED SYMBOL
+    # ========================================================
+
+    try:
+
+        quantity = unit_7_v10_decimal(
+
+            plan.get("quantity_text"),
+
+            "ENTRY QUANTITY"
+        )
+
+        leverage = unit_7_v10_decimal(
+
+            sizing.get("leverage_target"),
+
+            "SELECTED LEVERAGE"
+        )
+
+        if accepted_margin is None:
+
+            raise ValueError(
+                "ACCEPTED_MARGIN_UNAVAILABLE"
+            )
+
+    except Exception as exc:
+
+        return finish(
+
+            "IDLE",
+
+            "ENTRY_PLAN_NUMERIC_ERROR: "
+            + str(exc),
+
+            reset=True
+        )
+
+    result.update({
+
+        "entry_margin_verified":
+            True,
+
+        "quantity":
+            float(quantity),
+
+        "quantity_text":
+            format(quantity, "f"),
+
+        "selected_leverage":
+            float(leverage),
+
+        "margin_budget_prechecked":
+            True,
+    })
+
+    # ========================================================
+    # 9.11 CONSECUTIVE SIGNAL CONFIRMATIONS
+    #
+    # COUNT FRESH MARKET SNAPSHOTS ONLY
+    # ========================================================
+
+    reference_time = plan.get(
+        "signal_reference_time_ms"
+    )
+
+    if reference_time is None:
+
+        return finish(
+
+            "IDLE",
+
+            "SIGNAL_REFERENCE_UNAVAILABLE",
+
+            reset=True
+        )
+
+    try:
+
+        confirmation = unit_9_confirm_signal(
+
+            account_id=account_id,
+
+            environment=environment,
+
+            symbol=market_symbol,
+
+            mode=mode,
+
+            direction=direction,
+
+            reference_time_ms=reference_time,
+
+            required_confirmations=(
+                required_confirmations
+            ),
+
+            expiry_seconds=signal_expiry
+        )
+
+    except Exception as exc:
+
+        return finish(
+
+            "IDLE",
+
+            "CONFIRMATION_ERROR: "
+            + str(exc),
+
+            reset=True
+        )
+
+    result.update({
+
+        "confirmation_count":
+
+            confirmation[
+                "confirmations"
+            ],
+
+        "confirmations_required":
+
+            confirmation[
+                "required_confirmations"
+            ],
+
+        "confirmation_pass":
+
+            confirmation[
+                "confirmation_pass"
+            ],
+
+        "signal_reference_time_ms":
+
+            int(reference_time),
+    })
+
+    if not confirmation[
+        "confirmation_pass"
+    ]:
+
+        return finish(
+
+            "IDLE",
+
+            confirmation["reason"]
+        )
+
+    # ========================================================
+    # 9.12 COMPLETE UNIT 10 EXECUTION CANDIDATE
+    #
+    # NO ORDER SUBMISSION
+    # NO BOT_MODE ADMISSION HERE
+    # NO BACKUP EXECUTION HERE
+    # ========================================================
+
+    execution_candidate = {
+
+        "account_id":
+            account_id,
+
+        "symbol":
+            market_symbol,
+
+        "order_symbol":
+            order_symbol,
+
+        "active_mode":
+            mode,
+
+        "direction":
+            direction,
+
+        "trade_plan":
+            plan,
+
+        "execution_environment":
+            environment,
+
+        "quantity_text":
+            format(quantity, "f"),
+
+        "entry_margin_usdt":
+            str(accepted_margin),
+
+        "selected_leverage":
+            float(leverage),
+
+        "confirmation_count":
+
+            confirmation[
+                "confirmations"
+            ],
+
+        "confirmations_required":
+
+            confirmation[
+                "required_confirmations"
+            ],
+
+        "signal_reference_time_ms":
+            int(reference_time),
+
+        "signal_expiry_seconds":
+            signal_expiry,
+    }
+
+    result.update({
+
+        "status":
+            "READY",
+
+        "active_mode":
+            mode,
+
+        "direction":
+            direction,
+
+        "signal_qualified":
+            True,
+
+        "execution_intent":
+            True,
+
+        "trade_plan_ready":
+            True,
+
+        "trade_plan":
+            plan,
+
+        "execution_ready":
+            True,
+
+        "execution_candidate":
+            execution_candidate,
+
+        "skip_reason":
+            "NONE",
+
+        "trade_authorized":
+            False,
+
+        "exchange_write":
+            False,
+    })
+
+    return finish(
+
+        "READY",
+
+        "NONE"
+    )
+
+
+# ============================================================
+# 9.13 INDEPENDENT STARTUP EXECUTION
+# ============================================================
+
+FRESH_UNIT_9_VALIDATION_READY = False
+
+FRESH_UNIT_9_OPTIMIZATION_READY = False
+
+FRESH_RECONSTRUCTION_UNIT_9_RESULT = None
+
+try:
+
+    FRESH_RECONSTRUCTION_UNIT_9_RESULT = (
+
+        fresh_reconstruction_unit_9(
+
+            FRESH_RECONSTRUCTION_CONFIG,
+
+            FRESH_RECONSTRUCTION_UNIT_8_RESULT
+        )
+    )
+
+    FRESH_UNIT_9_OPTIMIZATION_READY = True
+
+    log(
+        "UNIT 9 INITIALIZATION = PASS"
+    )
+
+except Exception as exc:
+
+    log(
+
+        "UNIT 9 INITIALIZATION ERROR = "
+
+        + str(exc)
+    )
+
+    log(
+        "UNIT 9 STATUS = UNAVAILABLE"
+    )
+
+
+# ============================================================
+# END COMPLETE LEAN UNIT 9
+# UNIT 10 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
