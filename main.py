@@ -34316,22 +34316,25 @@ def scan_call(name, function, *args, **kwargs):
             "ok": True,
             "unit": name,
             "result": result,
+            "error": None,
         }
 
     except Exception as exc:
 
-        scan_log_change(
-            name + " ERROR",
-            type(exc).__name__ + ": " + str(exc)
+        error = (
+            f"{type(exc).__name__}: {exc}"
+        )
+
+        log(
+            f"SCAN {name} ERROR = {error}"
         )
 
         return {
             "ok": False,
             "unit": name,
             "result": None,
-            "error": str(exc),
+            "error": error,
         }
-
 
 # ============================================================
 # SCAN 03 - RESULT RESOLUTION
