@@ -35280,31 +35280,45 @@ def scan_reporting(config, context):
 # UNITS 3 AND 4
 # ============================================================
 
-def scan_entry_market_analysis():
+def scan_entry_market_analysis(config=None):
+
+    global FRESH_RECONSTRUCTION_MARKET_SNAPSHOT
+    global FRESH_RECONSTRUCTION_ANALYSIS_SNAPSHOT
+
+    if config is None:
+        config = FRESH_RECONSTRUCTION_CONFIG
 
     market_call = scan_call(
         "UNIT 3",
         fresh_reconstruction_unit_3
     )
 
-    market = scan_resolve_result(
-        market_call,
-        "FRESH_RECONSTRUCTION_MARKET_SNAPSHOT"
-    )
-
-    if market is None:
-
+    if not market_call.get("ok"):
         return None, None
+
+    market = market_call.get("result")
+
+    if not isinstance(market, dict):
+        return None, None
+
+    FRESH_RECONSTRUCTION_MARKET_SNAPSHOT = market
 
     analysis_call = scan_call(
         "UNIT 4",
-        fresh_reconstruction_unit_4
+        fresh_reconstruction_unit_4,
+        config,
+        market
     )
 
-    analysis = scan_resolve_result(
-        analysis_call,
-        "FRESH_RECONSTRUCTION_ANALYSIS_SNAPSHOT"
-    )
+    if not analysis_call.get("ok"):
+        return market, None
+
+    analysis = analysis_call.get("result")
+
+    if not isinstance(analysis, dict):
+        return market, None
+
+    FRESH_RECONSTRUCTION_ANALYSIS_SNAPSHOT = analysis
 
     return market, analysis
 
