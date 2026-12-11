@@ -26224,3 +26224,1977 @@ except Exception as exc:
 # END UNIT 14 PART 4 OF 4
 # END COMPLETE RECONSTRUCTED UNIT 14 V8
 # ============================================================
+
+
+# ============================================================
+# WEEX BOT - COMPLETE RECONSTRUCTED UNIT 15
+# VERSION V8 LEAN INDEPENDENT REPORTING
+# PART 1 OF 3
+# ZERO INDENTATION
+# ============================================================
+
+UNIT15_VERSION = "V8_LEAN_INDEPENDENT"
+
+UNIT15_DB_PATH = "/var/data/unit15_reporting_v8.sqlite3"
+
+UNIT15_LOCK = threading.RLock()
+
+UNIT15_ZERO = Decimal("0")
+
+UNIT15_WAT = timezone(
+    timedelta(hours=1)
+)
+
+UNIT15_REPORT_HOURS = (
+    5,
+    13,
+    21
+)
+
+UNIT15_COMMANDS = {
+    "/report": 0,
+    "/report1h": 1,
+    "/report8h": 8,
+    "/report24h": 24,
+}
+
+UNIT15_STARTUP_TIME = int(
+    time.time()
+)
+
+UNIT15_WORKER_STARTED = False
+
+UNIT15_STOP_EVENT = threading.Event()
+
+UNIT15_WORKER_THREAD = None
+
+
+# ============================================================
+# 15.1 DECIMAL FOUNDATION
+# ============================================================
+
+def unit15_decimal(value):
+
+    result = Decimal(str(value))
+
+    if not result.is_finite():
+
+        raise ValueError(
+            "UNIT 15 INVALID NUMBER"
+        )
+
+    return result
+
+
+def unit15_amount(value):
+
+    return format(
+        unit15_decimal(value),
+        "f"
+    )
+
+
+def unit15_optional_amount(value):
+
+    if value is None:
+
+        return None
+
+    return unit15_amount(value)
+
+
+# ============================================================
+# 15.2 REPORTING TIME
+# ============================================================
+
+def unit15_now():
+
+    return int(time.time())
+
+
+def unit15_wat_time(timestamp=None):
+
+    if timestamp is None:
+
+        timestamp = unit15_now()
+
+    return datetime.fromtimestamp(
+        timestamp,
+        UNIT15_WAT
+    )
+
+
+def unit15_time_text(timestamp=None):
+
+    return unit15_wat_time(
+        timestamp
+    ).strftime(
+        "%Y-%m-%d %H:%M:%S WAT"
+    )
+
+
+def unit15_report_window(
+    hours,
+    end_time=None
+):
+
+    if end_time is None:
+
+        end_time = unit15_now()
+
+    hours = int(hours)
+
+    if hours not in (1, 8, 24):
+
+        raise ValueError(
+            "UNIT 15 INVALID REPORT HOURS"
+        )
+
+    return {
+        "hours": hours,
+        "start_time": end_time - hours * 3600,
+        "end_time": end_time,
+    }
+
+
+# ============================================================
+# 15.3 INDEPENDENT SQLITE CONNECTION
+# ============================================================
+
+@contextmanager
+def unit15_db():
+
+    os.makedirs(
+        os.path.dirname(UNIT15_DB_PATH),
+        exist_ok=True
+    )
+
+    db = sqlite3.connect(
+        UNIT15_DB_PATH,
+        timeout=30
+    )
+
+    db.row_factory = sqlite3.Row
+
+    db.execute(
+        "PRAGMA busy_timeout=30000"
+    )
+
+    try:
+
+        yield db
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.4 REPORTING DATABASE INITIALIZATION
+#
+# REPORTING DATABASE DOES NOT CONTROL
+# EXECUTION DATABASES
+# ============================================================
+
+def unit15_initialize_database():
+
+    with unit15_db() as db:
+
+        db.executescript("""
+
+        CREATE TABLE IF NOT EXISTS transactions (
+
+            transaction_id TEXT PRIMARY KEY,
+
+            account_id TEXT NOT NULL,
+
+            environment TEXT NOT NULL,
+
+            market_symbol TEXT,
+
+            order_symbol TEXT NOT NULL,
+
+            lot_id TEXT,
+
+            cycle_id TEXT,
+
+            entry_type TEXT,
+
+            direction TEXT NOT NULL,
+
+            stage TEXT NOT NULL,
+
+            action TEXT NOT NULL,
+
+            quantity TEXT NOT NULL,
+
+            average_price TEXT,
+
+            leverage TEXT,
+
+            contract_multiplier TEXT,
+
+            exchange_order_id TEXT,
+
+            status TEXT NOT NULL,
+
+            source TEXT NOT NULL,
+
+            created_at INTEGER NOT NULL,
+
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS equity_snapshots (
+
+            account_id TEXT NOT NULL,
+
+            environment TEXT NOT NULL,
+
+            snapshot_time INTEGER NOT NULL,
+
+            available_balance TEXT,
+
+            account_equity TEXT,
+
+            open_positions INTEGER,
+
+            PRIMARY KEY (
+
+                account_id,
+
+                environment,
+
+                snapshot_time
+            )
+        );
+
+        CREATE TABLE IF NOT EXISTS position_snapshots (
+
+            account_id TEXT NOT NULL,
+
+            environment TEXT NOT NULL,
+
+            order_symbol TEXT NOT NULL,
+
+            direction TEXT NOT NULL,
+
+            quantity TEXT NOT NULL,
+
+            entry_price TEXT,
+
+            mark_price TEXT,
+
+            unrealized_pnl TEXT,
+
+            liquidation_price TEXT,
+
+            updated_at INTEGER NOT NULL,
+
+            PRIMARY KEY (
+
+                account_id,
+
+                environment,
+
+                order_symbol,
+
+                direction
+            )
+        );
+
+        CREATE TABLE IF NOT EXISTS report_deliveries (
+
+            delivery_id TEXT PRIMARY KEY,
+
+            account_id TEXT NOT NULL,
+
+            environment TEXT NOT NULL,
+
+            report_type TEXT NOT NULL,
+
+            window_start INTEGER,
+
+            window_end INTEGER,
+
+            message TEXT,
+
+            status TEXT NOT NULL,
+
+            telegram_message_id TEXT,
+
+            attempts INTEGER NOT NULL DEFAULT 0,
+
+            created_at INTEGER NOT NULL,
+
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS telegram_commands (
+
+            update_id INTEGER PRIMARY KEY,
+
+            chat_id TEXT NOT NULL,
+
+            command TEXT NOT NULL,
+
+            status TEXT NOT NULL,
+
+            created_at INTEGER NOT NULL,
+
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS reporting_state (
+
+            state_key TEXT PRIMARY KEY,
+
+            state_value TEXT,
+
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS
+        unit15_transaction_account_time_idx
+
+        ON transactions (
+
+            account_id,
+
+            environment,
+
+            updated_at
+        );
+
+        CREATE INDEX IF NOT EXISTS
+        unit15_transaction_lot_idx
+
+        ON transactions (
+
+            account_id,
+
+            lot_id
+        );
+
+        CREATE INDEX IF NOT EXISTS
+        unit15_equity_time_idx
+
+        ON equity_snapshots (
+
+            account_id,
+
+            environment,
+
+            snapshot_time
+        );
+
+        """)
+
+
+# ============================================================
+# 15.5 PERSISTENT REPORTING STATE
+# ============================================================
+
+def unit15_get_state(
+    key,
+    default=None
+):
+
+    with unit15_db() as db:
+
+        row = db.execute("""
+
+            SELECT state_value
+
+            FROM reporting_state
+
+            WHERE state_key = ?
+
+        """, (key,)).fetchone()
+
+    if row is None:
+
+        return default
+
+    return row["state_value"]
+
+
+def unit15_set_state(
+    key,
+    value
+):
+
+    with unit15_db() as db:
+
+        db.execute("""
+
+            INSERT INTO reporting_state (
+
+                state_key,
+
+                state_value,
+
+                updated_at
+            )
+
+            VALUES (?, ?, ?)
+
+            ON CONFLICT(state_key)
+
+            DO UPDATE SET
+
+                state_value =
+                    excluded.state_value,
+
+                updated_at =
+                    excluded.updated_at
+
+        """, (
+
+            key,
+
+            str(value),
+
+            unit15_now()
+        ))
+
+
+# ============================================================
+# 15.6 INDEPENDENT TRANSACTION STORAGE
+#
+# CUMULATIVE CONFIRMED FILLS
+# ONE RECORD PER EXCHANGE ORDER
+# ============================================================
+
+def unit15_store_transaction(record):
+
+    quantity = unit15_decimal(
+        record["quantity"]
+    )
+
+    if quantity <= 0:
+
+        return False
+
+    transaction_id = record[
+        "transaction_id"
+    ]
+
+    with UNIT15_LOCK:
+
+        with unit15_db() as db:
+
+            db.execute(
+                "BEGIN IMMEDIATE"
+            )
+
+            previous = db.execute("""
+
+                SELECT *
+
+                FROM transactions
+
+                WHERE transaction_id = ?
+
+            """, (
+                transaction_id,
+            )).fetchone()
+
+            if previous is not None:
+
+                if (
+
+                    previous["account_id"]
+
+                    != record["account_id"]
+
+                    or previous["environment"]
+
+                    != record["environment"]
+                ):
+
+                    raise RuntimeError(
+
+                        "UNIT 15 TRANSACTION "
+
+                        "IDENTITY MISMATCH"
+                    )
+
+                old_quantity = unit15_decimal(
+
+                    previous["quantity"]
+                )
+
+                if quantity < old_quantity:
+
+                    return False
+
+                if (
+
+                    quantity == old_quantity
+
+                    and record.get("average_price")
+                        is None
+
+                    and previous["average_price"]
+                        is not None
+                ):
+
+                    record = dict(record)
+
+                    record["average_price"] = (
+
+                        previous["average_price"]
+                    )
+
+            db.execute("""
+
+                INSERT INTO transactions (
+
+                    transaction_id,
+
+                    account_id,
+
+                    environment,
+
+                    market_symbol,
+
+                    order_symbol,
+
+                    lot_id,
+
+                    cycle_id,
+
+                    entry_type,
+
+                    direction,
+
+                    stage,
+
+                    action,
+
+                    quantity,
+
+                    average_price,
+
+                    leverage,
+
+                    contract_multiplier,
+
+                    exchange_order_id,
+
+                    status,
+
+                    source,
+
+                    created_at,
+
+                    updated_at
+                )
+
+                VALUES (
+
+                    ?, ?, ?, ?, ?,
+
+                    ?, ?, ?, ?, ?,
+
+                    ?, ?, ?, ?, ?,
+
+                    ?, ?, ?, ?, ?
+                )
+
+                ON CONFLICT(transaction_id)
+
+                DO UPDATE SET
+
+                    quantity =
+                        excluded.quantity,
+
+                    average_price =
+                        excluded.average_price,
+
+                    exchange_order_id =
+                        COALESCE(
+
+                            excluded.exchange_order_id,
+
+                            transactions.exchange_order_id
+                        ),
+
+                    status =
+                        excluded.status,
+
+                    updated_at =
+                        excluded.updated_at
+
+            """, (
+
+                transaction_id,
+
+                record["account_id"],
+
+                record["environment"],
+
+                record.get("market_symbol"),
+
+                record["order_symbol"],
+
+                record.get("lot_id"),
+
+                record.get("cycle_id"),
+
+                record.get("entry_type"),
+
+                record["direction"],
+
+                record["stage"],
+
+                record["action"],
+
+                unit15_amount(quantity),
+
+                unit15_optional_amount(
+                    record.get("average_price")
+                ),
+
+                unit15_optional_amount(
+                    record.get("leverage")
+                ),
+
+                unit15_optional_amount(
+                    record.get("contract_multiplier")
+                ),
+
+                record.get("exchange_order_id"),
+
+                record["status"],
+
+                record["source"],
+
+                int(record["created_at"]),
+
+                int(record["updated_at"])
+            ))
+
+    return True
+
+
+# ============================================================
+# 15.7 UNIT 12 CONFIRMED E0 COLLECTION
+#
+# READ CONFIRMED EXECUTION RECORDS
+# NEVER SUBMIT AN ENTRY ORDER
+# ============================================================
+
+def unit15_collect_entries(context):
+
+    transactions = (
+        unit_12_confirmed_transactions(
+            context["account_id"]
+        )
+    )
+
+    collected = 0
+
+    for item in transactions:
+
+        if item["execution_environment"] != (
+
+            context["environment"]
+        ):
+
+            continue
+
+        lot = unit_13_get_lot(
+
+            item["virtual_position_id"]
+        )
+
+        multiplier = None
+
+        if lot is not None:
+
+            multiplier = lot.get(
+                "contract_multiplier"
+            )
+
+        record = {
+
+            "transaction_id":
+
+                "E0:" + item["client_order_id"],
+
+            "account_id":
+                item["account_id"],
+
+            "environment":
+                item["execution_environment"],
+
+            "market_symbol":
+                item["market_symbol"],
+
+            "order_symbol":
+                item["order_symbol"],
+
+            "lot_id":
+                item["virtual_position_id"],
+
+            "entry_type":
+                "E0",
+
+            "direction":
+                item["direction"],
+
+            "stage":
+                "E0",
+
+            "action":
+                "OPEN",
+
+            "quantity":
+                item["confirmed_quantity"],
+
+            "average_price":
+                item["entry_price"],
+
+            "leverage":
+                item["leverage"],
+
+            "contract_multiplier":
+                multiplier,
+
+            "exchange_order_id":
+                item.get("exchange_order_id"),
+
+            "status":
+                item["status"],
+
+            "source":
+                "UNIT12",
+
+            "created_at":
+                item["created_at"],
+
+            "updated_at":
+                item["updated_at"],
+        }
+
+        if unit15_store_transaction(record):
+
+            collected += 1
+
+    return collected
+
+
+# ============================================================
+# 15.8 UNIT 13 CONFIRMED TP COLLECTION
+#
+# E0 AND B1 - B5 INDEPENDENT TP RECORDS
+# ============================================================
+
+def unit15_collect_take_profits(context):
+
+    transactions = (
+
+        unit_13_confirmed_transactions(
+
+            context["account_id"]
+        )
+    )
+
+    collected = 0
+
+    for item in transactions:
+
+        lot = unit_13_get_lot(
+
+            item["lot_id"]
+        )
+
+        if lot is None:
+
+            continue
+
+        if lot["environment"] != (
+
+            context["environment"]
+        ):
+
+            continue
+
+        record = {
+
+            "transaction_id":
+
+                "TP:" + item["client_id"],
+
+            "account_id":
+                lot["account_id"],
+
+            "environment":
+                lot["environment"],
+
+            "market_symbol":
+                lot["market_symbol"],
+
+            "order_symbol":
+                lot["order_symbol"],
+
+            "lot_id":
+                lot["lot_id"],
+
+            "entry_type":
+                lot["entry_type"],
+
+            "direction":
+                lot["direction"],
+
+            "stage":
+                item["stage"],
+
+            "action":
+                "CLOSE",
+
+            "quantity":
+                item["filled_qty"],
+
+            "average_price":
+                item.get("average_fill_price"),
+
+            "leverage":
+                lot["leverage"],
+
+            "contract_multiplier":
+                lot["contract_multiplier"],
+
+            "exchange_order_id":
+                item.get("exchange_order_id"),
+
+            "status":
+                item["status"],
+
+            "source":
+                "UNIT13",
+
+            "created_at":
+                item["created_at"],
+
+            "updated_at":
+                item["updated_at"],
+        }
+
+        if unit15_store_transaction(record):
+
+            collected += 1
+
+    return collected
+
+
+# ============================================================
+# 15.9 UNIT 14 CONFIRMED HEDGE COLLECTION
+#
+# HC = ORIGINAL CLOSE
+# HO = OPPOSITE OPEN
+# RC = OPPOSITE CLOSE
+# RO = ORIGINAL RECOVERY OPEN
+# ============================================================
+
+def unit15_collect_hedges(context):
+
+    transactions = (
+
+        unit_14_confirmed_hedge_transactions(
+
+            context["account_id"]
+        )
+    )
+
+    collected = 0
+
+    for item in transactions:
+
+        if item["environment"] != (
+
+            context["environment"]
+        ):
+
+            continue
+
+        record = {
+
+            "transaction_id":
+
+                "HR:" + item["client_id"],
+
+            "account_id":
+                item["account_id"],
+
+            "environment":
+                item["environment"],
+
+            "market_symbol":
+                item["market_symbol"],
+
+            "order_symbol":
+                item["order_symbol"],
+
+            "lot_id":
+                item["lot_id"],
+
+            "cycle_id":
+                item["cycle_id"],
+
+            "entry_type":
+                "E0",
+
+            "direction":
+                item["direction"],
+
+            "stage":
+
+                item["stage"]
+
+                + "_"
+
+                + item["leg"],
+
+            "action":
+                item["action"],
+
+            "quantity":
+                item["filled_qty"],
+
+            "average_price":
+                item.get("average_fill_price"),
+
+            "leverage":
+                item.get("leverage"),
+
+            "contract_multiplier":
+                item.get("contract_multiplier"),
+
+            "exchange_order_id":
+                item.get("exchange_order_id"),
+
+            "status":
+                item["status"],
+
+            "source":
+                "UNIT14_HEDGE",
+
+            "created_at":
+                item["created_at"],
+
+            "updated_at":
+                item["updated_at"],
+        }
+
+        if unit15_store_transaction(record):
+
+            collected += 1
+
+    return collected
+
+
+# ============================================================
+# 15.10 UNIT 14 CONFIRMED BACKUP COLLECTION
+#
+# INDEPENDENT B1 - B5 OPENING RECORDS
+# ============================================================
+
+def unit15_collect_backups(context):
+
+    transactions = (
+
+        unit_14_confirmed_backup_transactions(
+
+            context["account_id"]
+        )
+    )
+
+    collected = 0
+
+    for item in transactions:
+
+        if item["environment"] != (
+
+            context["environment"]
+        ):
+
+            continue
+
+        record = {
+
+            "transaction_id":
+
+                "BK:" + item["client_id"],
+
+            "account_id":
+                item["account_id"],
+
+            "environment":
+                item["environment"],
+
+            "market_symbol":
+                item["market_symbol"],
+
+            "order_symbol":
+                item["order_symbol"],
+
+            "lot_id":
+
+                item.get("registered_lot_id")
+
+                or item["client_id"],
+
+            "cycle_id":
+                item["cycle_id"],
+
+            "entry_type":
+                item["stage"],
+
+            "direction":
+                item["direction"],
+
+            "stage":
+                item["stage"],
+
+            "action":
+                "OPEN",
+
+            "quantity":
+                item["filled_qty"],
+
+            "average_price":
+                item.get("average_fill_price"),
+
+            "leverage":
+                item.get("execution_leverage"),
+
+            "contract_multiplier":
+                item.get("contract_multiplier"),
+
+            "exchange_order_id":
+                item.get("exchange_order_id"),
+
+            "status":
+                item["status"],
+
+            "source":
+                "UNIT14_BACKUP",
+
+            "created_at":
+                item["created_at"],
+
+            "updated_at":
+                item["updated_at"],
+        }
+
+        if unit15_store_transaction(record):
+
+            collected += 1
+
+    return collected
+
+
+# ============================================================
+# 15.11 COMPLETE TRANSACTION COLLECTION
+#
+# FAILURE IN ONE SOURCE DOES NOT
+# PREVENT COLLECTION FROM OTHER SOURCES
+# ============================================================
+
+def unit15_collect_transactions(context):
+
+    result = {
+
+        "E0": 0,
+
+        "TP": 0,
+
+        "HEDGE": 0,
+
+        "BACKUP": 0,
+
+        "errors": [],
+    }
+
+    collectors = (
+
+        ("E0", unit15_collect_entries),
+
+        ("TP", unit15_collect_take_profits),
+
+        ("HEDGE", unit15_collect_hedges),
+
+        ("BACKUP", unit15_collect_backups),
+    )
+
+    for name, collector in collectors:
+
+        try:
+
+            result[name] = collector(
+                context
+            )
+
+        except Exception as exc:
+
+            result["errors"].append({
+
+                "source":
+                    name,
+
+                "error":
+                    str(exc),
+            })
+
+            log(
+
+                "UNIT 15 COLLECTION ERROR = "
+
+                + name
+
+                + ": "
+
+                + str(exc)
+            )
+
+    result["status"] = (
+
+        "COLLECTED_WITH_ERRORS"
+
+        if result["errors"]
+
+        else "COLLECTED"
+    )
+
+    return result
+
+
+# ============================================================
+# 15.12 EQUITY SNAPSHOT STORAGE
+#
+# NO ASSUMPTION THAT AVAILABLE BALANCE
+# EQUALS TOTAL ACCOUNT EQUITY
+# ============================================================
+
+def unit15_store_equity_snapshot(
+    context,
+    balance,
+    positions=None
+):
+
+    now = unit15_now()
+
+    available = balance.get(
+
+        "available_balance"
+    )
+
+    equity = balance.get(
+
+        "account_equity"
+    )
+
+    if available is None and equity is None:
+
+        return False
+
+    position_count = None
+
+    if positions is not None:
+
+        position_count = len(positions)
+
+    with unit15_db() as db:
+
+        db.execute("""
+
+            INSERT INTO equity_snapshots (
+
+                account_id,
+
+                environment,
+
+                snapshot_time,
+
+                available_balance,
+
+                account_equity,
+
+                open_positions
+            )
+
+            VALUES (?, ?, ?, ?, ?, ?)
+
+            ON CONFLICT (
+
+                account_id,
+
+                environment,
+
+                snapshot_time
+            )
+
+            DO UPDATE SET
+
+                available_balance =
+                    excluded.available_balance,
+
+                account_equity =
+                    excluded.account_equity,
+
+                open_positions =
+                    excluded.open_positions
+
+        """, (
+
+            context["account_id"],
+
+            context["environment"],
+
+            now,
+
+            unit15_optional_amount(available),
+
+            unit15_optional_amount(equity),
+
+            position_count
+        ))
+
+    return True
+
+
+# ============================================================
+# 15.13 CURRENT POSITION SNAPSHOT
+#
+# ACTUAL EXCHANGE POSITION SIZE
+# NEVER CUMULATIVE OPEN SIZE
+# ============================================================
+
+def unit15_store_position_snapshot(
+    context,
+    positions
+):
+
+    grouped = {}
+
+    for position in positions:
+
+        symbol = str(
+
+            position["symbol"]
+
+        ).upper()
+
+        direction = str(
+
+            position.get("positionSide")
+
+            or position.get("side")
+
+            or ""
+
+        ).upper()
+
+        if direction not in (
+
+            "LONG",
+
+            "SHORT"
+        ):
+
+            continue
+
+        quantity = abs(
+
+            unit15_decimal(
+
+                position.get("current_size")
+
+                or position.get("size")
+
+                or "0"
+            )
+        )
+
+        if quantity <= 0:
+
+            continue
+
+        key = (symbol, direction)
+
+        entry = (
+
+            position.get("entryPrice")
+
+            or position.get("averageOpenPrice")
+
+            or position.get("avgPrice")
+        )
+
+        mark = position.get(
+
+            "markPrice"
+        )
+
+        pnl = position.get(
+
+            "unrealizedPnl"
+        )
+
+        if pnl is None:
+
+            pnl = position.get(
+
+                "unrealizePnl"
+            )
+
+        liquidation = (
+
+            position.get("liquidationPrice")
+
+            or position.get("liqPrice")
+        )
+
+        if key not in grouped:
+
+            grouped[key] = {
+
+                "quantity":
+                    UNIT15_ZERO,
+
+                "entry_value":
+                    UNIT15_ZERO,
+
+                "entry_quantity":
+                    UNIT15_ZERO,
+
+                "mark_price":
+                    mark,
+
+                "unrealized_pnl":
+                    UNIT15_ZERO,
+
+                "pnl_complete":
+                    True,
+
+                "liquidation_price":
+                    liquidation,
+            }
+
+        item = grouped[key]
+
+        item["quantity"] += quantity
+
+        if entry is not None:
+
+            item["entry_value"] += (
+
+                quantity
+
+                * unit15_decimal(entry)
+            )
+
+            item["entry_quantity"] += quantity
+
+        if pnl is None:
+
+            item["pnl_complete"] = False
+
+        else:
+
+            item["unrealized_pnl"] += (
+
+                unit15_decimal(pnl)
+            )
+
+        if mark is not None:
+
+            item["mark_price"] = mark
+
+        if liquidation is not None:
+
+            current = item[
+                "liquidation_price"
+            ]
+
+            candidate = unit15_decimal(
+
+                liquidation
+            )
+
+            if candidate > 0:
+
+                if current is None:
+
+                    item["liquidation_price"] = (
+
+                        candidate
+                    )
+
+                else:
+
+                    current = unit15_decimal(
+
+                        current
+                    )
+
+                    if current <= 0:
+
+                        item["liquidation_price"] = (
+
+                            candidate
+                        )
+
+                    elif direction == "LONG":
+
+                        item["liquidation_price"] = max(
+
+                            current,
+
+                            candidate
+                        )
+
+                    else:
+
+                        item["liquidation_price"] = min(
+
+                            current,
+
+                            candidate
+                        )
+
+    now = unit15_now()
+
+    with UNIT15_LOCK:
+
+        with unit15_db() as db:
+
+            db.execute(
+                "BEGIN IMMEDIATE"
+            )
+
+            db.execute("""
+
+                DELETE FROM position_snapshots
+
+                WHERE account_id = ?
+
+                AND environment = ?
+
+            """, (
+
+                context["account_id"],
+
+                context["environment"]
+            ))
+
+            for key, item in grouped.items():
+
+                symbol, direction = key
+
+                entry = None
+
+                if (
+
+                    item["entry_quantity"]
+
+                    == item["quantity"]
+
+                    and item["quantity"] > 0
+                ):
+
+                    entry = (
+
+                        item["entry_value"]
+
+                        / item["quantity"]
+                    )
+
+                pnl = None
+
+                if item["pnl_complete"]:
+
+                    pnl = item[
+                        "unrealized_pnl"
+                    ]
+
+                db.execute("""
+
+                    INSERT INTO position_snapshots (
+
+                        account_id,
+
+                        environment,
+
+                        order_symbol,
+
+                        direction,
+
+                        quantity,
+
+                        entry_price,
+
+                        mark_price,
+
+                        unrealized_pnl,
+
+                        liquidation_price,
+
+                        updated_at
+                    )
+
+                    VALUES (
+
+                        ?, ?, ?, ?, ?,
+
+                        ?, ?, ?, ?, ?
+                    )
+
+                """, (
+
+                    context["account_id"],
+
+                    context["environment"],
+
+                    symbol,
+
+                    direction,
+
+                    unit15_amount(
+                        item["quantity"]
+                    ),
+
+                    unit15_optional_amount(entry),
+
+                    unit15_optional_amount(
+                        item["mark_price"]
+                    ),
+
+                    unit15_optional_amount(pnl),
+
+                    unit15_optional_amount(
+                        item["liquidation_price"]
+                    ),
+
+                    now
+                ))
+
+    return len(grouped)
+
+
+# ============================================================
+# 15.14 INDEPENDENT ACCOUNT COLLECTION
+#
+# READ ONLY
+# BALANCE AND POSITION READS ARE INDEPENDENT
+# ============================================================
+
+def unit15_collect_account(context):
+
+    result = {
+
+        "balance":
+            None,
+
+        "positions":
+            None,
+
+        "errors":
+            [],
+    }
+
+    try:
+
+        result["balance"] = (
+
+            unit_8_account_balance(
+
+                context
+            )
+        )
+
+    except Exception as exc:
+
+        result["errors"].append({
+
+            "source":
+                "BALANCE",
+
+            "error":
+                str(exc),
+        })
+
+    try:
+
+        snapshot = unit_8_account_positions(
+
+            context
+        )
+
+        if snapshot.get(
+
+            "positions_verified"
+
+        ) is not True:
+
+            raise RuntimeError(
+
+                "POSITION SNAPSHOT UNAVAILABLE"
+            )
+
+        result["positions"] = snapshot.get(
+
+            "open_positions",
+
+            []
+        )
+
+        unit15_store_position_snapshot(
+
+            context,
+
+            result["positions"]
+        )
+
+    except Exception as exc:
+
+        result["errors"].append({
+
+            "source":
+                "POSITIONS",
+
+            "error":
+                str(exc),
+        })
+
+    if result["balance"] is not None:
+
+        unit15_store_equity_snapshot(
+
+            context,
+
+            result["balance"],
+
+            result["positions"]
+        )
+
+    return result
+
+
+# ============================================================
+# 15.15 REPORTING TRANSACTION DISCOVERY
+# ============================================================
+
+def unit15_transactions(
+    context,
+    start_time=None,
+    end_time=None
+):
+
+    query = """
+
+        SELECT *
+
+        FROM transactions
+
+        WHERE account_id = ?
+
+        AND environment = ?
+    """
+
+    parameters = [
+
+        context["account_id"],
+
+        context["environment"],
+    ]
+
+    if start_time is not None:
+
+        query += """
+
+            AND updated_at >= ?
+        """
+
+        parameters.append(
+
+            int(start_time)
+        )
+
+    if end_time is not None:
+
+        query += """
+
+            AND updated_at < ?
+        """
+
+        parameters.append(
+
+            int(end_time)
+        )
+
+    query += """
+
+        ORDER BY created_at, transaction_id
+    """
+
+    with unit15_db() as db:
+
+        rows = db.execute(
+
+            query,
+
+            parameters
+
+        ).fetchall()
+
+    return [
+
+        dict(row)
+
+        for row in rows
+    ]
+
+
+# ============================================================
+# 15.16 LATEST ACCOUNT EQUITY DISCOVERY
+# ============================================================
+
+def unit15_latest_equity(context):
+
+    with unit15_db() as db:
+
+        row = db.execute("""
+
+            SELECT *
+
+            FROM equity_snapshots
+
+            WHERE account_id = ?
+
+            AND environment = ?
+
+            ORDER BY snapshot_time DESC
+
+            LIMIT 1
+
+        """, (
+
+            context["account_id"],
+
+            context["environment"]
+
+        )).fetchone()
+
+    return dict(row) if row else None
+
+
+# ============================================================
+# 15.17 HISTORICAL EQUITY DISCOVERY
+#
+# SNAPSHOT AT OR BEFORE REQUESTED TIME
+# ============================================================
+
+def unit15_equity_at(
+    context,
+    timestamp
+):
+
+    with unit15_db() as db:
+
+        row = db.execute("""
+
+            SELECT *
+
+            FROM equity_snapshots
+
+            WHERE account_id = ?
+
+            AND environment = ?
+
+            AND snapshot_time <= ?
+
+            AND account_equity IS NOT NULL
+
+            ORDER BY snapshot_time DESC
+
+            LIMIT 1
+
+        """, (
+
+            context["account_id"],
+
+            context["environment"],
+
+            int(timestamp)
+
+        )).fetchone()
+
+    return dict(row) if row else None
+
+
+# ============================================================
+# 15.18 CURRENT STORED POSITIONS
+# ============================================================
+
+def unit15_current_positions(context):
+
+    with unit15_db() as db:
+
+        rows = db.execute("""
+
+            SELECT *
+
+            FROM position_snapshots
+
+            WHERE account_id = ?
+
+            AND environment = ?
+
+            ORDER BY order_symbol, direction
+
+        """, (
+
+            context["account_id"],
+
+            context["environment"]
+
+        )).fetchall()
+
+    return [
+
+        dict(row)
+
+        for row in rows
+    ]
+
+
+# ============================================================
+# 15.19 COMPLETE REPORTING COLLECTION
+#
+# INDEPENDENT OF BOT_MODE
+# INDEPENDENT OF ENTRY QUALIFICATION
+# ============================================================
+
+def unit15_collect_reporting_data(
+    config,
+    context=None
+):
+
+    if context is None:
+
+        context = unit_8_account_context(
+
+            config
+        )
+
+    result = {
+
+        "version":
+            UNIT15_VERSION,
+
+        "account_id":
+            context["account_id"],
+
+        "environment":
+            context["environment"],
+
+        "transactions":
+            None,
+
+        "account":
+            None,
+
+        "errors":
+            [],
+
+        "exchange_write":
+            False,
+    }
+
+    with UNIT15_LOCK:
+
+        try:
+
+            transactions = (
+
+                unit15_collect_transactions(
+
+                    context
+                )
+            )
+
+            result["transactions"] = (
+
+                transactions
+            )
+
+            result["errors"].extend(
+
+                transactions["errors"]
+            )
+
+        except Exception as exc:
+
+            result["errors"].append({
+
+                "source":
+                    "TRANSACTIONS",
+
+                "error":
+                    str(exc),
+            })
+
+        try:
+
+            account = unit15_collect_account(
+
+                context
+            )
+
+            result["account"] = account
+
+            result["errors"].extend(
+
+                account["errors"]
+            )
+
+        except Exception as exc:
+
+            result["errors"].append({
+
+                "source":
+                    "ACCOUNT",
+
+                "error":
+                    str(exc),
+            })
+
+    result["status"] = (
+
+        "COLLECTED_WITH_ERRORS"
+
+        if result["errors"]
+
+        else "COLLECTED"
+    )
+
+    return result
+
+
+# ============================================================
+# END UNIT 15 PART 1 OF 3
+# PART 2 FOLLOWS DIRECTLY
+# DO NOT START REPORTING WORKER YET
+# ============================================================
