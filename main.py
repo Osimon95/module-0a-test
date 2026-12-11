@@ -9065,3 +9065,600 @@ except Exception as exc:
 # UNIT 10 FOLLOWS
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# WEEX BOT - COMPLETE LEAN UNIT 10
+# UNIVERSAL EXECUTION BOUNDARY
+# UNIT 9 -> UNIT 10 -> UNIT 11
+# DEMO AND LIVE CASH COMPATIBLE
+# ORIGINAL 19-FIELD HANDOVER PRESERVED
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 10.1 MAIN EXECUTION BOUNDARY
+# ============================================================
+
+def fresh_reconstruction_unit_10(
+    config,
+    unit_9_result
+):
+
+    exchange = config["exchange"]
+
+    market_symbol = exchange["market_symbol"]
+
+    demo_symbol = exchange["demo_order_symbol"]
+
+    order_symbol = exchange["order_symbol"]
+
+    environment = config["execution_environment"]
+
+    upstream = (
+        unit_9_result
+        if isinstance(unit_9_result, dict)
+        else {}
+    )
+
+    mode = upstream.get(
+        "active_mode", "NONE"
+    )
+
+    direction = upstream.get(
+        "direction", "NONE"
+    )
+
+    qualified = (
+        upstream.get("signal_qualified") is True
+    )
+
+    # ========================================================
+    # 10.2 ORIGINAL 19-FIELD UNIT 11 HANDOVER
+    #
+    # LEGACY DEMO FIELD NAMES RETAINED
+    # FOR DOWNSTREAM INTERFACE COMPATIBILITY
+    # ========================================================
+
+    result = {
+
+        "status":
+            "IDLE",
+
+        "active_mode":
+            mode,
+
+        "direction":
+            direction,
+
+        "signal_qualified":
+            qualified,
+
+        "execution_intent":
+            False,
+
+        "trade_plan_ready":
+            False,
+
+        "trade_plan":
+            None,
+
+        "execution_ready":
+            False,
+
+        "execution_candidate":
+            None,
+
+        "demo_boundary_ready":
+            False,
+
+        "demo_submission_instruction":
+            None,
+
+        "skip_reason":
+            "NONE",
+
+        "order_payload_created":
+            False,
+
+        "demo_submission_requested":
+            False,
+
+        "real_submission_requested":
+            False,
+
+        "tp_execution_requested":
+            False,
+
+        "sl_execution_requested":
+            False,
+
+        "backup_execution_requested":
+            False,
+
+        "read_only":
+            True,
+    }
+
+    # ========================================================
+    # 10.3 UNIVERSAL ENVIRONMENT HANDOVER
+    # ========================================================
+
+    result.update({
+
+        "unit_10_version":
+            "UNIT10_V4_UNIVERSAL",
+
+        "symbol":
+            market_symbol,
+
+        "demo_order_symbol":
+            demo_symbol,
+
+        "order_symbol":
+            order_symbol,
+
+        "execution_environment":
+            environment,
+
+        "account_id":
+            upstream.get("account_id"),
+
+        "execution_boundary_ready":
+            False,
+
+        "submission_instruction":
+            None,
+
+        "trade_authorized":
+            False,
+
+        "exchange_write":
+            False,
+    })
+
+    # ========================================================
+    # 10.4 CONCISE RENDER REPORT
+    # ========================================================
+
+    def finish(status, reason):
+
+        result["status"] = status
+
+        result["skip_reason"] = str(reason)
+
+        report = {
+
+            "MARKET SYMBOL":
+                market_symbol,
+
+            "DEMO ORDER SYMBOL":
+                demo_symbol,
+
+            "ACTIVE ORDER SYMBOL":
+                order_symbol,
+
+            "EXECUTION ENVIRONMENT":
+                environment,
+
+            "ACTIVE MODE":
+                result["active_mode"],
+
+            "DIRECTION":
+                result["direction"],
+
+            "SIGNAL QUALIFIED":
+                result["signal_qualified"],
+
+            "ENTRY MARGIN PRESERVED":
+                upstream.get(
+                    "entry_margin_usdt"
+                ),
+
+            "ENTRY MARGIN SOURCE":
+                upstream.get(
+                    "entry_margin_source"
+                ),
+
+            "LEVERAGE PRESERVED":
+                upstream.get(
+                    "selected_leverage"
+                ),
+
+            "QUANTITY PRESERVED":
+                upstream.get(
+                    "quantity_text"
+                ),
+
+            "SIGNAL CONFIRMATIONS":
+                str(
+                    upstream.get(
+                        "confirmation_count", 0
+                    )
+                )
+                + " / "
+                + str(
+                    upstream.get(
+                        "confirmations_required", 3
+                    )
+                ),
+
+            "EXECUTION READY":
+                result["execution_ready"],
+
+            "EXECUTION BOUNDARY READY":
+                result["execution_boundary_ready"],
+
+            "DEMO BOUNDARY READY":
+                result["demo_boundary_ready"],
+
+            "ORDER PAYLOAD CREATED":
+                False,
+
+            "DEMO SUBMISSION REQUESTED":
+                False,
+
+            "REAL SUBMISSION REQUESTED":
+                False,
+
+            "TRADE AUTHORIZED":
+                False,
+
+            "EXCHANGE WRITE":
+                "NONE",
+
+            "STATUS":
+                status,
+
+            "SKIP REASON":
+                reason,
+        }
+
+        for key, value in report.items():
+
+            log(
+                "UNIT 10 "
+                + key
+                + " = "
+                + str(value)
+            )
+
+        return result
+
+    # ========================================================
+    # 10.5 NORMAL IDLE HANDOVER
+    #
+    # NO EXCEPTION FOR ABSENCE OF ENTRY SIGNAL
+    # NO UNIT 9 VERSION RESTRICTION
+    # ========================================================
+
+    if not upstream:
+
+        return finish(
+            "IDLE",
+            "UNIT_9_RESULT_UNAVAILABLE"
+        )
+
+    if upstream.get("status") != "READY":
+
+        return finish(
+
+            "IDLE",
+
+            upstream.get(
+                "skip_reason",
+                "UNIT_9_NOT_READY"
+            )
+        )
+
+    if upstream.get("execution_ready") is not True:
+
+        return finish(
+            "IDLE",
+            "ENTRY_PREPARATION_NOT_READY"
+        )
+
+    # ========================================================
+    # 10.6 DIRECT UNIT 9 HANDOVER
+    #
+    # PRESERVE ORIGINAL PLAN AND CANDIDATE
+    # NO QUANTITY RECALCULATION
+    # NO ENTRY MARGIN RECALCULATION
+    # NO LEVERAGE RECALCULATION
+    # ========================================================
+
+    plan = upstream.get("trade_plan")
+
+    candidate = upstream.get(
+        "execution_candidate"
+    )
+
+    if not isinstance(plan, dict):
+
+        return finish(
+            "IDLE",
+            "TRADE_PLAN_UNAVAILABLE"
+        )
+
+    if not isinstance(candidate, dict):
+
+        return finish(
+            "IDLE",
+            "EXECUTION_CANDIDATE_UNAVAILABLE"
+        )
+
+    # --------------------------------------------------------
+    # ESSENTIAL ORDER IDENTITY
+    #
+    # PREVENT CROSS-SYMBOL OR CROSS-ACCOUNT HANDOVER
+    # NO EXCHANGE DIRECTORY VERIFICATION
+    # --------------------------------------------------------
+
+    account_id = upstream.get("account_id")
+
+    if (
+
+        not account_id
+
+        or plan.get("account_id")
+            != account_id
+
+        or candidate.get("account_id")
+            != account_id
+
+        or plan.get("symbol")
+            != market_symbol
+
+        or candidate.get("symbol")
+            != market_symbol
+
+        or plan.get("order_symbol")
+            != order_symbol
+
+        or candidate.get("order_symbol")
+            != order_symbol
+
+        or plan.get("execution_environment")
+            != environment
+
+        or candidate.get("execution_environment")
+            != environment
+
+        or plan.get("direction")
+            != direction
+
+        or candidate.get("direction")
+            != direction
+
+        or plan.get("active_mode")
+            != mode
+
+        or candidate.get("active_mode")
+            != mode
+    ):
+
+        return finish(
+            "IDLE",
+            "ENTRY_IDENTITY_MISMATCH"
+        )
+
+    # ========================================================
+    # 10.7 UNIVERSAL SUBMISSION INSTRUCTION
+    #
+    # INTERNAL HANDOVER ONLY
+    # NOT AN EXCHANGE ORDER PAYLOAD
+    # NO HARDCODED MARKET SYMBOL
+    # NO HARDCODED DEMO SYMBOL
+    # ========================================================
+
+    instruction = {
+
+        "exchange":
+            exchange.get("name", "WEEX"),
+
+        "api_version":
+            exchange.get("api_version", "V3"),
+
+        "execution_environment":
+            environment,
+
+        "market_symbol":
+            market_symbol,
+
+        "demo_order_symbol":
+            demo_symbol,
+
+        "order_symbol":
+            order_symbol,
+
+        "account_id":
+            account_id,
+
+        "active_mode":
+            mode,
+
+        "direction":
+            direction,
+
+        "trade_plan":
+            plan,
+
+        "execution_candidate":
+            candidate,
+
+        "quantity_text":
+            candidate.get("quantity_text"),
+
+        "entry_margin_usdt":
+            candidate.get("entry_margin_usdt"),
+
+        "selected_leverage":
+            candidate.get("selected_leverage"),
+
+        "signal_reference_time_ms":
+            candidate.get(
+                "signal_reference_time_ms"
+            ),
+
+        "signal_expiry_seconds":
+            candidate.get(
+                "signal_expiry_seconds", 120
+            ),
+
+        "confirmation_count":
+            candidate.get(
+                "confirmation_count", 0
+            ),
+
+        "confirmations_required":
+            candidate.get(
+                "confirmations_required", 3
+            ),
+
+        "anti_duplicate_required":
+            True,
+
+        "one_direction_only_required":
+            True,
+
+        "active_trade_mode_lock_required":
+            True,
+
+        "payload_creation_allowed":
+            False,
+
+        "submission_allowed":
+            False,
+
+        "read_only":
+            True,
+    }
+
+    # ========================================================
+    # 10.8 FINAL READY HANDOVER
+    #
+    # UNIT 11 CREATES ORDER PAYLOAD
+    # UNIT 12 CONTROLS ACTUAL E0 SUBMISSION
+    # ========================================================
+
+    result.update({
+
+        "status":
+            "READY",
+
+        "signal_qualified":
+            True,
+
+        "execution_intent":
+            True,
+
+        "trade_plan_ready":
+            True,
+
+        "trade_plan":
+            plan,
+
+        "execution_ready":
+            True,
+
+        "execution_candidate":
+            candidate,
+
+        "execution_boundary_ready":
+            True,
+
+        "submission_instruction":
+            instruction,
+
+        "demo_boundary_ready":
+            environment == "DEMO",
+
+        "demo_submission_instruction":
+            instruction
+            if environment == "DEMO"
+            else None,
+
+        "skip_reason":
+            "NONE",
+
+        "trade_authorized":
+            False,
+
+        "exchange_write":
+            False,
+    })
+
+    return finish(
+        "READY",
+        "NONE"
+    )
+
+
+# ============================================================
+# 10.9 ORIGINAL HYBRID ADAPTER INTERFACE
+#
+# NO DUPLICATE VALIDATION
+# NO DUPLICATE EXECUTION
+# ============================================================
+
+def fresh_unit_10_hybrid_adapter(
+    execution_config,
+    unit_9_result
+):
+
+    return fresh_reconstruction_unit_10(
+
+        execution_config,
+
+        unit_9_result
+    )
+
+
+# ============================================================
+# 10.10 INDEPENDENT STARTUP EXECUTION
+# ============================================================
+
+FRESH_UNIT_10_VALIDATION_READY = False
+
+FRESH_UNIT_10_OPTIMIZATION_READY = False
+
+FRESH_RECONSTRUCTION_UNIT_10_RESULT = None
+
+try:
+
+    FRESH_RECONSTRUCTION_UNIT_10_RESULT = (
+
+        fresh_unit_10_hybrid_adapter(
+
+            FRESH_RECONSTRUCTION_CONFIG,
+
+            FRESH_RECONSTRUCTION_UNIT_9_RESULT
+        )
+    )
+
+    FRESH_UNIT_10_OPTIMIZATION_READY = True
+
+    log(
+        "UNIT 10 INITIALIZATION = PASS"
+    )
+
+except Exception as exc:
+
+    log(
+
+        "UNIT 10 INITIALIZATION ERROR = "
+
+        + str(exc)
+    )
+
+    log(
+        "UNIT 10 STATUS = UNAVAILABLE"
+    )
+
+
+# ============================================================
+# END COMPLETE LEAN UNIT 10
+# UNIT 11 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
