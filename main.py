@@ -4113,3 +4113,1227 @@ except Exception as exc:
 # UNIT 7 FOLLOWS
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# WEEX BOT - COMPLETE LEAN UNIT 7
+# DYNAMIC SIZING AND EXPOSURE POLICY
+# FIXED RENDER LEVERAGE
+# INDEPENDENT BACKUP SIZING FUNCTIONS
+# DEMO AND LIVE CASH COMPATIBLE
+# ZERO INDENTATION
+# ============================================================
+
+from decimal import Decimal, InvalidOperation
+from decimal import ROUND_DOWN, ROUND_UP
+
+
+# ============================================================
+# 7.1 DECIMAL NUMERICAL FUNCTIONS
+# ============================================================
+
+def unit_7_v10_decimal(
+    value,
+    name,
+    allow_zero=False
+):
+
+    if isinstance(value, bool):
+        raise ValueError(
+            "UNIT 7 INVALID BOOLEAN: " + name
+        )
+
+    try:
+
+        number = Decimal(str(value))
+
+    except (
+        InvalidOperation,
+        TypeError,
+        ValueError
+    ) as exc:
+
+        raise ValueError(
+            "UNIT 7 INVALID NUMBER: " + name
+        ) from exc
+
+    if not number.is_finite():
+
+        raise ValueError(
+            "UNIT 7 NONFINITE NUMBER: " + name
+        )
+
+    if number < 0:
+
+        raise ValueError(
+            "UNIT 7 NEGATIVE NUMBER: " + name
+        )
+
+    if number == 0 and not allow_zero:
+
+        raise ValueError(
+            "UNIT 7 ZERO NOT ALLOWED: " + name
+        )
+
+    return number
+
+
+def unit_7_round_down(value, step):
+
+    value = unit_7_v10_decimal(
+        value, "VALUE", True
+    )
+
+    step = unit_7_v10_decimal(
+        step, "STEP"
+    )
+
+    return (
+        (value / step).to_integral_value(
+            rounding=ROUND_DOWN
+        ) * step
+    )
+
+
+def unit_7_round_up(value, step):
+
+    value = unit_7_v10_decimal(
+        value, "VALUE", True
+    )
+
+    step = unit_7_v10_decimal(
+        step, "STEP"
+    )
+
+    return (
+        (value / step).to_integral_value(
+            rounding=ROUND_UP
+        ) * step
+    )
+
+
+# ============================================================
+# 7.2 INDEPENDENT BACKUP MARGIN CALCULATION
+# ============================================================
+
+def unit_7_v10_backup_margin(
+    available_balance,
+    backup_percent
+):
+
+    balance = unit_7_v10_decimal(
+        available_balance,
+        "AVAILABLE BALANCE",
+        True
+    )
+
+    percent = unit_7_v10_decimal(
+        backup_percent,
+        "BACKUP PERCENT"
+    )
+
+    if percent > Decimal("100"):
+
+        raise ValueError(
+            "UNIT 7 BACKUP PERCENT ABOVE 100"
+        )
+
+    return (
+        balance * percent / Decimal("100")
+    )
+
+
+# ============================================================
+# 7.3 INDEPENDENT LIQUIDATION TRIGGER
+# ============================================================
+
+def unit_7_v10_backup_trigger(
+    liquidation_price,
+    direction,
+    buffer_percent
+):
+
+    liquidation = unit_7_v10_decimal(
+        liquidation_price,
+        "LIQUIDATION PRICE"
+    )
+
+    buffer = unit_7_v10_decimal(
+        buffer_percent,
+        "BUFFER PERCENT",
+        True
+    ) / Decimal("100")
+
+    if buffer >= Decimal("1"):
+
+        raise ValueError(
+            "UNIT 7 INVALID LIQUIDATION BUFFER"
+        )
+
+    direction = str(direction).upper()
+
+    if direction == "LONG":
+
+        return liquidation * (
+            Decimal("1") + buffer
+        )
+
+    if direction == "SHORT":
+
+        return liquidation * (
+            Decimal("1") - buffer
+        )
+
+    raise ValueError(
+        "UNIT 7 INVALID POSITION DIRECTION"
+    )
+
+
+def unit_7_backup_trigger_reached(
+    mark_price,
+    trigger_price,
+    direction
+):
+
+    mark = unit_7_v10_decimal(
+        mark_price,
+        "MARK PRICE"
+    )
+
+    trigger = unit_7_v10_decimal(
+        trigger_price,
+        "TRIGGER PRICE"
+    )
+
+    direction = str(direction).upper()
+
+    if direction == "LONG":
+
+        return mark <= trigger
+
+    if direction == "SHORT":
+
+        return mark >= trigger
+
+    raise ValueError(
+        "UNIT 7 INVALID BACKUP DIRECTION"
+    )
+
+
+# ============================================================
+# 7.4 INDEPENDENT EXPOSURE CALCULATION
+# ============================================================
+
+def unit_7_v10_remaining_margin_capacity(
+    account_equity,
+    committed_margin,
+    reserved_margin,
+    exposure_cap_percent
+):
+
+    equity = unit_7_v10_decimal(
+        account_equity,
+        "ACCOUNT EQUITY",
+        True
+    )
+
+    committed = unit_7_v10_decimal(
+        committed_margin,
+        "COMMITTED MARGIN",
+        True
+    )
+
+    reserved = unit_7_v10_decimal(
+        reserved_margin,
+        "RESERVED MARGIN",
+        True
+    )
+
+    cap = unit_7_v10_decimal(
+        exposure_cap_percent,
+        "EXPOSURE CAP"
+    )
+
+    if cap > Decimal("100"):
+
+        raise ValueError(
+            "UNIT 7 EXPOSURE CAP ABOVE 100"
+        )
+
+    maximum = (
+        equity * cap / Decimal("100")
+    )
+
+    return max(
+        Decimal("0"),
+        maximum - committed - reserved
+    )
+
+
+# ============================================================
+# 7.5 UNIVERSAL CONTRACT QUANTITY CALCULATION
+#
+# LINEAR USDT-MARGINED CONTRACTS
+# ACTUAL CONTRACT SPECIFICATIONS REQUIRED
+# NO HARDCODED SYMBOL PRECISION
+# ============================================================
+
+def unit_7_calculate_quantity(
+    margin_usdt,
+    leverage,
+    mark_price,
+    quantity_step,
+    minimum_quantity,
+    contract_multiplier,
+    minimum_notional=0,
+    symmetrical=False
+):
+
+    margin = unit_7_v10_decimal(
+        margin_usdt,
+        "MARGIN",
+        True
+    )
+
+    lev = unit_7_v10_decimal(
+        leverage,
+        "LEVERAGE"
+    )
+
+    price = unit_7_v10_decimal(
+        mark_price,
+        "MARK PRICE"
+    )
+
+    step = unit_7_v10_decimal(
+        quantity_step,
+        "QUANTITY STEP"
+    )
+
+    minimum = unit_7_v10_decimal(
+        minimum_quantity,
+        "MINIMUM QUANTITY"
+    )
+
+    multiplier = unit_7_v10_decimal(
+        contract_multiplier,
+        "CONTRACT MULTIPLIER"
+    )
+
+    min_notional = unit_7_v10_decimal(
+        minimum_notional,
+        "MINIMUM NOTIONAL",
+        True
+    )
+
+    contract_value = (
+        price * multiplier
+    )
+
+    effective_step = (
+        step * Decimal("2")
+        if symmetrical
+        else step
+    )
+
+    minimum_executable = max(
+        minimum,
+        min_notional / contract_value
+    )
+
+    if symmetrical:
+
+        minimum_executable = max(
+            minimum_executable,
+            minimum * Decimal("2"),
+            min_notional
+            / contract_value
+            * Decimal("2")
+        )
+
+    minimum_executable = unit_7_round_up(
+        minimum_executable,
+        effective_step
+    )
+
+    raw_quantity = (
+        margin * lev / contract_value
+    )
+
+    quantity = unit_7_round_down(
+        raw_quantity,
+        effective_step
+    )
+
+    minimum_margin_required = (
+        minimum_executable
+        * contract_value
+        / lev
+    )
+
+    minimum_quantity_pass = (
+        quantity >= minimum_executable
+    )
+
+    return {
+
+        "raw_quantity":
+            raw_quantity,
+
+        "quantity":
+            quantity,
+
+        "quantity_step":
+            step,
+
+        "effective_quantity_step":
+            effective_step,
+
+        "minimum_quantity":
+            minimum_executable,
+
+        "exchange_minimum_quantity":
+            minimum,
+
+        "minimum_margin_required":
+            minimum_margin_required,
+
+        "minimum_quantity_pass":
+            minimum_quantity_pass,
+
+        "notional_usdt":
+            quantity * contract_value,
+
+        "estimated_margin_usdt":
+            quantity * contract_value / lev,
+
+        "contract_multiplier":
+            multiplier,
+
+        "leverage":
+            lev,
+
+        "symmetrical":
+            bool(symmetrical),
+
+        "quantity_calculated":
+            True,
+    }
+
+
+# ============================================================
+# 7.6 INDEPENDENT SYMMETRICAL HEDGE QUANTITIES
+# ============================================================
+
+def unit_7_symmetrical_quantities(
+    position_quantity,
+    quantity_step,
+    minimum_quantity
+):
+
+    quantity = unit_7_v10_decimal(
+        position_quantity,
+        "POSITION QUANTITY",
+        True
+    )
+
+    step = unit_7_v10_decimal(
+        quantity_step,
+        "QUANTITY STEP"
+    )
+
+    minimum = unit_7_v10_decimal(
+        minimum_quantity,
+        "MINIMUM QUANTITY"
+    )
+
+    exact_half = (
+        quantity / Decimal("2")
+    )
+
+    first = unit_7_round_down(
+        exact_half,
+        step
+    )
+
+    second = quantity - first
+
+    position_aligned = (
+        quantity % step == 0
+    )
+
+    exact_symmetry = (
+        first == second
+    )
+
+    first_executable = bool(
+        position_aligned
+        and first >= minimum
+        and first % step == 0
+    )
+
+    second_executable = bool(
+        position_aligned
+        and second >= minimum
+        and second % step == 0
+    )
+
+    return {
+
+        "original_quantity":
+            quantity,
+
+        "theoretical_half":
+            exact_half,
+
+        "h1_quantity":
+            first,
+
+        "h2_quantity":
+            second,
+
+        "combined_quantity":
+            first + second,
+
+        "symmetrical_step":
+            step * Decimal("2"),
+
+        "exact_symmetry":
+            exact_symmetry,
+
+        "position_quantity_aligned":
+            position_aligned,
+
+        "h1_executable":
+            first_executable,
+
+        "h2_executable":
+            second_executable,
+
+        "both_executable":
+            first_executable
+            and second_executable,
+    }
+
+
+# ============================================================
+# 7.7 INDEPENDENT ATR REFERENCE CALCULATION
+#
+# H1 = ADVERSE ATR X 1
+# H2 = ADVERSE ATR X 2
+# R1 = RECOVERY ATR X 1 FROM PEAK
+# R2 = RECOVERY ATR X 2 FROM PEAK
+#
+# UNIT 14 CONTROLS ACTUAL EXECUTION
+# ============================================================
+
+def unit_7_atr_references(
+    entry_price,
+    adverse_peak,
+    dynamic_atr,
+    direction,
+    h1_multiplier=1,
+    h2_multiplier=2,
+    r1_multiplier=1,
+    r2_multiplier=2
+):
+
+    entry = unit_7_v10_decimal(
+        entry_price,
+        "ORIGINAL ENTRY"
+    )
+
+    peak = unit_7_v10_decimal(
+        adverse_peak,
+        "ADVERSE PEAK"
+    )
+
+    atr = unit_7_v10_decimal(
+        dynamic_atr,
+        "DYNAMIC ATR"
+    )
+
+    h1 = unit_7_v10_decimal(
+        h1_multiplier,
+        "H1 MULTIPLIER"
+    )
+
+    h2 = unit_7_v10_decimal(
+        h2_multiplier,
+        "H2 MULTIPLIER"
+    )
+
+    r1 = unit_7_v10_decimal(
+        r1_multiplier,
+        "R1 MULTIPLIER"
+    )
+
+    r2 = unit_7_v10_decimal(
+        r2_multiplier,
+        "R2 MULTIPLIER"
+    )
+
+    if h2 < h1 or r2 < r1:
+
+        raise ValueError(
+            "UNIT 7 INVALID ATR STAGE ORDER"
+        )
+
+    direction = str(direction).upper()
+
+    if direction == "LONG":
+
+        return {
+
+            "H1":
+                entry - atr * h1,
+
+            "H2":
+                entry - atr * h2,
+
+            "R1":
+                peak + atr * r1,
+
+            "R2":
+                peak + atr * r2,
+        }
+
+    if direction == "SHORT":
+
+        return {
+
+            "H1":
+                entry + atr * h1,
+
+            "H2":
+                entry + atr * h2,
+
+            "R1":
+                peak - atr * r1,
+
+            "R2":
+                peak - atr * r2,
+        }
+
+    raise ValueError(
+        "UNIT 7 INVALID ATR DIRECTION"
+    )
+
+
+# ============================================================
+# 7.8 INDEPENDENT BACKUP SIZING POLICY
+#
+# NO UNIT 6 QUALIFICATION REQUIRED
+# NO FULL LADDER RESERVATION
+# NO ORDER SUBMISSION
+# ============================================================
+
+def unit_7_backup_policy(
+    available_balance,
+    account_equity,
+    committed_margin,
+    reserved_margin,
+    liquidation_price,
+    direction,
+    backup_percent,
+    buffer_percent,
+    exposure_cap_percent
+):
+
+    requested_margin = unit_7_v10_backup_margin(
+        available_balance,
+        backup_percent
+    )
+
+    remaining_capacity = (
+        unit_7_v10_remaining_margin_capacity(
+            account_equity,
+            committed_margin,
+            reserved_margin,
+            exposure_cap_percent
+        )
+    )
+
+    trigger = unit_7_v10_backup_trigger(
+        liquidation_price,
+        direction,
+        buffer_percent
+    )
+
+    permitted_margin = min(
+        requested_margin,
+        remaining_capacity
+    )
+
+    return {
+
+        "requested_margin_usdt":
+            requested_margin,
+
+        "remaining_exposure_capacity_usdt":
+            remaining_capacity,
+
+        "permitted_margin_usdt":
+            permitted_margin,
+
+        "trigger_price":
+            trigger,
+
+        "liquidation_price":
+            unit_7_v10_decimal(
+                liquidation_price,
+                "LIQUIDATION PRICE"
+            ),
+
+        "direction":
+            direction,
+
+        "progressive_funding":
+            True,
+
+        "full_ladder_reservation":
+            False,
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# 7.9 MAIN DYNAMIC SIZING HANDOVER
+# ============================================================
+
+def fresh_reconstruction_unit_7(
+    unit_2_config,
+    unit_6_candidate
+):
+
+    config = unit_2_config
+
+    strategy = dict(
+        config["strategy"]
+    )
+
+    exchange = dict(
+        config["exchange"]
+    )
+
+    signal_available = isinstance(
+        unit_6_candidate, dict
+    )
+
+    signal = (
+        dict(unit_6_candidate)
+        if signal_available
+        else {}
+    )
+
+    market_symbol = exchange[
+        "market_symbol"
+    ]
+
+    demo_symbol = exchange[
+        "demo_order_symbol"
+    ]
+
+    order_symbol = exchange.get(
+        "order_symbol",
+        demo_symbol
+        if config["execution_environment"] == "DEMO"
+        else market_symbol
+    )
+
+    # --------------------------------------------------------
+    # ADJUSTABLE FIXED ENTRY MARGIN
+    # --------------------------------------------------------
+
+    initial_margin = unit_7_v10_decimal(
+        strategy["initial_fixed_usdt"],
+        "INITIAL ENTRY MARGIN"
+    )
+
+    # --------------------------------------------------------
+    # FIXED RENDER LEVERAGE
+    # --------------------------------------------------------
+
+    long_leverage = unit_7_v10_decimal(
+        render_leverage("LONG"),
+        "LONG LEVERAGE"
+    )
+
+    short_leverage = unit_7_v10_decimal(
+        render_leverage("SHORT"),
+        "SHORT LEVERAGE"
+    )
+
+    # --------------------------------------------------------
+    # BACKUP CONFIGURATION
+    # --------------------------------------------------------
+
+    backup_count = int(
+        strategy.get("max_backups", 5)
+    )
+
+    if backup_count != 5:
+
+        raise ValueError(
+            "UNIT 7 BACKUP COUNT MUST BE FIVE"
+        )
+
+    backup_percent = unit_7_v10_decimal(
+        strategy["backup_margin_percent"],
+        "BACKUP PERCENT"
+    )
+
+    buffer_percent = unit_7_v10_decimal(
+        strategy["backup_buffer_percent"],
+        "BUFFER PERCENT",
+        True
+    )
+
+    exposure_cap = unit_7_v10_decimal(
+        strategy["exposure_cap_percent"],
+        "EXPOSURE CAP"
+    )
+
+    if backup_percent > Decimal("100"):
+
+        raise ValueError(
+            "UNIT 7 INVALID BACKUP PERCENT"
+        )
+
+    if buffer_percent >= Decimal("100"):
+
+        raise ValueError(
+            "UNIT 7 INVALID BACKUP BUFFER"
+        )
+
+    if exposure_cap > Decimal("100"):
+
+        raise ValueError(
+            "UNIT 7 INVALID EXPOSURE CAP"
+        )
+
+    long_factor = (
+        Decimal("1")
+        + buffer_percent / Decimal("100")
+    )
+
+    short_factor = (
+        Decimal("1")
+        - buffer_percent / Decimal("100")
+    )
+
+    # --------------------------------------------------------
+    # ENTRY SIGNAL HANDOVER
+    # --------------------------------------------------------
+
+    mode = signal.get(
+        "active_mode", "NONE"
+    )
+
+    direction = signal.get(
+        "direction", "NONE"
+    )
+
+    admission = signal.get(
+        "admission_reason",
+        "UNIT_6_CANDIDATE_UNAVAILABLE"
+    )
+
+    symbol_match = (
+        signal.get("symbol") == market_symbol
+    )
+
+    intent = bool(
+        signal_available
+        and symbol_match
+        and signal.get(
+            "execution_intent"
+        ) is True
+        and signal.get(
+            "signal_qualified"
+        ) is True
+        and mode in (
+            "BREAKOUT",
+            "STRUCTURE",
+            "SCALP"
+        )
+        and direction in (
+            "LONG", "SHORT"
+        )
+    )
+
+    if (
+        signal_available
+        and not symbol_match
+    ):
+
+        admission = (
+            "UNIT_6_SYMBOL_MISMATCH"
+        )
+
+    selected_leverage = None
+
+    if intent:
+
+        selected_leverage = (
+            long_leverage
+            if direction == "LONG"
+            else short_leverage
+        )
+
+    # --------------------------------------------------------
+    # NO CONTRACT SPECIFICATIONS ASSUMED
+    #
+    # UNIT 8 WILL OBTAIN ACTUAL SPECIFICATIONS
+    # FROM THE SELECTED EXCHANGE CONTRACT
+    # --------------------------------------------------------
+
+    quantity_step = None
+    minimum_quantity = None
+    price_step = None
+    contract_multiplier = None
+
+    # ========================================================
+    # 7.10 COMPLETE UNIT 8 HANDOVER
+    # ========================================================
+
+    output = {
+
+        "unit_7_version":
+            "UNIT7_V10_DYNAMIC",
+
+        "status":
+            "READY_FOR_BALANCE"
+            if intent
+            else "IDLE",
+
+        "skip_reason":
+            None if intent else admission,
+
+        "active_mode":
+            mode if intent else "NONE",
+
+        "direction":
+            direction if intent else "NONE",
+
+        "execution_intent":
+            intent,
+
+        "signal_qualified":
+            intent,
+
+        "unit_5_reason":
+            signal.get("unit_5_reason"),
+
+        "admission_reason":
+            admission,
+
+        "candidate_stage":
+            signal.get(
+                "candidate_stage", "NONE"
+            ),
+
+        "candidate_age_seconds":
+            signal.get(
+                "candidate_age_seconds"
+            ),
+
+        "signal_reference_time_ms":
+            signal.get(
+                "signal_reference_time_ms"
+            ),
+
+        "symbol":
+            market_symbol,
+
+        "demo_order_symbol":
+            demo_symbol,
+
+        "order_symbol":
+            order_symbol,
+
+        "execution_environment":
+            config["execution_environment"],
+
+        "initial_fixed_usdt":
+            float(initial_margin),
+
+        "initial_margin_percent":
+            strategy.get(
+                "initial_margin_percent"
+            ),
+
+        "entry_margin_mode":
+            "FIXED_USDT",
+
+        "entry_margin_status":
+            "PENDING_UNIT_8_ACCEPTANCE",
+
+        "max_backups":
+            backup_count,
+
+        "backup_stages":
+            ("B1", "B2", "B3", "B4", "B5"),
+
+        "backup_margin_percent":
+            float(backup_percent),
+
+        "backup_buffer_percent":
+            float(buffer_percent),
+
+        "backup_sizing_mode":
+            "PERCENT_AVAILABLE_BALANCE",
+
+        "backup_trigger_reference":
+            "FRESH_WEEX_LIQUIDATION_PRICE",
+
+        "backup_trigger_recalculation":
+            "AFTER_PRECEDING_CONFIRMED_FILL",
+
+        "backup_long_liquidation_factor":
+            float(long_factor),
+
+        "backup_short_liquidation_factor":
+            float(short_factor),
+
+        "backup_margin_usdt":
+            None,
+
+        "full_ladder_margin_usdt":
+            None,
+
+        "exposure_cap_percent":
+            float(exposure_cap),
+
+        "exposure_cap_max_percent":
+            100.0,
+
+        "exposure_cap_basis":
+            "TRADING_ACCOUNT_EQUITY",
+
+        "exposure_includes_initial":
+            True,
+
+        "exposure_includes_filled_backups":
+            True,
+
+        "exposure_includes_pending_margin":
+            True,
+
+        "progressive_backup_funding":
+            True,
+
+        "full_ladder_reservation_required":
+            False,
+
+        "backup_after_recovery_stage":
+            "R2",
+
+        "quantity_step":
+            quantity_step,
+
+        "minimum_quantity":
+            minimum_quantity,
+
+        "price_step":
+            price_step,
+
+        "contract_multiplier":
+            contract_multiplier,
+
+        "contract_specifications_source":
+            "PENDING_EXCHANGE_DATA",
+
+        "long_leverage":
+            float(long_leverage),
+
+        "short_leverage":
+            float(short_leverage),
+
+        "leverage_target":
+            float(selected_leverage)
+            if selected_leverage is not None
+            else None,
+
+        "leverage_source":
+            "FIXED_RENDER_SETTING",
+
+        "exchange_leverage_verified":
+            False,
+
+        "leverage_mutation_required":
+            False,
+
+        "account_balance_required":
+            intent,
+
+        "position_sizing_performed":
+            False,
+
+        "quantity_calculated":
+            False,
+
+        "proposed_quantity":
+            None,
+
+        "backup_margin_calculated":
+            False,
+
+        "backup_trigger_calculated":
+            False,
+
+        "trade_authorized":
+            False,
+
+        "order_payload_created":
+            False,
+
+        "exchange_write":
+            False,
+
+        "read_only":
+            True,
+
+        "source_unit_6":
+            signal.get(
+                "classification_version"
+            ),
+    }
+
+    # ========================================================
+    # 7.11 CONCISE RENDER REPORT
+    # ========================================================
+
+    report = {
+
+        "MARKET SYMBOL":
+            market_symbol,
+
+        "DEMO ORDER SYMBOL":
+            demo_symbol,
+
+        "ACTIVE ORDER SYMBOL":
+            order_symbol,
+
+        "EXECUTION ENVIRONMENT":
+            config["execution_environment"],
+
+        "LONG LEVERAGE":
+            long_leverage,
+
+        "SHORT LEVERAGE":
+            short_leverage,
+
+        "LEVERAGE SOURCE":
+            "FIXED RENDER",
+
+        "ACTIVE MODE":
+            output["active_mode"],
+
+        "DIRECTION":
+            output["direction"],
+
+        "E0 INITIAL USDT":
+            initial_margin,
+
+        "ENTRY MARGIN STATUS":
+            "PENDING UNIT 8 ACCEPTANCE",
+
+        "MAX BACKUPS":
+            backup_count,
+
+        "BACKUP AVAILABLE BALANCE %":
+            backup_percent,
+
+        "BACKUP BUFFER %":
+            buffer_percent,
+
+        "BACKUP MULTIPLIERS":
+            "NONE",
+
+        "LONG TRIGGER FACTOR":
+            long_factor,
+
+        "SHORT TRIGGER FACTOR":
+            short_factor,
+
+        "EXPOSURE CAP %":
+            exposure_cap,
+
+        "PROGRESSIVE BACKUP FUNDING":
+            True,
+
+        "FULL LADDER RESERVATION":
+            False,
+
+        "BACKUP AFTER":
+            "R2",
+
+        "CONTRACT SPECIFICATIONS":
+            "PENDING EXCHANGE DATA",
+
+        "EXECUTION INTENT":
+            intent,
+
+        "SKIP REASON":
+            output["skip_reason"],
+
+        "EXCHANGE WRITE":
+            "NONE",
+
+        "STATUS":
+            output["status"],
+    }
+
+    for key, value in report.items():
+
+        log(
+            "UNIT 7 "
+            + key
+            + " = "
+            + str(value)
+        )
+
+    return output
+
+
+# ============================================================
+# 7.12 INDEPENDENT STARTUP EXECUTION
+# ============================================================
+
+FRESH_UNIT_7_VALIDATION_READY = False
+
+FRESH_UNIT_7_OPTIMIZATION_READY = False
+
+FRESH_RECONSTRUCTION_SIZING_CANDIDATE = None
+
+try:
+
+    FRESH_RECONSTRUCTION_SIZING_CANDIDATE = (
+        fresh_reconstruction_unit_7(
+            FRESH_RECONSTRUCTION_CONFIG,
+            FRESH_RECONSTRUCTION_EXECUTION_CANDIDATE
+        )
+    )
+
+    FRESH_UNIT_7_OPTIMIZATION_READY = True
+
+    log("UNIT 7 INITIALIZATION = PASS")
+
+except Exception as exc:
+
+    log(
+        "UNIT 7 INITIALIZATION ERROR = "
+        + str(exc)
+    )
+
+    log("UNIT 7 STATUS = UNAVAILABLE")
+
+
+# ============================================================
+# END COMPLETE LEAN UNIT 7
+# UNIT 8 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
