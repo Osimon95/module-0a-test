@@ -34364,6 +34364,11 @@ def scan_resolve_result(call, global_name=None):
 # SCAN 04 - CURRENT RENDER CONFIGURATION
 # ============================================================
 
+# ============================================================
+# SCAN 04 - CURRENT RENDER CONFIGURATION
+# UNIFIED SYMBOL HANDOVER
+# ============================================================
+
 def scan_configuration():
 
     result = scan_call(
@@ -34382,8 +34387,50 @@ def scan_configuration():
             "CURRENT CONFIGURATION UNAVAILABLE"
         )
 
-    return config
+    config = dict(config)
 
+    exchange = dict(config["exchange"])
+
+    market_symbol = str(
+        exchange["market_symbol"]
+    ).strip().upper()
+
+    controls = config.get("controls", {})
+
+    demo_enabled = controls.get(
+        "DEMO_ENABLED",
+        render_bool("DEMO_ENABLED", True)
+    )
+
+    order_symbol = universal_symbol_selector(
+        market_symbol,
+        demo_enabled
+    )
+
+    demo_order_symbol = universal_symbol_selector(
+        market_symbol,
+        True
+    )
+
+    config["market_symbol"] = market_symbol
+
+    config["order_symbol"] = order_symbol
+
+    config["active_market_symbol"] = market_symbol
+
+    config["active_order_symbol"] = order_symbol
+
+    config["demo_order_symbol"] = demo_order_symbol
+
+    exchange["market_symbol"] = market_symbol
+
+    exchange["order_symbol"] = order_symbol
+
+    exchange["active_order_symbol"] = order_symbol
+
+    config["exchange"] = exchange
+
+    return config
 
 # ============================================================
 # SCAN 05 - BOT MODE
