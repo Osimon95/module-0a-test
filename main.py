@@ -18842,3 +18842,2525 @@ def unit_14_update_backup_stage(
 # PART 2 FOLLOWS DIRECTLY
 # DO NOT INITIALIZE OR DEPLOY YET
 # ============================================================
+
+
+# ============================================================
+# WEEX BOT - COMPLETE RECONSTRUCTED UNIT 14
+# VERSION V8 LEAN INDEPENDENT EXECUTION
+# PART 2 OF 4
+# DIRECT EXECUTION AND RECONCILIATION
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 14.19 DIRECT WEEX ORDER PAYLOAD
+#
+# OPEN LONG   = BUY  LONG
+# CLOSE LONG  = SELL LONG
+# OPEN SHORT  = SELL SHORT
+# CLOSE SHORT = BUY  SHORT
+# ============================================================
+
+def unit_14_order_payload(
+    symbol,
+    direction,
+    action,
+    quantity,
+    client_id
+):
+
+    direction = str(direction).upper()
+
+    action = str(action).upper()
+
+    if direction not in ("LONG", "SHORT"):
+
+        raise ValueError(
+            "UNIT 14 INVALID ORDER DIRECTION"
+        )
+
+    if action not in ("OPEN", "CLOSE"):
+
+        raise ValueError(
+            "UNIT 14 INVALID ORDER ACTION"
+        )
+
+    if action == "OPEN":
+
+        side = (
+            "BUY"
+            if direction == "LONG"
+            else "SELL"
+        )
+
+    else:
+
+        side = (
+            "SELL"
+            if direction == "LONG"
+            else "BUY"
+        )
+
+    return {
+
+        "symbol":
+            str(symbol).upper(),
+
+        "side":
+            side,
+
+        "positionSide":
+            direction,
+
+        "type":
+            "MARKET",
+
+        "quantity":
+            unit_14_amount(
+                unit_14_positive(quantity)
+            ),
+
+        "newClientOrderId":
+            client_id,
+    }
+
+
+# ============================================================
+# 14.20 EXECUTION LEG DIRECTION
+# ============================================================
+
+def unit_14_leg_details(cycle, leg):
+
+    original = cycle["direction"]
+
+    opposite = unit_14_opposite(original)
+
+    details = {
+
+        "HC": (original, "CLOSE"),
+
+        "HO": (opposite, "OPEN"),
+
+        "RC": (opposite, "CLOSE"),
+
+        "RO": (original, "OPEN"),
+    }
+
+    if leg not in details:
+
+        raise ValueError(
+            "UNIT 14 INVALID EXECUTION LEG"
+        )
+
+    direction, action = details[leg]
+
+    return {
+
+        "direction": direction,
+
+        "action": action,
+    }
+
+
+# ============================================================
+# 14.21 FRESH EXCHANGE POSITION DISCOVERY
+#
+# CURRENT SIZE ONLY
+# NEVER cumOpenSize
+# ============================================================
+
+def unit_14_fresh_positions(context):
+
+    snapshot = unit_8_account_positions(
+        context
+    )
+
+    if snapshot.get(
+        "positions_verified"
+    ) is not True:
+
+        raise RuntimeError(
+            "UNIT 14 POSITION READ FAILED"
+        )
+
+    return snapshot.get(
+        "open_positions", []
+    )
+
+
+def unit_14_position_direction(position):
+
+    direction = str(
+
+        position.get("positionSide")
+
+        or position.get("side")
+
+        or ""
+
+    ).upper()
+
+    return direction
+
+
+def unit_14_position_size(position):
+
+    size = position.get(
+        "current_size"
+    )
+
+    if size is None:
+
+        size = position.get(
+            "size", "0"
+        )
+
+    return abs(
+        unit_14_D(size)
+    )
+
+
+def unit_14_active_position(
+    positions,
+    symbol,
+    direction
+):
+
+    selected = []
+
+    for position in positions:
+
+        if str(
+
+            position.get("symbol", "")
+
+        ).upper() != str(symbol).upper():
+
+            continue
+
+        if unit_14_position_direction(
+
+            position
+
+        ) != direction:
+
+            continue
+
+        if unit_14_position_size(
+
+            position
+
+        ) <= 0:
+
+            continue
+
+        selected.append(
+            dict(position)
+        )
+
+    return selected
+
+
+def unit_14_active_size(
+    positions,
+    symbol,
+    direction
+):
+
+    selected = unit_14_active_position(
+
+        positions,
+
+        symbol,
+
+        direction
+    )
+
+    return sum(
+
+        (
+
+            unit_14_position_size(position)
+
+            for position in selected
+        ),
+
+        UNIT14_ZERO
+    )
+
+
+# ============================================================
+# 14.22 INDEPENDENT LIQUIDATION PRICE DISCOVERY
+#
+# FRESH POSITION RECORDS
+# NO ESTIMATED LIQUIDATION PRICE
+# ============================================================
+
+def unit_14_liquidation_price(
+    positions,
+    symbol,
+    direction
+):
+
+    selected = unit_14_active_position(
+
+        positions,
+
+        symbol,
+
+        direction
+    )
+
+    prices = []
+
+    for position in selected:
+
+        value = (
+
+            position.get("liquidationPrice")
+
+            or position.get("liqPrice")
+
+            or position.get("liquidatePrice")
+        )
+
+        if value is None:
+
+            continue
+
+        try:
+
+            price = unit_14_D(value)
+
+            if price > 0:
+
+                prices.append(price)
+
+        except Exception:
+
+            continue
+
+    if not prices:
+
+        return None
+
+    if direction == "LONG":
+
+        return max(prices)
+
+    return min(prices)
+
+
+# ============================================================
+# 14.23 ACCOUNT AND SYMBOL ORDER DISCOVERY
+# ============================================================
+
+def unit_14_pending_orders(
+    context,
+    symbol=None
+):
+
+    result = []
+
+    with unit_14_db() as db:
+
+        for table in (
+
+            "hedge_orders",
+
+            "backup_orders"
+        ):
+
+            query = f"""
+
+                SELECT *
+
+                FROM {table}
+
+                WHERE account_id = ?
+
+                AND environment = ?
+
+                AND status IN (
+
+                    'SUBMITTING',
+
+                    'ACK_UNKNOWN',
+
+                    'ACKNOWLEDGED',
+
+                    'PARTIALLY_FILLED'
+                )
+            """
+
+            parameters = [
+
+                context["account_id"],
+
+                context["environment"],
+            ]
+
+            if symbol is not None:
+
+                query += """
+
+                    AND order_symbol = ?
+                """
+
+                parameters.append(symbol)
+
+            rows = db.execute(
+
+                query,
+
+                parameters
+
+            ).fetchall()
+
+            for row in rows:
+
+                record = dict(row)
+
+                record["order_table"] = table
+
+                result.append(record)
+
+    return result
+
+
+# ============================================================
+# 14.24 UNIT 13 PENDING CLOSE DISCOVERY
+#
+# PREVENT SIMULTANEOUS CONSUMPTION
+# OF THE SAME EXCHANGE POSITION
+# ============================================================
+
+def unit_14_unit13_pending_closes(
+    account_id,
+    symbol,
+    direction=None
+):
+
+    with unit_13_db() as db:
+
+        query = """
+
+            SELECT *
+
+            FROM close_orders
+
+            WHERE account_id = ?
+
+            AND order_symbol = ?
+
+            AND status IN (
+
+                'SUBMITTING',
+
+                'ACK_UNKNOWN',
+
+                'ACKNOWLEDGED',
+
+                'PARTIALLY_FILLED'
+            )
+        """
+
+        parameters = [
+
+            account_id,
+
+            symbol,
+        ]
+
+        if direction is not None:
+
+            query += """
+
+                AND direction = ?
+            """
+
+            parameters.append(direction)
+
+        rows = db.execute(
+
+            query,
+
+            parameters
+
+        ).fetchall()
+
+        return [
+
+            dict(row)
+
+            for row in rows
+        ]
+
+
+# ============================================================
+# 14.25 CROSS-UNIT EXECUTION DISCOVERY
+#
+# NOT A STRATEGY QUALIFICATION RESTRICTION
+# ONLY UNRESOLVED TRANSACTION COORDINATION
+# ============================================================
+
+def unit_14_execution_pending(
+    context,
+    symbol
+):
+
+    hedge_pending = unit_14_pending_orders(
+
+        context,
+
+        symbol
+    )
+
+    tp_pending = unit_14_unit13_pending_closes(
+
+        context["account_id"],
+
+        symbol
+    )
+
+    return {
+
+        "unit14_pending":
+            hedge_pending,
+
+        "unit13_pending":
+            tp_pending,
+
+        "pending":
+
+            bool(hedge_pending)
+
+            or bool(tp_pending),
+    }
+
+
+# ============================================================
+# 14.26 INDEPENDENT CLIENT ORDER ID
+# ============================================================
+
+def unit_14_client_order_id(
+    cycle_id,
+    stage,
+    leg,
+    attempt
+):
+
+    identity = json.dumps([
+
+        cycle_id,
+
+        stage,
+
+        leg,
+
+        int(attempt),
+
+    ], separators=(",", ":"))
+
+    return (
+
+        "U14"
+
+        + hashlib.sha256(
+
+            identity.encode("utf-8")
+
+        ).hexdigest()[:29]
+    )
+
+
+# ============================================================
+# 14.27 PERSISTENT HEDGE ORDER CLAIM
+#
+# RECORD BEFORE ACTUAL POST
+# ============================================================
+
+def unit_14_claim_hedge_order(
+    cycle,
+    stage,
+    leg,
+    quantity,
+    context
+):
+
+    quantity = unit_14_positive(
+        quantity
+    )
+
+    if stage not in (
+
+        "H1",
+
+        "H2",
+
+        "H1H2",
+
+        "R1",
+
+        "R2",
+
+        "R1R2"
+    ):
+
+        raise ValueError(
+            "UNIT 14 INVALID HEDGE STAGE"
+        )
+
+    details = unit_14_leg_details(
+
+        cycle,
+
+        leg
+    )
+
+    if (
+
+        cycle["account_id"]
+
+        != context["account_id"]
+
+        or cycle["environment"]
+
+        != context["environment"]
+    ):
+
+        raise RuntimeError(
+            "UNIT 14 ACCOUNT MISMATCH"
+        )
+
+    with UNIT14_LOCK:
+
+        coordination = (
+
+            unit_14_execution_pending(
+
+                context,
+
+                cycle["order_symbol"]
+            )
+        )
+
+        if coordination["pending"]:
+
+            return None
+
+        with unit_14_db() as db:
+
+            db.execute("BEGIN IMMEDIATE")
+
+            attempt = db.execute("""
+
+                SELECT COUNT(*)
+
+                FROM hedge_orders
+
+                WHERE cycle_id = ?
+
+                AND stage = ?
+
+                AND leg = ?
+
+            """, (
+
+                cycle["cycle_id"],
+
+                stage,
+
+                leg
+
+            )).fetchone()[0] + 1
+
+            client_id = unit_14_client_order_id(
+
+                cycle["cycle_id"],
+
+                stage,
+
+                leg,
+
+                attempt
+            )
+
+            now = int(time.time())
+
+            db.execute("""
+
+                INSERT INTO hedge_orders (
+
+                    client_id,
+
+                    cycle_id,
+
+                    lot_id,
+
+                    account_id,
+
+                    environment,
+
+                    order_symbol,
+
+                    stage,
+
+                    leg,
+
+                    direction,
+
+                    action,
+
+                    requested_qty,
+
+                    status,
+
+                    created_at,
+
+                    updated_at
+                )
+
+                VALUES (
+
+                    ?, ?, ?, ?, ?, ?, ?,
+
+                    ?, ?, ?, ?, ?, ?, ?
+                )
+
+            """, (
+
+                client_id,
+
+                cycle["cycle_id"],
+
+                cycle["lot_id"],
+
+                cycle["account_id"],
+
+                cycle["environment"],
+
+                cycle["order_symbol"],
+
+                stage,
+
+                leg,
+
+                details["direction"],
+
+                details["action"],
+
+                unit_14_amount(quantity),
+
+                "SUBMITTING",
+
+                now,
+
+                now
+            ))
+
+    return client_id
+
+
+# ============================================================
+# 14.28 PERSISTENT BACKUP ORDER CLAIM
+#
+# EACH BACKUP HAS ITS OWN TRANSACTION ID
+# ============================================================
+
+def unit_14_claim_backup_order(
+    cycle,
+    stage,
+    quantity,
+    context
+):
+
+    if stage not in UNIT14_BACKUP_STAGES:
+
+        raise ValueError(
+            "UNIT 14 INVALID BACKUP STAGE"
+        )
+
+    quantity = unit_14_positive(
+        quantity
+    )
+
+    if (
+
+        cycle["account_id"]
+
+        != context["account_id"]
+
+        or cycle["environment"]
+
+        != context["environment"]
+    ):
+
+        raise RuntimeError(
+            "UNIT 14 BACKUP ACCOUNT MISMATCH"
+        )
+
+    with UNIT14_LOCK:
+
+        coordination = (
+
+            unit_14_execution_pending(
+
+                context,
+
+                cycle["order_symbol"]
+            )
+        )
+
+        if coordination["pending"]:
+
+            return None
+
+        accounting = unit_14_backup_accounting(
+
+            cycle["cycle_id"],
+
+            stage
+        )
+
+        if quantity > accounting[
+
+            "outstanding_quantity"
+        ]:
+
+            raise RuntimeError(
+
+                "UNIT 14 BACKUP QUANTITY "
+
+                "EXCEEDS OUTSTANDING TARGET"
+            )
+
+        with unit_14_db() as db:
+
+            db.execute("BEGIN IMMEDIATE")
+
+            attempt = db.execute("""
+
+                SELECT COUNT(*)
+
+                FROM backup_orders
+
+                WHERE cycle_id = ?
+
+                AND stage = ?
+
+            """, (
+
+                cycle["cycle_id"],
+
+                stage
+
+            )).fetchone()[0] + 1
+
+            client_id = unit_14_client_order_id(
+
+                cycle["cycle_id"],
+
+                stage,
+
+                "BACKUP",
+
+                attempt
+            )
+
+            now = int(time.time())
+
+            db.execute("""
+
+                INSERT INTO backup_orders (
+
+                    client_id,
+
+                    cycle_id,
+
+                    lot_id,
+
+                    account_id,
+
+                    environment,
+
+                    order_symbol,
+
+                    direction,
+
+                    stage,
+
+                    requested_qty,
+
+                    status,
+
+                    created_at,
+
+                    updated_at
+                )
+
+                VALUES (
+
+                    ?, ?, ?, ?, ?, ?,
+
+                    ?, ?, ?, ?, ?, ?
+                )
+
+            """, (
+
+                client_id,
+
+                cycle["cycle_id"],
+
+                cycle["lot_id"],
+
+                cycle["account_id"],
+
+                cycle["environment"],
+
+                cycle["order_symbol"],
+
+                cycle["direction"],
+
+                stage,
+
+                unit_14_amount(quantity),
+
+                "SUBMITTING",
+
+                now,
+
+                now
+            ))
+
+    return client_id
+
+
+# ============================================================
+# 14.29 UNIVERSAL UNIT 14 ORDER LOOKUP
+# ============================================================
+
+def unit_14_get_execution_order(
+    table,
+    client_id
+):
+
+    if table == "hedge_orders":
+
+        return unit_14_get_hedge_order(
+
+            client_id
+        )
+
+    if table == "backup_orders":
+
+        return unit_14_get_backup_order(
+
+            client_id
+        )
+
+    raise ValueError(
+        "UNIT 14 INVALID ORDER TABLE"
+    )
+
+
+# ============================================================
+# 14.30 PERSISTENT CONFIRMED FILL UPDATE
+#
+# ACTUAL EXECUTED QUANTITY
+# NEVER REQUESTED QUANTITY SUBSTITUTION
+# ============================================================
+
+def unit_14_update_execution_order(
+    table,
+    client_id,
+    status,
+    filled=None,
+    average_price=None,
+    exchange_order_id=None,
+    reason=None,
+    response=None
+):
+
+    if table not in (
+
+        "hedge_orders",
+
+        "backup_orders"
+    ):
+
+        raise ValueError(
+            "UNIT 14 INVALID ORDER TABLE"
+        )
+
+    with UNIT14_LOCK:
+
+        with unit_14_db() as db:
+
+            db.execute("BEGIN IMMEDIATE")
+
+            old = db.execute(f"""
+
+                SELECT *
+
+                FROM {table}
+
+                WHERE client_id = ?
+
+            """, (client_id,)).fetchone()
+
+            if old is None:
+
+                raise RuntimeError(
+                    "UNIT 14 ORDER NOT FOUND"
+                )
+
+            previous = unit_14_D(
+
+                old["filled_qty"]
+            )
+
+            quantity = (
+
+                previous
+
+                if filled is None
+
+                else unit_14_D(filled)
+            )
+
+            if quantity < 0:
+
+                raise RuntimeError(
+                    "UNIT 14 NEGATIVE FILL"
+                )
+
+            if quantity < previous:
+
+                quantity = previous
+
+                average_price = None
+
+            requested = unit_14_D(
+
+                old["requested_qty"]
+            )
+
+            if quantity > requested:
+
+                raise RuntimeError(
+
+                    "UNIT 14 FILL EXCEEDS "
+
+                    "REQUESTED QUANTITY"
+                )
+
+            if average_price is not None:
+
+                average_price = (
+
+                    unit_14_positive(
+
+                        average_price
+                    )
+                )
+
+            if old["status"] == "FILLED":
+
+                status = "FILLED"
+
+            if (
+
+                old["status"] in UNIT14_TERMINAL
+
+                and status in UNIT14_PENDING
+
+                and quantity == previous
+            ):
+
+                status = old["status"]
+
+            if (
+
+                status == "FILLED"
+
+                and quantity < requested
+            ):
+
+                status = "PARTIALLY_FILLED"
+
+            db.execute(f"""
+
+                UPDATE {table}
+
+                SET
+
+                    status = ?,
+
+                    filled_qty = ?,
+
+                    average_fill_price =
+                        COALESCE(
+                            ?,
+                            average_fill_price
+                        ),
+
+                    exchange_order_id =
+                        COALESCE(
+                            ?,
+                            exchange_order_id
+                        ),
+
+                    reason = ?,
+
+                    response =
+                        COALESCE(?, response),
+
+                    updated_at = ?
+
+                WHERE client_id = ?
+
+            """, (
+
+                status,
+
+                unit_14_amount(quantity),
+
+                unit_14_amount(average_price)
+
+                if average_price is not None
+
+                else None,
+
+                str(exchange_order_id)
+
+                if exchange_order_id
+
+                else None,
+
+                reason,
+
+                json.dumps(
+
+                    response,
+
+                    default=str
+
+                )
+
+                if response is not None
+
+                else None,
+
+                int(time.time()),
+
+                client_id
+            ))
+
+    return unit_14_get_execution_order(
+
+        table,
+
+        client_id
+    )
+
+
+# ============================================================
+# 14.31 EXACT EXCHANGE ORDER RECONCILIATION
+#
+# MATCH CLIENT ORDER ID OR EXCHANGE ORDER ID
+# NEVER MATCH BY SYMBOL ALONE
+# ============================================================
+
+def unit_14_reconcile_execution_order(
+    table,
+    order,
+    context,
+    history=None
+):
+
+    if (
+
+        order["account_id"]
+
+        != context["account_id"]
+
+        or order["environment"]
+
+        != context["environment"]
+    ):
+
+        raise RuntimeError(
+            "UNIT 14 RECONCILIATION ACCOUNT MISMATCH"
+        )
+
+    if history is None:
+
+        history = unit_12_order_history(
+
+            order["order_symbol"],
+
+            context
+        )
+
+    record = unit_12_find_history_order(
+
+        order,
+
+        history
+    )
+
+    if record is None:
+
+        if order["status"] == "SUBMITTING":
+
+            return unit_14_update_execution_order(
+
+                table,
+
+                order["client_id"],
+
+                "ACK_UNKNOWN",
+
+                reason="ORDER_NOT_YET_FOUND"
+            )
+
+        return order
+
+    filled, average = (
+
+        unit_12_fill_details(record)
+    )
+
+    requested = unit_14_D(
+
+        order["requested_qty"]
+    )
+
+    exchange_status = str(
+
+        record.get("status", "")
+
+    ).upper()
+
+    if (
+
+        exchange_status == "FILLED"
+
+        and filled >= requested
+    ):
+
+        status = "FILLED"
+
+    elif exchange_status in (
+
+        "CANCELED",
+
+        "CANCELLED",
+
+        "EXPIRED"
+    ):
+
+        status = "CANCELED"
+
+    elif (
+
+        exchange_status == "REJECTED"
+
+        and filled == 0
+    ):
+
+        status = "REJECTED"
+
+    elif filled > 0:
+
+        status = "PARTIALLY_FILLED"
+
+    else:
+
+        status = "ACKNOWLEDGED"
+
+    return unit_14_update_execution_order(
+
+        table=table,
+
+        client_id=order["client_id"],
+
+        status=status,
+
+        filled=filled,
+
+        average_price=average,
+
+        exchange_order_id=record.get(
+
+            "orderId"
+        ),
+
+        reason=(
+
+            "EXCHANGE_HISTORY_"
+
+            + exchange_status
+        ),
+
+        response=record
+    )
+
+
+# ============================================================
+# 14.32 UNIT 13 CONFIRMED QUANTITY SYNCHRONIZATION
+#
+# HC = CONFIRMED ORIGINAL POSITION CLOSE
+# RO = CONFIRMED ORIGINAL POSITION RECOVERY
+#
+# HO AND RC BELONG TO THE OPPOSITE HEDGE
+# ============================================================
+
+def unit_14_sync_hedge_transaction(order):
+
+    filled = unit_14_D(
+
+        order["filled_qty"]
+    )
+
+    if filled <= 0:
+
+        return False
+
+    leg = order["leg"]
+
+    if leg == "HC":
+
+        action = "CLOSE"
+
+    elif leg == "RO":
+
+        action = "RECOVER"
+
+    else:
+
+        return True
+
+    unit_13_record_external_adjustment(
+
+        transaction_id=(
+
+            "U14:"
+
+            + order["client_id"]
+        ),
+
+        lot_id=order["lot_id"],
+
+        action=action,
+
+        confirmed_quantity=filled,
+
+        fill_price=order.get(
+
+            "average_fill_price"
+        )
+    )
+
+    return True
+
+
+# ============================================================
+# 14.33 REPLAY CONFIRMED HEDGE TRANSACTIONS
+#
+# RESTART-SAFE
+# IDEMPOTENT UNIT 13 HANDOVER
+# ============================================================
+
+def unit_14_sync_confirmed_hedges(context):
+
+    with unit_14_db() as db:
+
+        rows = db.execute("""
+
+            SELECT *
+
+            FROM hedge_orders
+
+            WHERE account_id = ?
+
+            AND environment = ?
+
+            AND leg IN ('HC', 'RO')
+
+            AND CAST(filled_qty AS REAL) > 0
+
+            ORDER BY
+
+                CASE
+
+                    WHEN leg = 'HC' THEN 0
+
+                    ELSE 1
+
+                END,
+
+                created_at,
+
+                client_id
+
+        """, (
+
+            context["account_id"],
+
+            context["environment"]
+
+        )).fetchall()
+
+    synchronized = []
+
+    errors = []
+
+    for row in rows:
+
+        order = dict(row)
+
+        try:
+
+            unit_14_sync_hedge_transaction(
+
+                order
+            )
+
+            synchronized.append(
+
+                order["client_id"]
+            )
+
+        except Exception as exc:
+
+            errors.append({
+
+                "client_id":
+                    order["client_id"],
+
+                "symbol":
+                    order["order_symbol"],
+
+                "error":
+                    str(exc),
+            })
+
+            log(
+
+                "UNIT 14 HEDGE SYNC ERROR = "
+
+                + str(exc)
+            )
+
+    return {
+
+        "synchronized":
+            synchronized,
+
+        "errors":
+            errors,
+    }
+
+
+# ============================================================
+# 14.34 INDEPENDENT PENDING RECONCILIATION
+#
+# RUNS WITHOUT BOT_MODE OR ENTRY SIGNAL
+# ============================================================
+
+def unit_14_reconcile_pending(context):
+
+    histories = {}
+
+    reconciled = []
+
+    changed_symbols = set()
+
+    errors = []
+
+    with UNIT14_LOCK:
+
+        for table in (
+
+            "hedge_orders",
+
+            "backup_orders"
+        ):
+
+            with unit_14_db() as db:
+
+                rows = db.execute(f"""
+
+                    SELECT *
+
+                    FROM {table}
+
+                    WHERE account_id = ?
+
+                    AND environment = ?
+
+                    AND (
+
+                        status IN (
+
+                            'SUBMITTING',
+
+                            'ACK_UNKNOWN',
+
+                            'ACKNOWLEDGED',
+
+                            'PARTIALLY_FILLED'
+                        )
+
+                        OR (
+
+                            CAST(
+
+                                filled_qty AS REAL
+
+                            ) > 0
+
+                            AND average_fill_price
+                                IS NULL
+                        )
+                    )
+
+                    ORDER BY created_at, client_id
+
+                """, (
+
+                    context["account_id"],
+
+                    context["environment"]
+
+                )).fetchall()
+
+            for row in rows:
+
+                order = dict(row)
+
+                symbol = order["order_symbol"]
+
+                try:
+
+                    if symbol not in histories:
+
+                        histories[symbol] = (
+
+                            unit_12_order_history(
+
+                                symbol,
+
+                                context
+                            )
+                        )
+
+                    updated = (
+
+                        unit_14_reconcile_execution_order(
+
+                            table,
+
+                            order,
+
+                            context,
+
+                            histories[symbol]
+                        )
+                    )
+
+                    old_fill = unit_14_D(
+
+                        order["filled_qty"]
+                    )
+
+                    new_fill = unit_14_D(
+
+                        updated["filled_qty"]
+                    )
+
+                    if new_fill > old_fill:
+
+                        changed_symbols.add(
+
+                            symbol
+                        )
+
+                    if table == "hedge_orders":
+
+                        unit_14_sync_hedge_transaction(
+
+                            updated
+                        )
+
+                    reconciled.append({
+
+                        "table":
+                            table,
+
+                        "order":
+                            updated,
+                    })
+
+                    log(
+
+                        "UNIT 14 RECONCILED "
+
+                        + updated["client_id"]
+
+                        + " STATUS = "
+
+                        + updated["status"]
+
+                        + " FILLED = "
+
+                        + updated["filled_qty"]
+                    )
+
+                except Exception as exc:
+
+                    errors.append({
+
+                        "table":
+                            table,
+
+                        "client_id":
+                            order["client_id"],
+
+                        "symbol":
+                            symbol,
+
+                        "error":
+                            str(exc),
+                    })
+
+                    log(
+
+                        "UNIT 14 RECONCILIATION ERROR = "
+
+                        + str(exc)
+                    )
+
+        synchronization = (
+
+            unit_14_sync_confirmed_hedges(
+
+                context
+            )
+        )
+
+    return {
+
+        "reconciled":
+            reconciled,
+
+        "changed_symbols":
+            sorted(changed_symbols),
+
+        "synchronization":
+            synchronization,
+
+        "errors":
+            errors,
+    }
+
+
+# ============================================================
+# 14.35 SHARED DIRECT EXECUTION TRANSPORT
+#
+# NO AUTOMATIC POST RETRY
+# NO AVAILABLE FUNDS CHECK
+# NO BOT_MODE CHECK
+# ============================================================
+
+def unit_14_submit_claimed_order(
+    table,
+    client_id,
+    payload,
+    context
+):
+
+    order = unit_14_get_execution_order(
+
+        table,
+
+        client_id
+    )
+
+    if order is None:
+
+        raise RuntimeError(
+            "UNIT 14 CLAIMED ORDER MISSING"
+        )
+
+    if order["status"] != "SUBMITTING":
+
+        return order
+
+    log(
+
+        "UNIT 14 DIRECT ORDER = "
+
+        + json.dumps(payload)
+    )
+
+    try:
+
+        http_status, response = (
+
+            unit_12_submit_order(
+
+                payload,
+
+                context
+            )
+        )
+
+        details = unit_12_response_details(
+
+            http_status,
+
+            response
+        )
+
+        updated = unit_14_update_execution_order(
+
+            table,
+
+            client_id,
+
+            details["status"],
+
+            exchange_order_id=details[
+
+                "exchange_order_id"
+            ],
+
+            reason=details["reason"],
+
+            response=response
+        )
+
+    except Exception as exc:
+
+        updated = unit_14_update_execution_order(
+
+            table,
+
+            client_id,
+
+            "ACK_UNKNOWN",
+
+            reason=(
+
+                "POST_OUTCOME_UNCERTAIN: "
+
+                + type(exc).__name__
+            )
+        )
+
+    if updated["status"] != "REJECTED":
+
+        try:
+
+            updated = (
+
+                unit_14_reconcile_execution_order(
+
+                    table,
+
+                    updated,
+
+                    context
+                )
+            )
+
+        except Exception as exc:
+
+            log(
+
+                "UNIT 14 IMMEDIATE "
+
+                "RECONCILIATION ERROR = "
+
+                + str(exc)
+            )
+
+    if table == "hedge_orders":
+
+        unit_14_sync_hedge_transaction(
+
+            updated
+        )
+
+    log(
+
+        "UNIT 14 ORDER STATUS = "
+
+        + updated["status"]
+    )
+
+    log(
+
+        "UNIT 14 CONFIRMED QUANTITY = "
+
+        + updated["filled_qty"]
+    )
+
+    return updated
+
+
+# ============================================================
+# 14.36 DIRECT HEDGE / RECOVERY CLOSING QUANTITY
+#
+# AVAILABLE ACCOUNT BALANCE IS NOT REQUIRED
+# ============================================================
+
+def unit_14_closing_quantity(
+    cycle,
+    leg,
+    requested,
+    positions
+):
+
+    if leg not in ("HC", "RC"):
+
+        raise ValueError(
+            "UNIT 14 INVALID CLOSING LEG"
+        )
+
+    details = unit_14_leg_details(
+
+        cycle,
+
+        leg
+    )
+
+    exchange_size = unit_14_active_size(
+
+        positions,
+
+        cycle["order_symbol"],
+
+        details["direction"]
+    )
+
+    accounting = unit_14_cycle_accounting(
+
+        cycle["cycle_id"]
+    )
+
+    if leg == "HC":
+
+        lot_accounting = (
+
+            unit_13_lot_accounting(
+
+                cycle["lot_id"]
+            )
+        )
+
+        attributable = lot_accounting[
+
+            "remaining_quantity"
+        ]
+
+        outstanding = accounting[
+
+            "hedge_close_outstanding"
+        ]
+
+    else:
+
+        attributable = accounting[
+
+            "opposite_remaining"
+        ]
+
+        outstanding = accounting[
+
+            "recovery_close_outstanding"
+        ]
+
+    quantity = unit_14_floor(
+
+        min(
+
+            unit_14_D(requested),
+
+            exchange_size,
+
+            attributable,
+
+            outstanding
+        ),
+
+        cycle["quantity_step"]
+    )
+
+    return max(
+
+        UNIT14_ZERO,
+
+        quantity
+    )
+
+
+# ============================================================
+# 14.37 DIRECT OPENING QUANTITY
+#
+# OPEN ONLY AGAINST CONFIRMED CLOSING QUANTITY
+# NO FULL LADDER FUND RESERVATION
+# ============================================================
+
+def unit_14_opening_quantity(
+    cycle,
+    leg,
+    requested
+):
+
+    accounting = unit_14_cycle_accounting(
+
+        cycle["cycle_id"]
+    )
+
+    if leg == "HO":
+
+        confirmed_capacity = (
+
+            accounting["hedge_closed"]
+
+            - accounting["hedge_opened"]
+        )
+
+        outstanding = accounting[
+
+            "hedge_open_outstanding"
+        ]
+
+    elif leg == "RO":
+
+        confirmed_capacity = (
+
+            accounting["recovery_closed"]
+
+            - accounting["recovery_opened"]
+        )
+
+        outstanding = accounting[
+
+            "recovery_open_outstanding"
+        ]
+
+    else:
+
+        raise ValueError(
+            "UNIT 14 INVALID OPENING LEG"
+        )
+
+    quantity = unit_14_floor(
+
+        min(
+
+            unit_14_D(requested),
+
+            max(
+
+                UNIT14_ZERO,
+
+                confirmed_capacity
+            ),
+
+            outstanding
+        ),
+
+        cycle["quantity_step"]
+    )
+
+    return max(
+
+        UNIT14_ZERO,
+
+        quantity
+    )
+
+
+# ============================================================
+# 14.38 PROGRESSIVE AFFORDABLE OPENING QUANTITY
+#
+# USED FOR OPENING ONLY
+# NEVER FOR CLOSING
+# ============================================================
+
+def unit_14_affordable_quantity(
+    requested_quantity,
+    available_balance,
+    mark_price,
+    leverage,
+    quantity_step,
+    contract_multiplier,
+    fee_percent="0.08"
+):
+
+    requested = unit_14_positive(
+
+        requested_quantity
+    )
+
+    available = max(
+
+        UNIT14_ZERO,
+
+        unit_14_D(available_balance)
+    )
+
+    mark = unit_14_positive(
+
+        mark_price
+    )
+
+    leverage = unit_14_positive(
+
+        leverage
+    )
+
+    multiplier = unit_14_positive(
+
+        contract_multiplier
+    )
+
+    step = unit_14_positive(
+
+        quantity_step
+    )
+
+    fee = unit_14_D(
+
+        fee_percent
+
+    ) / 100
+
+    if fee < 0:
+
+        raise ValueError(
+            "UNIT 14 INVALID FEE"
+        )
+
+    margin_per_quantity = (
+
+        mark
+
+        * multiplier
+
+        / leverage
+    )
+
+    fee_per_quantity = (
+
+        mark
+
+        * multiplier
+
+        * fee
+    )
+
+    required_per_quantity = (
+
+        margin_per_quantity
+
+        + fee_per_quantity
+    )
+
+    affordable = (
+
+        available
+
+        / required_per_quantity
+    )
+
+    quantity = unit_14_floor(
+
+        min(
+
+            requested,
+
+            affordable
+        ),
+
+        step
+    )
+
+    return max(
+
+        UNIT14_ZERO,
+
+        quantity
+    )
+
+
+# ============================================================
+# 14.39 DIRECT HEDGE / RECOVERY LEG EXECUTOR
+#
+# HC / RC CLOSE WITHOUT BALANCE CHECK
+# HO / RO OPEN AGAINST CONFIRMED CLOSES
+# ============================================================
+
+def unit_14_execute_hedge_leg(
+    cycle,
+    stage,
+    leg,
+    requested_quantity,
+    context,
+    opening_quantity_limit=None
+):
+
+    with UNIT14_LOCK:
+
+        requested = unit_14_D(
+
+            requested_quantity
+        )
+
+        if requested <= 0:
+
+            return {
+
+                "status":
+                    "NO_OUTSTANDING_QUANTITY",
+
+                "leg":
+                    leg,
+            }
+
+        minimum = unit_14_positive(
+
+            cycle["minimum_quantity"]
+        )
+
+        details = unit_14_leg_details(
+
+            cycle,
+
+            leg
+        )
+
+        if details["action"] == "CLOSE":
+
+            positions = unit_14_fresh_positions(
+
+                context
+            )
+
+            quantity = unit_14_closing_quantity(
+
+                cycle,
+
+                leg,
+
+                requested,
+
+                positions
+            )
+
+        else:
+
+            quantity = unit_14_opening_quantity(
+
+                cycle,
+
+                leg,
+
+                requested
+            )
+
+            if opening_quantity_limit is not None:
+
+                quantity = unit_14_floor(
+
+                    min(
+
+                        quantity,
+
+                        unit_14_D(
+
+                            opening_quantity_limit
+                        )
+                    ),
+
+                    cycle["quantity_step"]
+                )
+
+        if quantity < minimum:
+
+            return {
+
+                "status":
+                    "BELOW_EXECUTABLE_QUANTITY",
+
+                "leg":
+                    leg,
+
+                "quantity":
+                    unit_14_amount(quantity),
+
+                "minimum_quantity":
+                    unit_14_amount(minimum),
+            }
+
+        client_id = unit_14_claim_hedge_order(
+
+            cycle,
+
+            stage,
+
+            leg,
+
+            quantity,
+
+            context
+        )
+
+        if client_id is None:
+
+            return {
+
+                "status":
+                    "TRANSACTION_RECONCILIATION_PENDING",
+
+                "leg":
+                    leg,
+            }
+
+        payload = unit_14_order_payload(
+
+            cycle["order_symbol"],
+
+            details["direction"],
+
+            details["action"],
+
+            quantity,
+
+            client_id
+        )
+
+        log(
+
+            "UNIT 14 "
+
+            + stage
+
+            + " "
+
+            + leg
+
+            + " REQUESTED = "
+
+            + unit_14_amount(quantity)
+        )
+
+        return unit_14_submit_claimed_order(
+
+            "hedge_orders",
+
+            client_id,
+
+            payload,
+
+            context
+        )
+
+
+# ============================================================
+# 14.40 DIRECT BACKUP OPENING EXECUTOR
+#
+# EACH ORDER HAS AN INDEPENDENT CLIENT ID
+# ============================================================
+
+def unit_14_execute_backup_order(
+    cycle,
+    stage,
+    requested_quantity,
+    context,
+    opening_quantity_limit=None
+):
+
+    with UNIT14_LOCK:
+
+        accounting = unit_14_backup_accounting(
+
+            cycle["cycle_id"],
+
+            stage
+        )
+
+        quantity = min(
+
+            unit_14_D(requested_quantity),
+
+            accounting["outstanding_quantity"]
+        )
+
+        if opening_quantity_limit is not None:
+
+            quantity = min(
+
+                quantity,
+
+                unit_14_D(
+
+                    opening_quantity_limit
+                )
+            )
+
+        quantity = unit_14_floor(
+
+            quantity,
+
+            cycle["quantity_step"]
+        )
+
+        minimum = unit_14_positive(
+
+            cycle["minimum_quantity"]
+        )
+
+        if quantity < minimum:
+
+            return {
+
+                "status":
+                    "BELOW_EXECUTABLE_QUANTITY",
+
+                "stage":
+                    stage,
+
+                "quantity":
+                    unit_14_amount(quantity),
+            }
+
+        client_id = unit_14_claim_backup_order(
+
+            cycle,
+
+            stage,
+
+            quantity,
+
+            context
+        )
+
+        if client_id is None:
+
+            return {
+
+                "status":
+                    "TRANSACTION_RECONCILIATION_PENDING",
+
+                "stage":
+                    stage,
+            }
+
+        payload = unit_14_order_payload(
+
+            cycle["order_symbol"],
+
+            cycle["direction"],
+
+            "OPEN",
+
+            quantity,
+
+            client_id
+        )
+
+        return unit_14_submit_claimed_order(
+
+            "backup_orders",
+
+            client_id,
+
+            payload,
+
+            context
+        )
+
+
+# ============================================================
+# 14.41 CONFIRMED HEDGE TRANSACTION HANDOVER
+#
+# AVAILABLE TO UNIT 15 REPORTING
+# ============================================================
+
+def unit_14_confirmed_hedge_transactions(
+    account_id,
+    cycle_id=None
+):
+
+    with unit_14_db() as db:
+
+        query = """
+
+            SELECT
+
+                h.*,
+
+                c.market_symbol,
+
+                c.original_entry,
+
+                c.leverage,
+
+                c.contract_multiplier
+
+            FROM hedge_orders h
+
+            JOIN hedge_cycles c
+
+                ON c.cycle_id = h.cycle_id
+
+            WHERE h.account_id = ?
+
+            AND CAST(
+
+                h.filled_qty AS REAL
+
+            ) > 0
+        """
+
+        parameters = [account_id]
+
+        if cycle_id is not None:
+
+            query += """
+
+                AND h.cycle_id = ?
+            """
+
+            parameters.append(cycle_id)
+
+        query += """
+
+            ORDER BY h.created_at, h.client_id
+        """
+
+        rows = db.execute(
+
+            query,
+
+            parameters
+
+        ).fetchall()
+
+        return [
+
+            dict(row)
+
+            for row in rows
+        ]
+
+
+# ============================================================
+# 14.42 CONFIRMED BACKUP TRANSACTION HANDOVER
+# ============================================================
+
+def unit_14_confirmed_backup_transactions(
+    account_id,
+    cycle_id=None
+):
+
+    with unit_14_db() as db:
+
+        query = """
+
+            SELECT
+
+                b.*,
+
+                c.market_symbol,
+
+                c.leverage,
+
+                c.contract_multiplier
+
+            FROM backup_orders b
+
+            JOIN hedge_cycles c
+
+                ON c.cycle_id = b.cycle_id
+
+            WHERE b.account_id = ?
+
+            AND CAST(
+
+                b.filled_qty AS REAL
+
+            ) > 0
+        """
+
+        parameters = [account_id]
+
+        if cycle_id is not None:
+
+            query += """
+
+                AND b.cycle_id = ?
+            """
+
+            parameters.append(cycle_id)
+
+        query += """
+
+            ORDER BY b.created_at, b.client_id
+        """
+
+        rows = db.execute(
+
+            query,
+
+            parameters
+
+        ).fetchall()
+
+        return [
+
+            dict(row)
+
+            for row in rows
+        ]
+
+
+# ============================================================
+# 14.43 UNIT 14 COMBINED TRANSACTION HANDOVER
+# ============================================================
+
+def unit_14_transaction_handover(
+    account_id
+):
+
+    return {
+
+        "hedge_transactions":
+
+            unit_14_confirmed_hedge_transactions(
+
+                account_id
+            ),
+
+        "backup_transactions":
+
+            unit_14_confirmed_backup_transactions(
+
+                account_id
+            ),
+    }
+
+
+# ============================================================
+# END UNIT 14 PART 2 OF 4
+# PART 3 FOLLOWS DIRECTLY
+# DO NOT INITIALIZE OR DEPLOY YET
+# ============================================================
