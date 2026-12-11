@@ -838,3 +838,246 @@ FRESH_UNIT_2_OPTIMIZATION_READY = True
 # UNIT 3 FOLLOWS
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# WEEX BOT - COMPLETE LEAN UNIT 3
+# UNIVERSAL PUBLIC MARKET DATA
+# DEMO AND LIVE CASH COMPATIBLE
+# SHARED PUBLIC API TRANSPORT
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# UNIT 3.1 - SHARED PUBLIC API REQUEST
+# ============================================================
+
+def weex_public_request(
+    endpoint,
+    params=None,
+    timeout=15
+):
+    base_url = (
+        FRESH_RECONSTRUCTION_CONFIG
+        ["exchange"]["contract_base_url"]
+    )
+
+    query = urllib.parse.urlencode(
+        params or {}
+    )
+
+    url = base_url + endpoint
+
+    if query:
+        url += "?" + query
+
+    request = urllib.request.Request(
+        url=url,
+        method="GET",
+        headers={
+            "Accept": "application/json",
+            "User-Agent": "WEEX-Lean-Bot"
+        }
+    )
+
+    try:
+        with urllib.request.urlopen(
+            request,
+            timeout=timeout
+        ) as response:
+
+            return json.loads(
+                response.read().decode("utf-8")
+            )
+
+    except urllib.error.HTTPError as exc:
+
+        body = exc.read().decode(
+            "utf-8",
+            errors="replace"
+        )
+
+        raise RuntimeError(
+            "WEEX PUBLIC HTTP ERROR "
+            + str(exc.code)
+            + ": "
+            + body[:500]
+        ) from exc
+
+    except urllib.error.URLError as exc:
+
+        raise RuntimeError(
+            "WEEX PUBLIC CONNECTION ERROR: "
+            + str(exc.reason)
+        ) from exc
+
+
+# ============================================================
+# UNIT 3.2 - ACTIVE MARKET SYMBOL
+# ============================================================
+
+def active_market_symbol():
+
+    return (
+        FRESH_RECONSTRUCTION_CONFIG
+        ["exchange"]["market_symbol"]
+        .strip().upper()
+    )
+
+
+# ============================================================
+# UNIT 3.3 - MARK PRICE VALIDATION
+# ============================================================
+
+def unit_3_validate_mark_payload(
+    payload,
+    expected_symbol,
+    received_time_ms,
+    max_age_ms=120000,
+    future_tolerance_ms=15000
+):
+
+    if not isinstance(payload, dict):
+        raise RuntimeError(
+            "UNIT 3 INVALID RESPONSE TYPE"
+        )
+
+    if payload.get("symbol") != expected_symbol:
+        raise RuntimeError(
+            "UNIT 3 RESPONSE SYMBOL MISMATCH"
+        )
+
+    try:
+        price = float(payload.get("price"))
+
+    except (
+        TypeError,
+        ValueError,
+        OverflowError
+    ) as exc:
+
+        raise RuntimeError(
+            "UNIT 3 INVALID MARKET PRICE"
+        ) from exc
+
+    if not math.isfinite(price) or price <= 0:
+        raise RuntimeError(
+            "UNIT 3 NON-FINITE OR NON-POSITIVE PRICE"
+        )
+
+    timestamp = payload.get("time")
+
+    if (
+        not isinstance(timestamp, int)
+        or isinstance(timestamp, bool)
+        or timestamp <= 0
+    ):
+        raise RuntimeError(
+            "UNIT 3 INVALID MARKET TIMESTAMP"
+        )
+
+    age_ms = int(received_time_ms) - timestamp
+
+    if age_ms < -future_tolerance_ms:
+        raise RuntimeError(
+            "UNIT 3 MARKET TIMESTAMP TOO FAR IN FUTURE"
+        )
+
+    if age_ms > max_age_ms:
+        raise RuntimeError(
+            "UNIT 3 STALE MARKET DATA"
+        )
+
+    return {
+        "price": price,
+        "exchange_time_ms": timestamp,
+        "market_age_ms": age_ms
+    }
+
+
+# ============================================================
+# UNIT 3.4 - SHARED LIVE MARK PRICE
+# ============================================================
+
+def weex_mark_price(market_symbol=None):
+
+    symbol = (
+        market_symbol or active_market_symbol()
+    ).strip().upper()
+
+    payload = weex_public_request(
+        "/capi/v3/market/symbolPrice",
+        {
+            "symbol": symbol,
+            "priceType": "MARK"
+        }
+    )
+
+    return unit_3_validate_mark_payload(
+        payload=payload,
+        expected_symbol=symbol,
+        received_time_ms=int(time.time() * 1000)
+    )
+
+
+# ============================================================
+# UNIT 3.5 - MARKET SNAPSHOT
+# ============================================================
+
+def fresh_reconstruction_unit_3():
+
+    symbol = active_market_symbol()
+
+    result = weex_mark_price(symbol)
+
+    snapshot = {
+        "exchange": "WEEX",
+        "api_version": "V3",
+        "symbol": symbol,
+        "price": result["price"],
+        "price_type": "MARK",
+        "exchange_time_ms":
+            result["exchange_time_ms"],
+        "source": "WEEX_V3_PUBLIC_MARK_PRICE",
+        "read_only": True
+    }
+
+    log(
+        "UNIT 3 MARKET SYMBOL = "
+        + symbol
+    )
+
+    log(
+        "UNIT 3 MARK PRICE = "
+        + str(result["price"])
+    )
+
+    log(
+        "UNIT 3 MARKET AGE MS = "
+        + str(result["market_age_ms"])
+    )
+
+    log("UNIT 3 STATUS = READY")
+
+    return snapshot
+
+
+# ============================================================
+# UNIT 3.6 - STARTUP EXECUTION
+# ============================================================
+
+FRESH_UNIT_3_OPTIMIZATION_READY = False
+
+FRESH_RECONSTRUCTION_MARKET_SNAPSHOT = (
+    fresh_reconstruction_unit_3()
+)
+
+FRESH_UNIT_3_OPTIMIZATION_READY = True
+
+
+# ============================================================
+# END COMPLETE LEAN UNIT 3
+# UNIT 4 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
