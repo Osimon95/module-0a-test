@@ -5337,3 +5337,2675 @@ except Exception as exc:
 # UNIT 8 FOLLOWS
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# WEEX BOT - COMPLETE LEAN UNIT 8
+# AUTHENTICATED ACCOUNT AND CONTRACT INTEGRATION
+# INDEPENDENT ACCOUNT AND POSITION DISCOVERY
+# DYNAMIC CONTRACT PRECISION
+# FIXED RENDER LEVERAGE
+# DEMO AND LIVE CASH COMPATIBLE
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 8.1 ACCOUNT ENVIRONMENT
+# ============================================================
+
+def unit_8_account_context(config=None):
+
+    config = (
+        config
+        if config is not None
+        else FRESH_RECONSTRUCTION_CONFIG
+    )
+
+    environment = config[
+        "execution_environment"
+    ]
+
+    if environment not in ("DEMO", "LIVE"):
+
+        raise ValueError(
+            "UNIT 8 INVALID EXECUTION ENVIRONMENT"
+        )
+
+    demo = environment == "DEMO"
+
+    prefix = (
+        "WEEX_DEMO_"
+        if render_bool(
+            "DEMO_API_CREDENTIALS_ENABLED", True
+        )
+        else "WEEX_LIVE_"
+    )
+
+    key = os.getenv(
+        prefix + "API_KEY", ""
+    ).strip()
+
+    secret = os.getenv(
+        prefix + "API_SECRET", ""
+    ).strip()
+
+    phrase = os.getenv(
+        prefix + "API_PASSPHRASE", ""
+    ).strip()
+
+    if not all((key, secret, phrase)):
+
+        raise RuntimeError(
+            "UNIT 8 SELECTED API CREDENTIALS MISSING"
+        )
+
+    fingerprint = hashlib.sha256(
+        key.encode("utf-8")
+    ).hexdigest()[:24]
+
+    return {
+
+        "environment":
+            environment,
+
+        "credential_source":
+            prefix.rstrip("_"),
+
+        "account_id":
+            environment + ":" + fingerprint,
+
+        "api_key":
+            key,
+
+        "api_secret":
+            secret,
+
+        "api_passphrase":
+            phrase,
+
+        "base_url":
+            config["exchange"][
+                "contract_base_url"
+            ],
+
+        "asset":
+            "SUSDT" if demo else "USDT",
+
+        "balance_endpoint":
+            "/capi/v3/sim/balance"
+            if demo
+            else "/capi/v3/account/balance",
+
+        "position_endpoint":
+            "/capi/v3/sim/position/allPosition"
+            if demo
+            else "/capi/v3/account/position/allPosition",
+    }
+
+
+# ============================================================
+# 8.2 REUSABLE AUTHENTICATED GET TRANSPORT
+#
+# NO ORDER SUBMISSION
+# NO AUTOMATIC CREDENTIAL FALLBACK
+# ============================================================
+
+def unit_8_v6_signed_get(
+    path,
+    params=None,
+    context=None
+):
+
+    context = (
+        context
+        if context is not None
+        else unit_8_account_context()
+    )
+
+    query = urllib.parse.urlencode(
+        params or {}
+    )
+
+    target = path + (
+        "?" + query if query else ""
+    )
+
+    timestamp = str(
+        int(time.time() * 1000)
+    )
+
+    message = (
+        timestamp + "GET" + target
+    )
+
+    signature = base64.b64encode(
+        hmac.new(
+            context["api_secret"].encode(
+                "utf-8"
+            ),
+            message.encode("utf-8"),
+            hashlib.sha256
+        ).digest()
+    ).decode("utf-8")
+
+    request = urllib.request.Request(
+
+        url=context["base_url"] + target,
+
+        headers={
+
+            "ACCESS-KEY":
+                context["api_key"],
+
+            "ACCESS-SIGN":
+                signature,
+
+            "ACCESS-PASSPHRASE":
+                context["api_passphrase"],
+
+            "ACCESS-TIMESTAMP":
+                timestamp,
+
+            "Content-Type":
+                "application/json",
+
+            "locale":
+                "en-US",
+        },
+
+        method="GET"
+    )
+
+    try:
+
+        with urllib.request.urlopen(
+            request,
+            timeout=15
+        ) as response:
+
+            payload = json.loads(
+                response.read().decode(
+                    "utf-8"
+                )
+            )
+
+    except urllib.error.HTTPError as exc:
+
+        raise RuntimeError(
+            "UNIT 8 WEEX HTTP "
+            + str(exc.code)
+        ) from exc
+
+    except Exception as exc:
+
+        raise RuntimeError(
+            "UNIT 8 REQUEST FAILED: "
+            + type(exc).__name__
+        ) from exc
+
+    if isinstance(payload, dict):
+
+        code = payload.get("code")
+
+        if (
+            code is not None
+            and str(code) not in (
+                "0", "200", "00000"
+            )
+        ):
+
+            raise RuntimeError(
+                "UNIT 8 WEEX API CODE "
+                + str(code)
+            )
+
+        if "data" in payload:
+
+            return payload["data"]
+
+    return payload
+
+
+# ============================================================
+# 8.3 INDEPENDENT ACCOUNT BALANCE
+#
+# CALLABLE WITHOUT UNIT 6 OR UNIT 7
+# ============================================================
+
+def unit_8_account_balance(context=None):
+
+    context = (
+        context
+        if context is not None
+        else unit_8_account_context()
+    )
+
+    payload = unit_8_v6_signed_get(
+        context["balance_endpoint"],
+        context=context
+    )
+
+    if isinstance(payload, dict):
+
+        payload = [payload]
+
+    if not isinstance(payload, list):
+
+        raise ValueError(
+            "UNIT 8 INVALID BALANCE RESPONSE"
+        )
+
+    asset = next(
+
+        (
+            row
+            for row in payload
+
+            if isinstance(row, dict)
+
+            and str(
+                row.get("asset", "")
+            ).upper() == context["asset"]
+        ),
+
+        None
+    )
+
+    if asset is None:
+
+        raise RuntimeError(
+            "UNIT 8 ACCOUNT ASSET NOT FOUND"
+        )
+
+    available = unit_7_v10_decimal(
+        asset["availableBalance"],
+        "AVAILABLE BALANCE",
+        True
+    )
+
+    equity = None
+    equity_source = "UNAVAILABLE"
+
+    if asset.get("equity") is not None:
+
+        equity = unit_7_v10_decimal(
+            asset["equity"],
+            "ACCOUNT EQUITY",
+            True
+        )
+
+        equity_source = (
+            "WEEX_REPORTED_EQUITY"
+        )
+
+    elif (
+        asset.get("balance") is not None
+        and asset.get("unrealizePnl")
+            is not None
+    ):
+
+        balance = Decimal(
+            str(asset["balance"])
+        )
+
+        pnl = Decimal(
+            str(asset["unrealizePnl"])
+        )
+
+        if (
+            balance.is_finite()
+            and pnl.is_finite()
+            and balance + pnl >= 0
+        ):
+
+            equity = balance + pnl
+
+            equity_source = (
+                "BALANCE_PLUS_UNREALIZED_PNL"
+            )
+
+    return {
+
+        "account_id":
+            context["account_id"],
+
+        "environment":
+            context["environment"],
+
+        "asset":
+            context["asset"],
+
+        "available_balance":
+            available,
+
+        "account_equity":
+            equity,
+
+        "account_equity_source":
+            equity_source,
+
+        "balance_verified":
+            True,
+
+        "received_time_ms":
+            int(time.time() * 1000),
+
+        "raw_balance":
+            dict(asset),
+    }
+
+
+# ============================================================
+# 8.4 INDEPENDENT ACTIVE POSITION DISCOVERY
+#
+# ACTUAL CURRENT SIZE ONLY
+# NO CUMULATIVE OPEN SIZE SUBSTITUTION
+# ============================================================
+
+def unit_8_account_positions(context=None):
+
+    context = (
+        context
+        if context is not None
+        else unit_8_account_context()
+    )
+
+    payload = unit_8_v6_signed_get(
+        context["position_endpoint"],
+        context=context
+    )
+
+    if isinstance(payload, dict):
+
+        payload = [payload]
+
+    if not isinstance(payload, list):
+
+        raise ValueError(
+            "UNIT 8 INVALID POSITION RESPONSE"
+        )
+
+    positions = []
+
+    for row in payload:
+
+        if not isinstance(row, dict):
+
+            raise ValueError(
+                "UNIT 8 INVALID POSITION RECORD"
+            )
+
+        size = Decimal(
+            str(row["size"])
+        )
+
+        if not size.is_finite():
+
+            raise ValueError(
+                "UNIT 8 INVALID POSITION SIZE"
+            )
+
+        if size == 0:
+
+            continue
+
+        symbol = str(
+            row.get("symbol", "")
+        ).strip().upper()
+
+        side = str(
+            row.get("side", "")
+        ).strip().upper()
+
+        if (
+            not symbol
+            or side not in ("LONG", "SHORT")
+        ):
+
+            raise ValueError(
+                "UNIT 8 INVALID POSITION IDENTITY"
+            )
+
+        position = dict(row)
+
+        position.update({
+
+            "symbol":
+                symbol,
+
+            "side":
+                side,
+
+            "current_size":
+                str(abs(size)),
+
+            "account_id":
+                context["account_id"],
+
+            "execution_environment":
+                context["environment"],
+        })
+
+        positions.append(position)
+
+    return {
+
+        "account_id":
+            context["account_id"],
+
+        "positions_verified":
+            True,
+
+        "open_positions":
+            positions,
+
+        "open_position_count":
+            len(positions),
+
+        "open_position_symbols":
+            sorted({
+                item["symbol"]
+                for item in positions
+            }),
+
+        "position_flat":
+            len(positions) == 0,
+
+        "received_time_ms":
+            int(time.time() * 1000),
+    }
+
+
+# ============================================================
+# 8.5 INDEPENDENT ACTIVE POSITION SELECTION
+#
+# NO DEPENDENCY ON CURRENT ENTRY SYMBOL
+# ============================================================
+
+def unit_8_select_active_positions(
+    positions,
+    symbol=None,
+    side=None,
+    position_id=None,
+    account_id=None
+):
+
+    selected = []
+
+    for position in positions:
+
+        if (
+            symbol is not None
+            and position["symbol"]
+                != str(symbol).upper()
+        ):
+
+            continue
+
+        if (
+            side is not None
+            and position["side"]
+                != str(side).upper()
+        ):
+
+            continue
+
+        if (
+            position_id is not None
+            and str(position.get("id"))
+                != str(position_id)
+        ):
+
+            continue
+
+        if (
+            account_id is not None
+            and position["account_id"]
+                != account_id
+        ):
+
+            continue
+
+        if Decimal(
+            position["current_size"]
+        ) <= 0:
+
+            continue
+
+        selected.append(
+            dict(position)
+        )
+
+    return selected
+
+
+# ============================================================
+# 8.6 UNIVERSAL CONTRACT SPECIFICATIONS
+#
+# WEEX V3 ORDER SIZE IN BASE ASSET UNITS
+# CONTRACTVAL RETAINED SEPARATELY
+# ============================================================
+
+def unit_8_contract_specifications(
+    market_symbol
+):
+
+    symbol = str(
+        market_symbol
+    ).strip().upper()
+
+    payload = weex_public_request(
+
+        "/capi/v3/market/exchangeInfo",
+
+        {"symbol": symbol}
+    )
+
+    if not isinstance(payload, dict):
+
+        raise ValueError(
+            "UNIT 8 INVALID CONTRACT RESPONSE"
+        )
+
+    contracts = payload.get("symbols")
+
+    if not isinstance(contracts, list):
+
+        raise ValueError(
+            "UNIT 8 CONTRACT LIST MISSING"
+        )
+
+    contract = next(
+
+        (
+            row
+            for row in contracts
+
+            if isinstance(row, dict)
+
+            and str(
+                row.get("symbol", "")
+            ).upper() == symbol
+        ),
+
+        None
+    )
+
+    if contract is None:
+
+        raise RuntimeError(
+            "UNIT 8 MARKET CONTRACT NOT FOUND"
+        )
+
+    quantity_precision = int(
+        contract["quantityPrecision"]
+    )
+
+    price_precision = int(
+        contract["pricePrecision"]
+    )
+
+    if min(
+        quantity_precision,
+        price_precision
+    ) < 0:
+
+        raise ValueError(
+            "UNIT 8 INVALID CONTRACT PRECISION"
+        )
+
+    quantity_step = unit_7_v10_decimal(
+
+        contract.get(
+            "stepSize",
+            Decimal("1").scaleb(
+                -quantity_precision
+            )
+        ),
+
+        "QUANTITY STEP"
+    )
+
+    price_step = unit_7_v10_decimal(
+
+        contract.get(
+            "tickSize",
+            Decimal("1").scaleb(
+                -price_precision
+            )
+        ),
+
+        "PRICE STEP"
+    )
+
+    minimum_quantity = unit_7_v10_decimal(
+
+        contract["minOrderSize"],
+
+        "MINIMUM ORDER SIZE"
+    )
+
+    contract_value = unit_7_v10_decimal(
+
+        contract["contractVal"],
+
+        "CONTRACT VALUE"
+    )
+
+    minimum_notional = unit_7_v10_decimal(
+
+        contract.get("minNotional", 0),
+
+        "MINIMUM NOTIONAL",
+
+        True
+    )
+
+    fee_rate = contract.get(
+        "apiTakerFeeRate"
+    )
+
+    if fee_rate is None:
+
+        fee_rate = contract.get(
+            "takerFeeRate"
+        )
+
+    if fee_rate is not None:
+
+        fee_rate = unit_7_v10_decimal(
+            fee_rate,
+            "TAKER FEE RATE",
+            True
+        )
+
+    return {
+
+        "market_symbol":
+            symbol,
+
+        "quantity_precision":
+            quantity_precision,
+
+        "price_precision":
+            price_precision,
+
+        "quantity_step":
+            quantity_step,
+
+        "price_step":
+            price_step,
+
+        "minimum_quantity":
+            minimum_quantity,
+
+        "minimum_notional":
+            minimum_notional,
+
+        "contract_value":
+            contract_value,
+
+        "contract_multiplier":
+            Decimal("1"),
+
+        "quantity_unit":
+            "BASE_ASSET",
+
+        "taker_fee_rate":
+            fee_rate,
+
+        "source":
+            "WEEX_V3_EXCHANGE_INFO",
+
+        "raw_contract":
+            dict(contract),
+    }
+
+
+# ============================================================
+# 8.7 FIXED RENDER LEVERAGE
+#
+# NO EXCHANGE LEVERAGE MODIFICATION
+# ============================================================
+
+def unit_8_v6_render_leverage():
+
+    return (
+
+        unit_7_v10_decimal(
+            render_leverage("LONG"),
+            "LONG LEVERAGE"
+        ),
+
+        unit_7_v10_decimal(
+            render_leverage("SHORT"),
+            "SHORT LEVERAGE"
+        ),
+    )
+
+
+# ============================================================
+# 8.8 PERSISTENT CONFIGURATION DATABASE
+#
+# SEPARATE FROM EXECUTION HISTORY
+# ============================================================
+
+def unit_8_configuration_db():
+
+    path = (
+        "/var/data/"
+        "unit8_configuration.sqlite3"
+    )
+
+    os.makedirs(
+        os.path.dirname(path),
+        exist_ok=True
+    )
+
+    db = sqlite3.connect(
+        path,
+        timeout=30
+    )
+
+    db.execute(
+        "PRAGMA busy_timeout=30000"
+    )
+
+    db.execute("""
+
+        CREATE TABLE IF NOT EXISTS
+        entry_margin_configuration (
+
+            account_id TEXT NOT NULL,
+
+            symbol TEXT NOT NULL,
+
+            accepted_margin TEXT,
+
+            last_request TEXT,
+
+            last_status TEXT,
+
+            last_reason TEXT,
+
+            queued_margin TEXT,
+
+            updated_at INTEGER NOT NULL,
+
+            PRIMARY KEY (
+                account_id,
+                symbol
+            )
+        )
+
+    """)
+
+    db.execute("""
+
+        CREATE TABLE IF NOT EXISTS
+        configuration_events (
+
+            event_id INTEGER PRIMARY KEY
+                AUTOINCREMENT,
+
+            account_id TEXT NOT NULL,
+
+            symbol TEXT NOT NULL,
+
+            event_type TEXT NOT NULL,
+
+            message TEXT NOT NULL,
+
+            delivered INTEGER NOT NULL
+                DEFAULT 0,
+
+            created_at INTEGER NOT NULL
+        )
+
+    """)
+
+    db.commit()
+
+    return db
+
+
+# ============================================================
+# 8.9 MINIMUM EXECUTABLE ENTRY MARGIN
+#
+# SYMMETRICAL QUANTITY
+# TP1 / TP2 / TP3 ALLOCATION
+# ============================================================
+
+def unit_8_minimum_entry_margin(
+    specifications,
+    mark_price,
+    leverage,
+    strategy
+):
+
+    price = unit_7_v10_decimal(
+        mark_price,
+        "MARK PRICE"
+    )
+
+    lev = unit_7_v10_decimal(
+        leverage,
+        "LEVERAGE"
+    )
+
+    step = specifications[
+        "quantity_step"
+    ]
+
+    minimum = specifications[
+        "minimum_quantity"
+    ]
+
+    minimum_notional = specifications[
+        "minimum_notional"
+    ]
+
+    multiplier = specifications[
+        "contract_multiplier"
+    ]
+
+    contract_price = (
+        price * multiplier
+    )
+
+    minimum_leg = unit_7_round_up(
+
+        max(
+
+            minimum,
+
+            minimum_notional
+            / contract_price
+        ),
+
+        step
+    )
+
+    allocations = [
+
+        unit_7_v10_decimal(
+
+            strategy[
+                "tp1_allocation_percent"
+            ],
+
+            "TP1 ALLOCATION"
+        ),
+
+        unit_7_v10_decimal(
+
+            strategy[
+                "tp2_allocation_percent"
+            ],
+
+            "TP2 ALLOCATION"
+        ),
+
+        unit_7_v10_decimal(
+
+            strategy[
+                "tp3_allocation_percent"
+            ],
+
+            "TP3 ALLOCATION"
+        ),
+    ]
+
+    if sum(allocations) != Decimal("100"):
+
+        raise ValueError(
+            "UNIT 8 INVALID TP ALLOCATION"
+        )
+
+    minimum_total = max(
+
+        minimum_leg * Decimal("2"),
+
+        *(
+            minimum_leg
+            * Decimal("100")
+            / allocation
+
+            for allocation in allocations
+        )
+    )
+
+    minimum_total = unit_7_round_up(
+
+        minimum_total,
+
+        step * Decimal("2")
+    )
+
+    margin = (
+        minimum_total
+        * contract_price
+        / lev
+    )
+
+    return {
+
+        "minimum_entry_quantity":
+            minimum_total,
+
+        "minimum_leg_quantity":
+            minimum_leg,
+
+        "minimum_required_margin":
+            margin,
+
+        "suggested_margin":
+            unit_7_round_up(
+                margin,
+                Decimal("0.01")
+            ),
+    }
+
+
+# ============================================================
+# 8.10 ENTRY MARGIN ACCEPTANCE
+#
+# RECEIVE -> CHECK -> DECIDE -> PERSIST
+# -> QUEUE NOTIFICATION
+# ============================================================
+
+def unit_8_entry_margin_decision(
+    account_id,
+    symbol,
+    requested_margin,
+    minimum_margin,
+    position_flat
+):
+
+    requested = unit_7_v10_decimal(
+        requested_margin,
+        "REQUESTED ENTRY MARGIN"
+    )
+
+    minimum = unit_7_v10_decimal(
+        minimum_margin,
+        "MINIMUM ENTRY MARGIN"
+    )
+
+    db = unit_8_configuration_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        previous = db.execute("""
+
+            SELECT
+
+                accepted_margin,
+
+                last_request,
+
+                last_status,
+
+                last_reason,
+
+                queued_margin
+
+            FROM entry_margin_configuration
+
+            WHERE account_id = ?
+            AND symbol = ?
+
+        """, (
+
+            account_id,
+            symbol
+
+        )).fetchone()
+
+        accepted = (
+
+            Decimal(previous[0])
+
+            if previous
+            and previous[0] is not None
+
+            else None
+        )
+
+        requested_text = format(
+            requested.normalize(), "f"
+        )
+
+        queued = None
+
+        if (
+            previous
+            and previous[1] == requested_text
+            and previous[2] == "ACCEPTED"
+            and accepted == requested
+        ):
+
+            status = "ACCEPTED"
+
+            reason = "PREVIOUSLY_ACCEPTED"
+
+            message = None
+
+        elif not position_flat:
+
+            status = "QUEUED"
+
+            reason = "EXISTING_POSITION"
+
+            queued = requested
+
+            message = (
+                symbol
+                + " $"
+                + requested_text
+                + " entry queued, position exists."
+            )
+
+        elif requested < minimum:
+
+            status = "REJECTED"
+
+            reason = "BELOW_EXECUTABLE_MINIMUM"
+
+            suggested = unit_7_round_up(
+                minimum,
+                Decimal("0.01")
+            )
+
+            message = (
+                symbol
+                + " entry rejected. "
+                + "Suggested acceptable minimum: $"
+                + str(suggested)
+            )
+
+        else:
+
+            status = "ACCEPTED"
+
+            reason = "EXECUTABLE_MINIMUM_MET"
+
+            accepted = requested
+
+            message = (
+                symbol
+                + " entry accepted, $"
+                + requested_text
+                + " entry enabled."
+            )
+
+        duplicate_decision = bool(
+
+            previous
+
+            and previous[1] == requested_text
+
+            and previous[2] == status
+        )
+
+        db.execute("""
+
+            INSERT INTO
+                entry_margin_configuration (
+
+                account_id,
+                symbol,
+                accepted_margin,
+                last_request,
+                last_status,
+                last_reason,
+                queued_margin,
+                updated_at
+            )
+
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+
+            ON CONFLICT (
+                account_id,
+                symbol
+            )
+
+            DO UPDATE SET
+
+                accepted_margin =
+                    excluded.accepted_margin,
+
+                last_request =
+                    excluded.last_request,
+
+                last_status =
+                    excluded.last_status,
+
+                last_reason =
+                    excluded.last_reason,
+
+                queued_margin =
+                    excluded.queued_margin,
+
+                updated_at =
+                    excluded.updated_at
+
+        """, (
+
+            account_id,
+
+            symbol,
+
+            str(accepted)
+            if accepted is not None
+            else None,
+
+            requested_text,
+
+            status,
+
+            reason,
+
+            str(queued)
+            if queued is not None
+            else None,
+
+            int(time.time())
+        ))
+
+        if message and not duplicate_decision:
+
+            db.execute("""
+
+                INSERT INTO
+                    configuration_events (
+
+                    account_id,
+                    symbol,
+                    event_type,
+                    message,
+                    created_at
+                )
+
+                VALUES (?, ?, ?, ?, ?)
+
+            """, (
+
+                account_id,
+
+                symbol,
+
+                status,
+
+                message,
+
+                int(time.time())
+            ))
+
+            log(
+                "UNIT 8 CONFIGURATION EVENT = "
+                + message
+            )
+
+        db.commit()
+
+        return {
+
+            "requested_margin":
+                requested,
+
+            "accepted_margin":
+                accepted,
+
+            "queued_margin":
+                queued,
+
+            "entry_margin_status":
+                status,
+
+            "entry_margin_reason":
+                reason,
+
+            "minimum_required_margin":
+                minimum,
+
+            "notification_queued":
+                bool(
+                    message
+                    and not duplicate_decision
+                ),
+        }
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 8.11 PERSISTENT SYMBOL SWITCHING
+#
+# NO DEMO DIRECTORY VERIFICATION
+# NO SWITCH WHILE SELECTED ACCOUNT HAS POSITIONS
+# ============================================================
+
+def unit_8_symbol_switch_db():
+
+    path = (
+        "/var/data/"
+        "weex_symbol_switch.sqlite3"
+    )
+
+    os.makedirs(
+        os.path.dirname(path),
+        exist_ok=True
+    )
+
+    db = sqlite3.connect(
+        path,
+        timeout=30
+    )
+
+    db.execute("""
+
+        CREATE TABLE IF NOT EXISTS
+        symbol_switch (
+
+            id INTEGER PRIMARY KEY
+                CHECK (id = 1),
+
+            active_market TEXT NOT NULL,
+
+            active_demo TEXT NOT NULL,
+
+            queued_market TEXT,
+
+            queued_demo TEXT,
+
+            updated_at TEXT NOT NULL
+        )
+
+    """)
+
+    db.execute("""
+
+        CREATE TABLE IF NOT EXISTS
+        symbol_events (
+
+            event_id INTEGER PRIMARY KEY
+                AUTOINCREMENT,
+
+            event_type TEXT NOT NULL,
+
+            message TEXT NOT NULL,
+
+            delivered INTEGER NOT NULL
+                DEFAULT 0
+        )
+
+    """)
+
+    db.commit()
+
+    return db
+
+
+def unit_8_demo_symbol(market_symbol):
+
+    symbol = str(
+        market_symbol
+    ).strip().upper()
+
+    if not re.fullmatch(
+        r"[A-Z0-9]+USDT",
+        symbol
+    ):
+
+        raise ValueError(
+            "UNIT 8 INVALID MARKET SYMBOL"
+        )
+
+    return symbol[:-4] + "SUSDT"
+
+
+def unit_8_symbol_switch(
+    active_market,
+    requested_market,
+    position_flat
+):
+
+    active_market = str(
+        active_market
+    ).strip().upper()
+
+    requested_market = str(
+        requested_market
+    ).strip().upper()
+
+    requested_demo = unit_8_demo_symbol(
+        requested_market
+    )
+
+    db = unit_8_symbol_switch_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        previous = db.execute("""
+
+            SELECT
+
+                active_market,
+
+                active_demo,
+
+                queued_market,
+
+                queued_demo
+
+            FROM symbol_switch
+
+            WHERE id = 1
+
+        """).fetchone()
+
+        if previous:
+
+            active_market = previous[0]
+
+        queued_market = None
+        queued_demo = None
+
+        message = None
+        status = "UNCHANGED"
+
+        if requested_market != active_market:
+
+            if position_flat:
+
+                active_market = requested_market
+
+                status = "APPLIED"
+
+                message = (
+                    requested_market
+                    + " symbol enabled."
+                )
+
+            else:
+
+                queued_market = requested_market
+
+                queued_demo = requested_demo
+
+                status = "QUEUED"
+
+                if (
+                    previous is None
+                    or previous[2]
+                        != requested_market
+                ):
+
+                    message = (
+                        requested_market
+                        + " symbol queued, "
+                        + "position exists."
+                    )
+
+        active_demo = unit_8_demo_symbol(
+            active_market
+        )
+
+        db.execute("""
+
+            INSERT INTO symbol_switch (
+
+                id,
+
+                active_market,
+
+                active_demo,
+
+                queued_market,
+
+                queued_demo,
+
+                updated_at
+            )
+
+            VALUES (1, ?, ?, ?, ?, ?)
+
+            ON CONFLICT(id)
+
+            DO UPDATE SET
+
+                active_market =
+                    excluded.active_market,
+
+                active_demo =
+                    excluded.active_demo,
+
+                queued_market =
+                    excluded.queued_market,
+
+                queued_demo =
+                    excluded.queued_demo,
+
+                updated_at =
+                    excluded.updated_at
+
+        """, (
+
+            active_market,
+
+            active_demo,
+
+            queued_market,
+
+            queued_demo,
+
+            datetime.now(
+                timezone.utc
+            ).isoformat()
+        ))
+
+        if message:
+
+            db.execute("""
+
+                INSERT INTO symbol_events (
+
+                    event_type,
+
+                    message
+                )
+
+                VALUES (?, ?)
+
+            """, (
+
+                status,
+
+                message
+            ))
+
+            log(
+                "UNIT 8 SYMBOL EVENT = "
+                + message
+            )
+
+        db.commit()
+
+        return {
+
+            "status":
+                status,
+
+            "active_market":
+                active_market,
+
+            "active_demo":
+                active_demo,
+
+            "queued_market":
+                queued_market,
+
+            "queued_demo":
+                queued_demo,
+
+            "symbol_changed":
+                status == "APPLIED",
+        }
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 8.12 INDEPENDENT ACCOUNT SNAPSHOT
+#
+# BALANCE FAILURE DOES NOT PREVENT
+# POSITION DISCOVERY
+# ============================================================
+
+def unit_8_account_snapshot(config=None):
+
+    context = unit_8_account_context(
+        config
+    )
+
+    result = {
+
+        "account_id":
+            context["account_id"],
+
+        "execution_environment":
+            context["environment"],
+
+        "credential_source":
+            context["credential_source"],
+
+        "asset":
+            context["asset"],
+
+        "balance_verified":
+            False,
+
+        "positions_verified":
+            False,
+
+        "available_balance":
+            None,
+
+        "account_equity":
+            None,
+
+        "open_positions":
+            None,
+
+        "open_position_count":
+            None,
+
+        "open_position_symbols":
+            None,
+
+        "position_flat":
+            None,
+
+        "balance_error":
+            None,
+
+        "position_error":
+            None,
+    }
+
+    try:
+
+        result.update(
+            unit_8_account_balance(
+                context
+            )
+        )
+
+    except Exception as exc:
+
+        result["balance_error"] = str(exc)
+
+        log(
+            "UNIT 8 BALANCE ERROR = "
+            + str(exc)
+        )
+
+    try:
+
+        result.update(
+            unit_8_account_positions(
+                context
+            )
+        )
+
+    except Exception as exc:
+
+        result["position_error"] = str(exc)
+
+        log(
+            "UNIT 8 POSITION ERROR = "
+            + str(exc)
+        )
+
+    return result
+
+
+# ============================================================
+# 8.13 MAIN ACCOUNT AND ENTRY PREPARATION
+# ============================================================
+
+def fresh_reconstruction_unit_8(
+    config,
+    unit_7_result=None,
+    market_snapshot=None
+):
+
+    exchange = config["exchange"]
+
+    strategy = dict(
+        config["strategy"]
+    )
+
+    sizing = (
+
+        dict(unit_7_result)
+
+        if isinstance(
+            unit_7_result, dict
+        )
+
+        else {}
+    )
+
+    market_symbol = exchange[
+        "market_symbol"
+    ]
+
+    demo_symbol = exchange[
+        "demo_order_symbol"
+    ]
+
+    order_symbol = exchange[
+        "order_symbol"
+    ]
+
+    output = {
+
+        "unit_8_version":
+            "UNIT8_V7_UNIVERSAL",
+
+        "status":
+            "IDLE",
+
+        "active_mode":
+            sizing.get(
+                "active_mode", "NONE"
+            ),
+
+        "direction":
+            sizing.get(
+                "direction", "NONE"
+            ),
+
+        "signal_qualified":
+            sizing.get(
+                "signal_qualified"
+            ) is True,
+
+        "execution_intent":
+            False,
+
+        "trade_plan_ready":
+            False,
+
+        "trade_plan":
+            None,
+
+        "skip_reason":
+            "NONE",
+
+        "read_only":
+            True,
+
+        "symbol":
+            market_symbol,
+
+        "demo_symbol":
+            demo_symbol,
+
+        "order_symbol":
+            order_symbol,
+
+        "execution_environment":
+            config["execution_environment"],
+
+        "entry_margin_status":
+            "PENDING",
+
+        "minimum_required_margin":
+            None,
+
+        "contract_specifications":
+            None,
+
+        "symbol_switch_result":
+            None,
+
+        "exchange_write":
+            False,
+
+        "trade_authorized":
+            False,
+
+        "order_payload_created":
+            False,
+    }
+
+    def finish(status, reason):
+
+        output["status"] = status
+
+        output["skip_reason"] = reason
+
+        report = {
+
+            "MARKET SYMBOL":
+                market_symbol,
+
+            "DEMO ORDER SYMBOL":
+                demo_symbol,
+
+            "ACTIVE ORDER SYMBOL":
+                order_symbol,
+
+            "EXECUTION ENVIRONMENT":
+                output[
+                    "execution_environment"
+                ],
+
+            "CREDENTIAL SOURCE":
+                output.get(
+                    "credential_source"
+                ),
+
+            "RENDER LONG LEVERAGE":
+                output.get(
+                    "long_leverage"
+                ),
+
+            "RENDER SHORT LEVERAGE":
+                output.get(
+                    "short_leverage"
+                ),
+
+            "BALANCE VERIFIED":
+                output.get(
+                    "balance_verified"
+                ),
+
+            "AVAILABLE "
+            + str(
+                output.get("asset", "")
+            ):
+                output.get(
+                    "available_balance"
+                ),
+
+            "ACCOUNT EQUITY":
+                output.get(
+                    "account_equity"
+                ),
+
+            "ACCOUNT-WIDE OPEN POSITIONS":
+                output.get(
+                    "open_position_count"
+                ),
+
+            "OPEN POSITION SYMBOLS":
+                output.get(
+                    "open_position_symbols"
+                ),
+
+            "POSITION FLAT":
+                output.get(
+                    "position_flat"
+                ),
+
+            "ENTRY MARGIN STATUS":
+                output.get(
+                    "entry_margin_status"
+                ),
+
+            "MINIMUM REQUIRED MARGIN":
+                output.get(
+                    "minimum_required_margin"
+                ),
+
+            "TRADE PLAN READY":
+                output[
+                    "trade_plan_ready"
+                ],
+
+            "STATUS":
+                status,
+
+            "REASON":
+                reason,
+        }
+
+        for key, value in report.items():
+
+            log(
+                "UNIT 8 "
+                + key
+                + " = "
+                + str(value)
+            )
+
+        return output
+
+    # --------------------------------------------------------
+    # ACCOUNT DISCOVERY ALWAYS FIRST
+    # --------------------------------------------------------
+
+    try:
+
+        account = unit_8_account_snapshot(
+            config
+        )
+
+        output.update(account)
+
+    except Exception as exc:
+
+        return finish(
+
+            "UNAVAILABLE",
+
+            "ACCOUNT_CONTEXT_ERROR: "
+            + str(exc)
+        )
+
+    # --------------------------------------------------------
+    # FIXED LEVERAGE
+    # --------------------------------------------------------
+
+    try:
+
+        long_leverage, short_leverage = (
+            unit_8_v6_render_leverage()
+        )
+
+        output["long_leverage"] = float(
+            long_leverage
+        )
+
+        output["short_leverage"] = float(
+            short_leverage
+        )
+
+        output[
+            "weex_demo_long_leverage"
+        ] = float(long_leverage)
+
+        output[
+            "weex_demo_short_leverage"
+        ] = float(short_leverage)
+
+    except Exception as exc:
+
+        return finish(
+
+            "IDLE",
+
+            "RENDER_LEVERAGE_ERROR: "
+            + str(exc)
+        )
+
+    # --------------------------------------------------------
+    # SYMBOL SWITCHING
+    # --------------------------------------------------------
+
+    if account["positions_verified"]:
+
+        requested_market = os.getenv(
+
+            "WEEX_SYMBOL",
+
+            market_symbol
+
+        ).strip().upper()
+
+        try:
+
+            switch = unit_8_symbol_switch(
+
+                market_symbol,
+
+                requested_market,
+
+                account["position_flat"]
+            )
+
+            output[
+                "symbol_switch_result"
+            ] = switch
+
+            if (
+                switch["active_market"]
+                != market_symbol
+            ):
+
+                return finish(
+
+                    "IDLE",
+
+                    "SYMBOL_SWITCH_REQUIRES_NEW_SCAN"
+                )
+
+        except Exception as exc:
+
+            return finish(
+
+                "IDLE",
+
+                "SYMBOL_SWITCH_ERROR: "
+                + str(exc)
+            )
+
+    # --------------------------------------------------------
+    # DYNAMIC CONTRACT SPECIFICATIONS
+    # --------------------------------------------------------
+
+    try:
+
+        specifications = (
+            unit_8_contract_specifications(
+                market_symbol
+            )
+        )
+
+        output[
+            "contract_specifications"
+        ] = specifications
+
+    except Exception as exc:
+
+        return finish(
+
+            "IDLE",
+
+            "CONTRACT_SPECIFICATION_ERROR: "
+            + str(exc)
+        )
+
+    # --------------------------------------------------------
+    # CURRENT MARK PRICE
+    # --------------------------------------------------------
+
+    try:
+
+        snapshot = market_snapshot
+
+        if (
+
+            not isinstance(snapshot, dict)
+
+            or snapshot.get("symbol")
+                != market_symbol
+
+            or abs(
+
+                time.time() * 1000
+
+                - int(
+                    snapshot.get(
+                        "exchange_time_ms", 0
+                    )
+                )
+
+            ) > 15000
+        ):
+
+            snapshot = weex_mark_price(
+                market_symbol
+            )
+
+        price = unit_7_v10_decimal(
+
+            snapshot["price"],
+
+            "MARK PRICE"
+        )
+
+        output["live_mark_price"] = float(
+            price
+        )
+
+    except Exception as exc:
+
+        return finish(
+
+            "IDLE",
+
+            "MARK_PRICE_ERROR: "
+            + str(exc)
+        )
+
+    # --------------------------------------------------------
+    # ENTRY MARGIN ACCEPTANCE
+    #
+    # BOTH DIRECTIONS CONSIDERED
+    # --------------------------------------------------------
+
+    try:
+
+        long_minimum = (
+            unit_8_minimum_entry_margin(
+
+                specifications,
+
+                price,
+
+                long_leverage,
+
+                strategy
+            )
+        )
+
+        short_minimum = (
+            unit_8_minimum_entry_margin(
+
+                specifications,
+
+                price,
+
+                short_leverage,
+
+                strategy
+            )
+        )
+
+        minimum_margin = max(
+
+            long_minimum[
+                "minimum_required_margin"
+            ],
+
+            short_minimum[
+                "minimum_required_margin"
+            ]
+        )
+
+        output[
+            "minimum_required_margin"
+        ] = float(minimum_margin)
+
+        if not account[
+            "positions_verified"
+        ]:
+
+            return finish(
+
+                "IDLE",
+
+                "POSITION_STATE_UNAVAILABLE"
+            )
+
+        requested_margin = os.getenv(
+
+            "INITIAL_ENTRY_MARGIN_USDT",
+
+            str(
+                strategy["initial_fixed_usdt"]
+            )
+        )
+
+        decision = (
+            unit_8_entry_margin_decision(
+
+                account["account_id"],
+
+                market_symbol,
+
+                requested_margin,
+
+                minimum_margin,
+
+                account["position_flat"]
+            )
+        )
+
+        output.update(decision)
+
+    except Exception as exc:
+
+        return finish(
+
+            "IDLE",
+
+            "ENTRY_MARGIN_ERROR: "
+            + str(exc)
+        )
+
+    # --------------------------------------------------------
+    # NEW E0 ENTRY REQUIREMENTS ONLY
+    #
+    # NONE OF THESE RETURNS DISABLE
+    # EXISTING POSITION MANAGEMENT
+    # --------------------------------------------------------
+
+    if not account["position_flat"]:
+
+        return finish(
+
+            "IDLE",
+
+            "EXISTING_POSITION"
+        )
+
+    if decision[
+        "entry_margin_status"
+    ] != "ACCEPTED":
+
+        return finish(
+
+            "IDLE",
+
+            "ENTRY_MARGIN_"
+            + decision[
+                "entry_margin_status"
+            ]
+        )
+
+    if sizing.get(
+        "execution_intent"
+    ) is not True:
+
+        return finish(
+
+            "IDLE",
+
+            "NO_QUALIFIED_ENTRY_SIGNAL"
+        )
+
+    if sizing.get(
+        "symbol"
+    ) != market_symbol:
+
+        return finish(
+
+            "IDLE",
+
+            "SIGNAL_SYMBOL_MISMATCH"
+        )
+
+    direction = sizing.get(
+        "direction"
+    )
+
+    if direction not in (
+        "LONG", "SHORT"
+    ):
+
+        return finish(
+
+            "IDLE",
+
+            "ENTRY_DIRECTION_UNAVAILABLE"
+        )
+
+    if not account["balance_verified"]:
+
+        return finish(
+
+            "IDLE",
+
+            "ENTRY_BALANCE_UNAVAILABLE"
+        )
+
+    available = account[
+        "available_balance"
+    ]
+
+    equity = account[
+        "account_equity"
+    ]
+
+    if equity is None:
+
+        return finish(
+
+            "IDLE",
+
+            "ENTRY_EQUITY_UNAVAILABLE"
+        )
+
+    margin = decision[
+        "accepted_margin"
+    ]
+
+    if margin is None:
+
+        return finish(
+
+            "IDLE",
+
+            "ACCEPTED_MARGIN_UNAVAILABLE"
+        )
+
+    if margin < minimum_margin:
+
+        return finish(
+
+            "IDLE",
+
+            "ACCEPTED_MARGIN_BELOW_CURRENT_MINIMUM"
+        )
+
+    leverage = (
+
+        long_leverage
+
+        if direction == "LONG"
+
+        else short_leverage
+    )
+
+    cap = unit_7_v10_decimal(
+
+        strategy["exposure_cap_percent"],
+
+        "EXPOSURE CAP"
+    )
+
+    exposure_budget = (
+        equity * cap / Decimal("100")
+    )
+
+    if margin > exposure_budget:
+
+        return finish(
+
+            "IDLE",
+
+            "ENTRY_EXCEEDS_EXPOSURE_CAP"
+        )
+
+    if margin > available:
+
+        return finish(
+
+            "IDLE",
+
+            "INSUFFICIENT_ENTRY_FUNDS"
+        )
+
+    # --------------------------------------------------------
+    # SYMMETRICAL EXECUTABLE QUANTITY
+    # --------------------------------------------------------
+
+    quantity_result = (
+        unit_7_calculate_quantity(
+
+            margin_usdt=margin,
+
+            leverage=leverage,
+
+            mark_price=price,
+
+            quantity_step=specifications[
+                "quantity_step"
+            ],
+
+            minimum_quantity=specifications[
+                "minimum_quantity"
+            ],
+
+            contract_multiplier=specifications[
+                "contract_multiplier"
+            ],
+
+            minimum_notional=specifications[
+                "minimum_notional"
+            ],
+
+            symmetrical=True
+        )
+    )
+
+    quantity = quantity_result[
+        "quantity"
+    ]
+
+    selected_minimum = (
+
+        long_minimum
+
+        if direction == "LONG"
+
+        else short_minimum
+    )
+
+    if (
+
+        not quantity_result[
+            "minimum_quantity_pass"
+        ]
+
+        or quantity < selected_minimum[
+            "minimum_entry_quantity"
+        ]
+    ):
+
+        return finish(
+
+            "IDLE",
+
+            "ENTRY_QUANTITY_BELOW_MINIMUM"
+        )
+
+    estimated_margin = quantity_result[
+        "estimated_margin_usdt"
+    ]
+
+    if estimated_margin > margin:
+
+        return finish(
+
+            "IDLE",
+
+            "QUANTITY_EXCEEDS_ACCEPTED_MARGIN"
+        )
+
+    # --------------------------------------------------------
+    # ESTIMATED ENTRY FEE
+    # --------------------------------------------------------
+
+    fee_rate = specifications[
+        "taker_fee_rate"
+    ]
+
+    if fee_rate is None:
+
+        fee_rate = Decimal(
+
+            str(
+
+                config["qualification"]["scalp"][
+                    "estimated_taker_fee_percent"
+                ]
+            )
+
+        ) / Decimal("100")
+
+    estimated_entry_fee = (
+
+        quantity_result["notional_usdt"]
+
+        * fee_rate
+    )
+
+    if (
+        estimated_margin
+        + estimated_entry_fee
+        > available
+    ):
+
+        return finish(
+
+            "IDLE",
+
+            "ENTRY_MARGIN_AND_FEE_EXCEED_BALANCE"
+        )
+
+    # ========================================================
+    # 8.14 COMPLETE UNIT 9 TRADE PLAN
+    # ========================================================
+
+    position_sizing = {
+
+        "asset":
+            account["asset"],
+
+        "available_balance":
+            float(available),
+
+        "account_equity":
+            float(equity),
+
+        "initial_margin_percent":
+            sizing.get(
+                "initial_margin_percent"
+            ),
+
+        "margin_allocation":
+            float(margin),
+
+        "estimated_margin":
+            float(estimated_margin),
+
+        "estimated_entry_fee":
+            float(estimated_entry_fee),
+
+        "leverage_target":
+            float(leverage),
+
+        "live_mark_price":
+            float(price),
+
+        "raw_quantity":
+            float(
+                quantity_result[
+                    "raw_quantity"
+                ]
+            ),
+
+        "quantity":
+            float(quantity),
+
+        "quantity_text":
+            format(quantity, "f"),
+
+        "quantity_step":
+            float(
+                specifications[
+                    "quantity_step"
+                ]
+            ),
+
+        "minimum_quantity":
+            float(
+                specifications[
+                    "minimum_quantity"
+                ]
+            ),
+
+        "price_step":
+            float(
+                specifications[
+                    "price_step"
+                ]
+            ),
+
+        "quantity_precision":
+            specifications[
+                "quantity_precision"
+            ],
+
+        "price_precision":
+            specifications[
+                "price_precision"
+            ],
+
+        "contract_multiplier":
+            float(
+                specifications[
+                    "contract_multiplier"
+                ]
+            ),
+
+        "contract_value":
+            float(
+                specifications[
+                    "contract_value"
+                ]
+            ),
+
+        "position_sizing_performed":
+            True,
+
+        "quantity_calculated":
+            True,
+
+        "symmetrical":
+            True,
+
+        "leverage_source":
+            "FIXED_RENDER_SETTING",
+
+        "long_leverage":
+            float(long_leverage),
+
+        "short_leverage":
+            float(short_leverage),
+
+        "exposure_cap_percent":
+            float(cap),
+
+        "exposure_budget":
+            float(exposure_budget),
+
+        "max_backups":
+            5,
+
+        "backup_margin_percent":
+            strategy[
+                "backup_margin_percent"
+            ],
+
+        "backup_sizing_mode":
+            "PERCENT_AVAILABLE_BALANCE",
+
+        "backup_margin_reserved":
+            False,
+
+        "read_only":
+            True,
+    }
+
+    trade_plan = {
+
+        "account_id":
+            account["account_id"],
+
+        "symbol":
+            market_symbol,
+
+        "order_symbol":
+            order_symbol,
+
+        "active_mode":
+            sizing["active_mode"],
+
+        "direction":
+            direction,
+
+        "quantity":
+            float(quantity),
+
+        "quantity_text":
+            format(quantity, "f"),
+
+        "position_sizing":
+            position_sizing,
+
+        "execution_environment":
+            config["execution_environment"],
+
+        "signal_reference_time_ms":
+            sizing.get(
+                "signal_reference_time_ms"
+            ),
+    }
+
+    output.update({
+
+        "execution_intent":
+            True,
+
+        "trade_plan_ready":
+            True,
+
+        "trade_plan":
+            trade_plan,
+    })
+
+    return finish(
+
+        "READY",
+
+        "TRADE_PLAN_PREPARED"
+    )
+
+
+# ============================================================
+# 8.15 INDEPENDENT STARTUP EXECUTION
+# ============================================================
+
+FRESH_UNIT_8_VALIDATION_READY = False
+
+FRESH_UNIT_8_OPTIMIZATION_READY = False
+
+FRESH_RECONSTRUCTION_ACCOUNT_CANDIDATE = None
+
+FRESH_RECONSTRUCTION_UNIT_8_RESULT = None
+
+FRESH_RECONSTRUCTION_SYMBOL_SWITCH_RESULT = None
+
+try:
+
+    FRESH_RECONSTRUCTION_ACCOUNT_CANDIDATE = (
+
+        fresh_reconstruction_unit_8(
+
+            FRESH_RECONSTRUCTION_CONFIG,
+
+            FRESH_RECONSTRUCTION_SIZING_CANDIDATE,
+
+            FRESH_RECONSTRUCTION_MARKET_SNAPSHOT
+        )
+    )
+
+    FRESH_RECONSTRUCTION_UNIT_8_RESULT = (
+
+        FRESH_RECONSTRUCTION_ACCOUNT_CANDIDATE
+    )
+
+    FRESH_RECONSTRUCTION_SYMBOL_SWITCH_RESULT = (
+
+        FRESH_RECONSTRUCTION_ACCOUNT_CANDIDATE.get(
+            "symbol_switch_result"
+        )
+    )
+
+    FRESH_UNIT_8_OPTIMIZATION_READY = (
+
+        FRESH_RECONSTRUCTION_ACCOUNT_CANDIDATE.get(
+            "positions_verified"
+        ) is True
+    )
+
+    log(
+
+        "UNIT 8 INITIALIZATION = "
+
+        + (
+
+            "PASS"
+
+            if FRESH_UNIT_8_OPTIMIZATION_READY
+
+            else "ACCOUNT DATA UNAVAILABLE"
+        )
+    )
+
+except Exception as exc:
+
+    log(
+        "UNIT 8 INITIALIZATION ERROR = "
+        + str(exc)
+    )
+
+    log(
+        "UNIT 8 STATUS = UNAVAILABLE"
+    )
+
+
+# ============================================================
+# END COMPLETE LEAN UNIT 8
+# UNIT 9 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
