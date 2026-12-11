@@ -13213,3 +13213,3769 @@ except Exception as exc:
 # UNIT 13 FOLLOWS
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# WEEX BOT - COMPLETE LEAN UNIT 13
+# INDEPENDENT VIRTUAL POSITION MANAGEMENT
+# E0 / B1 / B2 / B3 / B4 / B5
+# INDEPENDENT TP1 / TP2 / TP3
+# DIRECT MARKET CLOSE EXECUTION
+# PERSISTENT TRANSACTION RECONCILIATION
+# ZERO INDENTATION
+# ============================================================
+
+from contextlib import contextmanager
+
+
+UNIT13_VERSION = "V11_LEAN_INDEPENDENT"
+
+UNIT13_DB_PATH = (
+    "/var/data/unit13_independent_v11.sqlite3"
+)
+
+UNIT13_LOCK = threading.RLock()
+
+UNIT13_ZERO = Decimal("0")
+
+UNIT13_HUNDRED = Decimal("100")
+
+UNIT13_ENTRY_TYPES = (
+    "E0", "B1", "B2", "B3", "B4", "B5"
+)
+
+UNIT13_PENDING_STATUSES = (
+    "SUBMITTING",
+    "ACK_UNKNOWN",
+    "ACKNOWLEDGED",
+    "PARTIALLY_FILLED",
+)
+
+
+# ============================================================
+# 13.1 DECIMAL FOUNDATION
+# ============================================================
+
+def unit_13_D(value):
+
+    number = Decimal(str(value))
+
+    if not number.is_finite():
+
+        raise ValueError(
+            "UNIT 13 NONFINITE NUMBER"
+        )
+
+    return number
+
+
+def unit_13_positive(value):
+
+    number = unit_13_D(value)
+
+    if number <= 0:
+
+        raise ValueError(
+            "UNIT 13 NONPOSITIVE NUMBER"
+        )
+
+    return number
+
+
+def unit_13_amount(value):
+
+    return format(
+        unit_13_D(value), "f"
+    )
+
+
+def unit_13_floor(quantity, step):
+
+    quantity = unit_13_D(quantity)
+
+    step = unit_13_positive(step)
+
+    return (
+
+        quantity / step
+
+    ).to_integral_value(
+
+        rounding=ROUND_DOWN
+
+    ) * step
+
+
+def unit_13_ceil(quantity, step):
+
+    quantity = unit_13_D(quantity)
+
+    step = unit_13_positive(step)
+
+    return (
+
+        quantity / step
+
+    ).to_integral_value(
+
+        rounding=ROUND_UP
+
+    ) * step
+
+
+# ============================================================
+# 13.2 INDEPENDENT SQLITE FOUNDATION
+# ============================================================
+
+@contextmanager
+def unit_13_db():
+
+    os.makedirs(
+
+        os.path.dirname(
+            UNIT13_DB_PATH
+        ),
+
+        exist_ok=True
+    )
+
+    db = sqlite3.connect(
+
+        UNIT13_DB_PATH,
+
+        timeout=30
+    )
+
+    db.row_factory = sqlite3.Row
+
+    db.execute(
+        "PRAGMA busy_timeout=30000"
+    )
+
+    db.execute(
+        "PRAGMA foreign_keys=ON"
+    )
+
+    try:
+
+        yield db
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+def unit_13_initialize_database():
+
+    with unit_13_db() as db:
+
+        db.executescript("""
+
+        CREATE TABLE IF NOT EXISTS lots (
+
+            lot_id TEXT PRIMARY KEY,
+
+            account_id TEXT NOT NULL,
+
+            environment TEXT NOT NULL,
+
+            market_symbol TEXT NOT NULL,
+
+            order_symbol TEXT NOT NULL,
+
+            entry_type TEXT NOT NULL,
+
+            direction TEXT NOT NULL,
+
+            entry_price TEXT NOT NULL,
+
+            leverage TEXT NOT NULL,
+
+            opening_quantity TEXT NOT NULL,
+
+            quantity_step TEXT NOT NULL,
+
+            minimum_quantity TEXT NOT NULL,
+
+            price_step TEXT NOT NULL,
+
+            contract_multiplier TEXT NOT NULL,
+
+            tp1_quantity TEXT NOT NULL,
+
+            tp2_quantity TEXT NOT NULL,
+
+            tp3_quantity TEXT NOT NULL,
+
+            favorable_peak TEXT,
+
+            trailing_stop TEXT,
+
+            exit_stage TEXT,
+
+            created_at INTEGER NOT NULL,
+
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS
+        close_orders (
+
+            client_id TEXT PRIMARY KEY,
+
+            lot_id TEXT NOT NULL,
+
+            account_id TEXT NOT NULL,
+
+            environment TEXT NOT NULL,
+
+            order_symbol TEXT NOT NULL,
+
+            direction TEXT NOT NULL,
+
+            stage TEXT NOT NULL,
+
+            requested_qty TEXT NOT NULL,
+
+            filled_qty TEXT NOT NULL
+                DEFAULT '0',
+
+            average_fill_price TEXT,
+
+            exchange_order_id TEXT,
+
+            status TEXT NOT NULL,
+
+            reason TEXT,
+
+            response TEXT,
+
+            created_at INTEGER NOT NULL,
+
+            updated_at INTEGER NOT NULL,
+
+            FOREIGN KEY(lot_id)
+                REFERENCES lots(lot_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS
+        external_adjustments (
+
+            transaction_id TEXT PRIMARY KEY,
+
+            lot_id TEXT NOT NULL,
+
+            action TEXT NOT NULL,
+
+            quantity TEXT NOT NULL,
+
+            fill_price TEXT,
+
+            created_at INTEGER NOT NULL,
+
+            FOREIGN KEY(lot_id)
+                REFERENCES lots(lot_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS
+        unit13_lot_account_idx
+
+        ON lots (
+            account_id,
+            order_symbol,
+            direction
+        );
+
+        CREATE INDEX IF NOT EXISTS
+        unit13_close_lot_idx
+
+        ON close_orders (
+            lot_id,
+            status
+        );
+
+        """)
+
+
+# ============================================================
+# 13.3 EXCHANGE-EXECUTABLE TP ALLOCATION
+#
+# PRESERVE ORIGINAL ALLOCATION PRINCIPLE
+# NO HARDCODED CONTRACT QUANTITY
+# ============================================================
+
+def unit_13_v4_allocation(
+
+    total,
+
+    step,
+
+    pct1=10,
+
+    pct2=20,
+
+    minimum=None
+):
+
+    total = unit_13_positive(total)
+
+    step = unit_13_positive(step)
+
+    minimum = unit_13_positive(
+
+        minimum
+        if minimum is not None
+        else step
+    )
+
+    pct1 = unit_13_positive(pct1)
+
+    pct2 = unit_13_positive(pct2)
+
+    if pct1 + pct2 >= 100:
+
+        raise ValueError(
+            "UNIT 13 INVALID TP ALLOCATION"
+        )
+
+    total_steps = int(
+
+        total / step
+    )
+
+    minimum_steps = int(
+
+        (minimum / step).to_integral_value(
+
+            rounding=ROUND_UP
+        )
+    )
+
+    q1 = 0
+
+    q2 = 0
+
+    q3 = 0
+
+    if total_steps >= 3 * minimum_steps:
+
+        q1 = max(
+
+            minimum_steps,
+
+            int(
+
+                Decimal(total_steps)
+                * pct1 / 100
+            )
+        )
+
+        q1 = min(
+
+            q1,
+
+            total_steps
+            - 2 * minimum_steps
+        )
+
+        q2 = max(
+
+            minimum_steps,
+
+            int(
+
+                Decimal(total_steps)
+                * pct2 / 100
+            )
+        )
+
+        q2 = min(
+
+            q2,
+
+            total_steps
+            - q1
+            - minimum_steps
+        )
+
+        q3 = total_steps - q1 - q2
+
+    elif total_steps >= 2 * minimum_steps:
+
+        q1 = minimum_steps
+
+        q2 = total_steps - q1
+
+    elif total_steps >= minimum_steps:
+
+        q1 = total_steps
+
+    return (
+
+        Decimal(q1) * step,
+
+        Decimal(q2) * step,
+
+        Decimal(q3) * step,
+    )
+
+
+# ============================================================
+# 13.4 FEE-ADJUSTED NET ROI TARGETS
+#
+# ENTRY AND EXIT NOTIONAL FEES
+# LONG / SHORT SYMMETRY
+# ============================================================
+
+def unit_13_net_roi_target(
+
+    entry,
+
+    leverage,
+
+    direction,
+
+    roi_percent,
+
+    fee_percent,
+
+    price_step
+):
+
+    entry = unit_13_positive(entry)
+
+    leverage = unit_13_positive(leverage)
+
+    step = unit_13_positive(price_step)
+
+    fee = unit_13_D(
+
+        fee_percent
+
+    ) / 100
+
+    roi = unit_13_D(
+
+        roi_percent
+
+    ) / (
+
+        leverage * 100
+    )
+
+    if fee < 0 or fee >= 1:
+
+        raise ValueError(
+            "UNIT 13 INVALID FEE"
+        )
+
+    if direction == "LONG":
+
+        raw = entry * (
+
+            1 + fee + roi
+
+        ) / (
+
+            1 - fee
+        )
+
+        target = unit_13_ceil(
+
+            raw, step
+        )
+
+    elif direction == "SHORT":
+
+        raw = entry * (
+
+            1 - fee - roi
+
+        ) / (
+
+            1 + fee
+        )
+
+        target = unit_13_floor(
+
+            raw, step
+        )
+
+    else:
+
+        raise ValueError(
+            "UNIT 13 INVALID DIRECTION"
+        )
+
+    if target <= 0:
+
+        raise ValueError(
+            "UNIT 13 INVALID TP TARGET"
+        )
+
+    return target
+
+
+def unit_13_target_reached(
+
+    direction,
+
+    mark,
+
+    target
+):
+
+    mark = unit_13_positive(mark)
+
+    target = unit_13_positive(target)
+
+    if direction == "LONG":
+
+        return mark >= target
+
+    return mark <= target
+
+
+def unit_13_stop_reached(
+
+    direction,
+
+    mark,
+
+    stop
+):
+
+    mark = unit_13_positive(mark)
+
+    stop = unit_13_positive(stop)
+
+    if direction == "LONG":
+
+        return mark <= stop
+
+    return mark >= stop
+
+
+# ============================================================
+# 13.5 INDEPENDENT POSITION REGISTRATION
+#
+# E0 AND EACH BACKUP HAVE SEPARATE IDENTITIES
+# ONLY CONFIRMED OPENING QUANTITIES
+# ============================================================
+
+def unit_13_register_position(
+
+    transaction,
+
+    contract,
+
+    config
+):
+
+    lot_id = str(
+
+        transaction["virtual_position_id"]
+    )
+
+    entry_type = transaction["entry_type"]
+
+    direction = transaction["direction"]
+
+    if entry_type not in UNIT13_ENTRY_TYPES:
+
+        raise ValueError(
+            "UNIT 13 INVALID ENTRY TYPE"
+        )
+
+    if direction not in ("LONG", "SHORT"):
+
+        raise ValueError(
+            "UNIT 13 INVALID POSITION SIDE"
+        )
+
+    quantity = unit_13_positive(
+
+        transaction["confirmed_quantity"]
+    )
+
+    entry = unit_13_positive(
+
+        transaction["entry_price"]
+    )
+
+    leverage = unit_13_positive(
+
+        transaction["leverage"]
+    )
+
+    step = unit_13_positive(
+
+        contract["quantity_step"]
+    )
+
+    minimum = unit_13_positive(
+
+        contract["minimum_quantity"]
+    )
+
+    price_step = unit_13_positive(
+
+        contract["price_step"]
+    )
+
+    multiplier = unit_13_positive(
+
+        contract["contract_multiplier"]
+    )
+
+    strategy = config["strategy"]
+
+    q1, q2, q3 = unit_13_v4_allocation(
+
+        quantity,
+
+        step,
+
+        strategy.get(
+            "tp1_allocation_percent", 10
+        ),
+
+        strategy.get(
+            "tp2_allocation_percent", 20
+        ),
+
+        minimum
+    )
+
+    now = int(time.time())
+
+    with UNIT13_LOCK:
+
+        with unit_13_db() as db:
+
+            db.execute("BEGIN IMMEDIATE")
+
+            existing = db.execute("""
+
+                SELECT *
+
+                FROM lots
+
+                WHERE lot_id = ?
+
+            """, (lot_id,)).fetchone()
+
+            if existing:
+
+                identity = (
+
+                    transaction["account_id"],
+
+                    transaction[
+                        "execution_environment"
+                    ],
+
+                    transaction["order_symbol"],
+
+                    direction,
+
+                    entry_type,
+                )
+
+                previous_identity = (
+
+                    existing["account_id"],
+
+                    existing["environment"],
+
+                    existing["order_symbol"],
+
+                    existing["direction"],
+
+                    existing["entry_type"],
+                )
+
+                if identity != previous_identity:
+
+                    raise RuntimeError(
+                        "UNIT 13 LOT IDENTITY CONFLICT"
+                    )
+
+                old_quantity = unit_13_D(
+
+                    existing["opening_quantity"]
+                )
+
+                if quantity <= old_quantity:
+
+                    return lot_id
+
+                activity = db.execute("""
+
+                    SELECT 1
+
+                    FROM close_orders
+
+                    WHERE lot_id = ?
+
+                    UNION ALL
+
+                    SELECT 1
+
+                    FROM external_adjustments
+
+                    WHERE lot_id = ?
+
+                    LIMIT 1
+
+                """, (
+
+                    lot_id,
+
+                    lot_id
+
+                )).fetchone()
+
+                if activity:
+
+                    raise RuntimeError(
+
+                        "UNIT 13 LATE OPENING FILL "
+
+                        "REQUIRES ATTRIBUTION"
+                    )
+
+                db.execute("""
+
+                    UPDATE lots
+
+                    SET
+
+                        opening_quantity = ?,
+
+                        entry_price = ?,
+
+                        tp1_quantity = ?,
+
+                        tp2_quantity = ?,
+
+                        tp3_quantity = ?,
+
+                        updated_at = ?
+
+                    WHERE lot_id = ?
+
+                """, (
+
+                    str(quantity),
+
+                    str(entry),
+
+                    str(q1),
+
+                    str(q2),
+
+                    str(q3),
+
+                    now,
+
+                    lot_id
+                ))
+
+                return lot_id
+
+            db.execute("""
+
+                INSERT INTO lots (
+
+                    lot_id,
+
+                    account_id,
+
+                    environment,
+
+                    market_symbol,
+
+                    order_symbol,
+
+                    entry_type,
+
+                    direction,
+
+                    entry_price,
+
+                    leverage,
+
+                    opening_quantity,
+
+                    quantity_step,
+
+                    minimum_quantity,
+
+                    price_step,
+
+                    contract_multiplier,
+
+                    tp1_quantity,
+
+                    tp2_quantity,
+
+                    tp3_quantity,
+
+                    created_at,
+
+                    updated_at
+                )
+
+                VALUES (
+
+                    ?, ?, ?, ?, ?, ?,
+
+                    ?, ?, ?, ?, ?, ?,
+
+                    ?, ?, ?, ?, ?, ?,
+
+                    ?
+                )
+
+            """, (
+
+                lot_id,
+
+                transaction["account_id"],
+
+                transaction[
+                    "execution_environment"
+                ],
+
+                transaction["market_symbol"],
+
+                transaction["order_symbol"],
+
+                entry_type,
+
+                direction,
+
+                str(entry),
+
+                str(leverage),
+
+                str(quantity),
+
+                str(step),
+
+                str(minimum),
+
+                str(price_step),
+
+                str(multiplier),
+
+                str(q1),
+
+                str(q2),
+
+                str(q3),
+
+                int(
+
+                    transaction.get(
+                        "created_at", now
+                    )
+                ),
+
+                now
+            ))
+
+    log(
+
+        "UNIT 13 REGISTERED "
+
+        + entry_type
+
+        + " LOT = "
+
+        + lot_id
+
+        + " QUANTITY = "
+
+        + str(quantity)
+    )
+
+    return lot_id
+
+
+# ============================================================
+# 13.6 INDEPENDENT LOT DISCOVERY
+# ============================================================
+
+def unit_13_get_lot(lot_id):
+
+    with unit_13_db() as db:
+
+        row = db.execute("""
+
+            SELECT *
+
+            FROM lots
+
+            WHERE lot_id = ?
+
+        """, (lot_id,)).fetchone()
+
+        return dict(row) if row else None
+
+
+def unit_13_account_lots(account_id):
+
+    with unit_13_db() as db:
+
+        rows = db.execute("""
+
+            SELECT *
+
+            FROM lots
+
+            WHERE account_id = ?
+
+            ORDER BY created_at, lot_id
+
+        """, (account_id,)).fetchall()
+
+        return [
+
+            dict(row)
+
+            for row in rows
+        ]
+
+
+# ============================================================
+# 13.7 INDEPENDENT ACTIVE POSITION ACCOUNTING
+#
+# ORIGINAL OPENING FILL
+# MINUS CONFIRMED CLOSES
+# MINUS HEDGE CLOSES
+# PLUS CONFIRMED RECOVERY QUANTITIES
+# ============================================================
+
+def unit_13_lot_accounting(lot_id):
+
+    with unit_13_db() as db:
+
+        lot = db.execute("""
+
+            SELECT *
+
+            FROM lots
+
+            WHERE lot_id = ?
+
+        """, (lot_id,)).fetchone()
+
+        if lot is None:
+
+            raise ValueError(
+                "UNIT 13 LOT NOT FOUND"
+            )
+
+        orders = db.execute("""
+
+            SELECT *
+
+            FROM close_orders
+
+            WHERE lot_id = ?
+
+        """, (lot_id,)).fetchall()
+
+        adjustments = db.execute("""
+
+            SELECT *
+
+            FROM external_adjustments
+
+            WHERE lot_id = ?
+
+        """, (lot_id,)).fetchall()
+
+    opened = unit_13_D(
+
+        lot["opening_quantity"]
+    )
+
+    closed = UNIT13_ZERO
+
+    hedge_closed = UNIT13_ZERO
+
+    recovered = UNIT13_ZERO
+
+    stage_fills = {}
+
+    pending = []
+
+    for row in orders:
+
+        filled = unit_13_D(
+
+            row["filled_qty"]
+        )
+
+        closed += filled
+
+        stage = row["stage"]
+
+        stage_fills[stage] = (
+
+            stage_fills.get(
+
+                stage,
+
+                UNIT13_ZERO
+            )
+
+            + filled
+        )
+
+        if row["status"] in (
+
+            UNIT13_PENDING_STATUSES
+        ):
+
+            pending.append(dict(row))
+
+    for row in adjustments:
+
+        quantity = unit_13_D(
+
+            row["quantity"]
+        )
+
+        if row["action"] == "CLOSE":
+
+            hedge_closed += quantity
+
+        elif row["action"] == "RECOVER":
+
+            recovered += quantity
+
+    remaining = (
+
+        opened
+
+        + recovered
+
+        - hedge_closed
+
+        - closed
+    )
+
+    if remaining < 0:
+
+        raise RuntimeError(
+
+            "UNIT 13 NEGATIVE LOT REMAINING"
+        )
+
+    return {
+
+        "lot_id":
+            lot_id,
+
+        "opening_quantity":
+            opened,
+
+        "tp_closed_quantity":
+            closed,
+
+        "hedge_closed_quantity":
+            hedge_closed,
+
+        "recovered_quantity":
+            recovered,
+
+        "remaining_quantity":
+            remaining,
+
+        "stage_fills":
+            stage_fills,
+
+        "pending_orders":
+            pending,
+
+        "closed":
+            remaining == 0,
+    }
+
+
+# ============================================================
+# 13.8 CONFIRMED HEDGE / RECOVERY HANDOVER
+#
+# UNIT 14 MUST SUPPLY THE EXACT LOT ID
+# NO AGGREGATE POSITION SIZE ATTRIBUTION
+# ============================================================
+
+def unit_13_record_external_adjustment(
+
+    transaction_id,
+
+    lot_id,
+
+    action,
+
+    confirmed_quantity,
+
+    fill_price=None
+):
+
+    if action not in (
+
+        "CLOSE", "RECOVER"
+    ):
+
+        raise ValueError(
+            "UNIT 13 INVALID ADJUSTMENT"
+        )
+
+    quantity = unit_13_positive(
+
+        confirmed_quantity
+    )
+
+    with UNIT13_LOCK:
+
+        accounting = (
+
+            unit_13_lot_accounting(
+                lot_id
+            )
+        )
+
+        with unit_13_db() as db:
+
+            db.execute("BEGIN IMMEDIATE")
+
+            existing = db.execute("""
+
+                SELECT *
+
+                FROM external_adjustments
+
+                WHERE transaction_id = ?
+
+            """, (
+
+                transaction_id,
+
+            )).fetchone()
+
+            previous = UNIT13_ZERO
+
+            if existing:
+
+                if (
+
+                    existing["lot_id"] != lot_id
+
+                    or existing["action"] != action
+                ):
+
+                    raise RuntimeError(
+
+                        "UNIT 13 ADJUSTMENT "
+
+                        "IDENTITY CONFLICT"
+                    )
+
+                previous = unit_13_D(
+
+                    existing["quantity"]
+                )
+
+                if quantity <= previous:
+
+                    return accounting
+
+            delta = quantity - previous
+
+            if (
+
+                action == "CLOSE"
+
+                and delta > accounting[
+                    "remaining_quantity"
+                ]
+            ):
+
+                raise RuntimeError(
+
+                    "UNIT 13 EXTERNAL CLOSE "
+
+                    "EXCEEDS LOT QUANTITY"
+                )
+
+            if action == "RECOVER":
+
+                outstanding = (
+
+                    accounting[
+                        "hedge_closed_quantity"
+                    ]
+
+                    - accounting[
+                        "recovered_quantity"
+                    ]
+                )
+
+                if delta > outstanding:
+
+                    raise RuntimeError(
+
+                        "UNIT 13 RECOVERY "
+
+                        "EXCEEDS HEDGE CLOSES"
+                    )
+
+            db.execute("""
+
+                INSERT INTO external_adjustments (
+
+                    transaction_id,
+
+                    lot_id,
+
+                    action,
+
+                    quantity,
+
+                    fill_price,
+
+                    created_at
+                )
+
+                VALUES (?, ?, ?, ?, ?, ?)
+
+                ON CONFLICT(transaction_id)
+
+                DO UPDATE SET
+
+                    quantity =
+                        excluded.quantity,
+
+                    fill_price =
+                        excluded.fill_price
+
+            """, (
+
+                transaction_id,
+
+                lot_id,
+
+                action,
+
+                str(quantity),
+
+                str(fill_price)
+                if fill_price is not None
+                else None,
+
+                int(time.time())
+            ))
+
+        return unit_13_lot_accounting(
+            lot_id
+        )
+
+
+# ============================================================
+# 13.9 IMPORT CONFIRMED E0 TRANSACTIONS
+#
+# TERMINAL OPENING ORDERS ONLY
+# AVOID REPLANNING PARTIALLY OPENED LOTS
+# ============================================================
+
+def unit_13_import_e0(
+
+    context,
+
+    config,
+
+    contracts
+):
+
+    transactions = (
+
+        unit_12_confirmed_transactions(
+
+            context["account_id"]
+        )
+    )
+
+    imported = []
+
+    for transaction in transactions:
+
+        if transaction["status"] not in (
+
+            "FILLED",
+
+            "CANCELED",
+
+            "REJECTED"
+        ):
+
+            continue
+
+        if transaction[
+            "execution_environment"
+        ] != context["environment"]:
+
+            continue
+
+        symbol = transaction[
+            "order_symbol"
+        ]
+
+        contract = contracts.get(symbol)
+
+        if contract is None:
+
+            log(
+
+                "UNIT 13 CONTRACT "
+
+                "UNAVAILABLE = "
+
+                + symbol
+            )
+
+            continue
+
+        try:
+
+            lot_id = (
+
+                unit_13_register_position(
+
+                    transaction,
+
+                    contract,
+
+                    config
+                )
+            )
+
+            imported.append(lot_id)
+
+        except Exception as exc:
+
+            log(
+
+                "UNIT 13 E0 IMPORT ERROR = "
+
+                + str(exc)
+            )
+
+    return imported
+
+
+# ============================================================
+# 13.10 DIRECT TP CLOSE PAYLOAD
+#
+# SAME WORKING SIX-FIELD WEEX FORMAT
+# ============================================================
+
+def unit_13_close_payload(
+
+    lot,
+
+    quantity,
+
+    client_id
+):
+
+    direction = lot["direction"]
+
+    return {
+
+        "symbol":
+            lot["order_symbol"],
+
+        "side":
+
+            "SELL"
+
+            if direction == "LONG"
+
+            else "BUY",
+
+        "positionSide":
+            direction,
+
+        "type":
+            "MARKET",
+
+        "quantity":
+            unit_13_amount(quantity),
+
+        "newClientOrderId":
+            client_id,
+    }
+
+
+# ============================================================
+# 13.11 PERSISTENT CLOSE ORDER CLAIM
+#
+# PREVENT DUPLICATE CLOSE ORDERS
+# ============================================================
+
+def unit_13_claim_close(
+
+    lot,
+
+    stage,
+
+    quantity
+):
+
+    lot_id = lot["lot_id"]
+
+    quantity = unit_13_positive(
+
+        quantity
+    )
+
+    with UNIT13_LOCK:
+
+        accounting = (
+
+            unit_13_lot_accounting(
+                lot_id
+            )
+        )
+
+        if accounting["pending_orders"]:
+
+            return None
+
+        if quantity > accounting[
+            "remaining_quantity"
+        ]:
+
+            return None
+
+        with unit_13_db() as db:
+
+            db.execute("BEGIN IMMEDIATE")
+
+            pending = db.execute("""
+
+                SELECT client_id
+
+                FROM close_orders
+
+                WHERE account_id = ?
+
+                AND order_symbol = ?
+
+                AND direction = ?
+
+                AND status IN (
+
+                    'SUBMITTING',
+
+                    'ACK_UNKNOWN',
+
+                    'ACKNOWLEDGED',
+
+                    'PARTIALLY_FILLED'
+                )
+
+                LIMIT 1
+
+            """, (
+
+                lot["account_id"],
+
+                lot["order_symbol"],
+
+                lot["direction"]
+
+            )).fetchone()
+
+            if pending:
+
+                return None
+
+            attempt = db.execute("""
+
+                SELECT COUNT(*)
+
+                FROM close_orders
+
+                WHERE lot_id = ?
+
+                AND stage = ?
+
+            """, (
+
+                lot_id,
+
+                stage
+
+            )).fetchone()[0] + 1
+
+            identity = json.dumps([
+
+                lot_id,
+
+                stage,
+
+                attempt
+            ])
+
+            client_id = (
+
+                "U13"
+
+                + hashlib.sha256(
+
+                    identity.encode("utf-8")
+
+                ).hexdigest()[:29]
+            )
+
+            now = int(time.time())
+
+            db.execute("""
+
+                INSERT INTO close_orders (
+
+                    client_id,
+
+                    lot_id,
+
+                    account_id,
+
+                    environment,
+
+                    order_symbol,
+
+                    direction,
+
+                    stage,
+
+                    requested_qty,
+
+                    status,
+
+                    created_at,
+
+                    updated_at
+                )
+
+                VALUES (
+
+                    ?, ?, ?, ?, ?, ?,
+
+                    ?, ?, ?, ?, ?
+                )
+
+            """, (
+
+                client_id,
+
+                lot_id,
+
+                lot["account_id"],
+
+                lot["environment"],
+
+                lot["order_symbol"],
+
+                lot["direction"],
+
+                stage,
+
+                str(quantity),
+
+                "SUBMITTING",
+
+                now,
+
+                now
+            ))
+
+            return client_id
+
+
+# ============================================================
+# 13.12 CLOSE TRANSACTION LOOKUP
+# ============================================================
+
+def unit_13_get_close(client_id):
+
+    with unit_13_db() as db:
+
+        row = db.execute("""
+
+            SELECT *
+
+            FROM close_orders
+
+            WHERE client_id = ?
+
+        """, (client_id,)).fetchone()
+
+        return dict(row) if row else None
+
+
+# ============================================================
+# 13.13 CLOSE TRANSACTION UPDATE
+#
+# CONFIRMED QUANTITY IS CUMULATIVE
+# PER INDIVIDUAL CLOSE ORDER
+# ============================================================
+
+def unit_13_update_close(
+
+    client_id,
+
+    status,
+
+    filled=None,
+
+    average_price=None,
+
+    exchange_order_id=None,
+
+    reason=None,
+
+    response=None
+):
+
+    with UNIT13_LOCK:
+
+        with unit_13_db() as db:
+
+            db.execute("BEGIN IMMEDIATE")
+
+            old = db.execute("""
+
+                SELECT *
+
+                FROM close_orders
+
+                WHERE client_id = ?
+
+            """, (client_id,)).fetchone()
+
+            if old is None:
+
+                raise RuntimeError(
+                    "UNIT 13 CLOSE NOT FOUND"
+                )
+
+            previous = unit_13_D(
+
+                old["filled_qty"]
+            )
+
+            quantity = (
+
+                previous
+
+                if filled is None
+
+                else unit_13_D(filled)
+            )
+
+            if quantity < previous:
+
+                quantity = previous
+
+                average_price = None
+
+            if quantity > unit_13_D(
+
+                old["requested_qty"]
+            ):
+
+                raise RuntimeError(
+
+                    "UNIT 13 FILL EXCEEDS "
+
+                    "REQUESTED CLOSE"
+                )
+
+            if old["status"] == "FILLED":
+
+                status = "FILLED"
+
+            db.execute("""
+
+                UPDATE close_orders
+
+                SET
+
+                    status = ?,
+
+                    filled_qty = ?,
+
+                    average_fill_price =
+                        COALESCE(
+                            ?,
+                            average_fill_price
+                        ),
+
+                    exchange_order_id =
+                        COALESCE(
+                            ?,
+                            exchange_order_id
+                        ),
+
+                    reason = ?,
+
+                    response =
+                        COALESCE(
+                            ?,
+                            response
+                        ),
+
+                    updated_at = ?
+
+                WHERE client_id = ?
+
+            """, (
+
+                status,
+
+                str(quantity),
+
+                str(average_price)
+                if average_price is not None
+                else None,
+
+                str(exchange_order_id)
+                if exchange_order_id
+                else None,
+
+                reason,
+
+                json.dumps(
+
+                    response,
+
+                    default=str
+
+                )
+                if response is not None
+                else None,
+
+                int(time.time()),
+
+                client_id
+            ))
+
+    return unit_13_get_close(client_id)
+
+
+# ============================================================
+# 13.14 EXACT CLOSE ORDER RECONCILIATION
+# ============================================================
+
+def unit_13_reconcile_close(
+
+    order,
+
+    context,
+
+    history=None
+):
+
+    if (
+
+        order["account_id"]
+
+        != context["account_id"]
+
+        or order["environment"]
+
+        != context["environment"]
+    ):
+
+        raise RuntimeError(
+
+            "UNIT 13 ACCOUNT MISMATCH"
+        )
+
+    if history is None:
+
+        history = unit_12_order_history(
+
+            order["order_symbol"],
+
+            context
+        )
+
+    record = unit_12_find_history_order(
+
+        order,
+
+        history
+    )
+
+    if record is None:
+
+        if order["status"] == "SUBMITTING":
+
+            return unit_13_update_close(
+
+                order["client_id"],
+
+                "ACK_UNKNOWN",
+
+                reason="AWAITING_HISTORY"
+            )
+
+        return order
+
+    filled, average = (
+
+        unit_12_fill_details(record)
+    )
+
+    exchange_status = str(
+
+        record.get("status", "")
+
+    ).upper()
+
+    requested = unit_13_D(
+
+        order["requested_qty"]
+    )
+
+    if (
+
+        exchange_status == "FILLED"
+
+        and filled >= requested
+    ):
+
+        status = "FILLED"
+
+    elif exchange_status in (
+
+        "CANCELED",
+
+        "CANCELLED",
+
+        "EXPIRED"
+    ):
+
+        status = "CANCELED"
+
+    elif (
+
+        exchange_status == "REJECTED"
+
+        and filled == 0
+    ):
+
+        status = "REJECTED"
+
+    elif filled > 0:
+
+        status = "PARTIALLY_FILLED"
+
+    else:
+
+        status = "ACKNOWLEDGED"
+
+    return unit_13_update_close(
+
+        client_id=order["client_id"],
+
+        status=status,
+
+        filled=filled,
+
+        average_price=average,
+
+        exchange_order_id=record.get(
+
+            "orderId"
+        ),
+
+        reason=exchange_status,
+
+        response=record
+    )
+
+
+# ============================================================
+# 13.15 INDEPENDENT PENDING CLOSE RECONCILIATION
+#
+# RUN EVEN WITHOUT A NEW ENTRY SIGNAL
+# ============================================================
+
+def unit_13_reconcile_pending(context):
+
+    with unit_13_db() as db:
+
+        rows = db.execute("""
+
+            SELECT *
+
+            FROM close_orders
+
+            WHERE account_id = ?
+
+            AND (
+
+                status IN (
+
+                    'SUBMITTING',
+
+                    'ACK_UNKNOWN',
+
+                    'ACKNOWLEDGED',
+
+                    'PARTIALLY_FILLED'
+                )
+
+                OR (
+
+                    CAST(filled_qty AS REAL) > 0
+
+                    AND average_fill_price
+                        IS NULL
+                )
+            )
+
+            ORDER BY created_at
+
+        """, (
+
+            context["account_id"],
+
+        )).fetchall()
+
+    histories = {}
+
+    results = []
+
+    for row in rows:
+
+        order = dict(row)
+
+        symbol = order["order_symbol"]
+
+        try:
+
+            if symbol not in histories:
+
+                histories[symbol] = (
+
+                    unit_12_order_history(
+
+                        symbol,
+
+                        context
+                    )
+                )
+
+            updated = (
+
+                unit_13_reconcile_close(
+
+                    order,
+
+                    context,
+
+                    histories[symbol]
+                )
+            )
+
+            results.append(updated)
+
+        except Exception as exc:
+
+            log(
+
+                "UNIT 13 RECONCILIATION ERROR = "
+
+                + str(exc)
+            )
+
+    return results
+
+
+# ============================================================
+# 13.16 DIRECT TP EXECUTOR
+#
+# NO AVAILABLE FUNDS CHECK
+# NO BOT_MODE CHECK
+# NO NEW ENTRY QUALIFICATION
+# ============================================================
+
+def unit_13_execute_close(
+
+    lot,
+
+    stage,
+
+    requested,
+
+    exchange_active_size,
+
+    context
+):
+
+    if (
+
+        lot["account_id"]
+
+        != context["account_id"]
+
+        or lot["environment"]
+
+        != context["environment"]
+    ):
+
+        raise RuntimeError(
+
+            "UNIT 13 EXECUTION ACCOUNT MISMATCH"
+        )
+
+    accounting = (
+
+        unit_13_lot_accounting(
+
+            lot["lot_id"]
+        )
+    )
+
+    remaining = accounting[
+
+        "remaining_quantity"
+    ]
+
+    step = unit_13_positive(
+
+        lot["quantity_step"]
+    )
+
+    minimum = unit_13_positive(
+
+        lot["minimum_quantity"]
+    )
+
+    quantity = unit_13_floor(
+
+        min(
+
+            unit_13_D(requested),
+
+            remaining,
+
+            unit_13_D(
+                exchange_active_size
+            )
+        ),
+
+        step
+    )
+
+    if quantity < minimum:
+
+        return {
+
+            "status":
+                "BELOW_EXECUTABLE_QUANTITY",
+
+            "quantity":
+                str(quantity),
+        }
+
+    client_id = unit_13_claim_close(
+
+        lot,
+
+        stage,
+
+        quantity
+    )
+
+    if client_id is None:
+
+        return {
+
+            "status":
+                "CLOSE_RECONCILIATION_PENDING"
+        }
+
+    payload = unit_13_close_payload(
+
+        lot,
+
+        quantity,
+
+        client_id
+    )
+
+    log(
+
+        "UNIT 13 DIRECT "
+
+        + lot["entry_type"]
+
+        + " "
+
+        + stage
+
+        + " PAYLOAD = "
+
+        + json.dumps(payload)
+    )
+
+    try:
+
+        http_status, response = (
+
+            unit_12_submit_order(
+
+                payload,
+
+                context
+            )
+        )
+
+        details = (
+
+            unit_12_response_details(
+
+                http_status,
+
+                response
+            )
+        )
+
+        order = unit_13_update_close(
+
+            client_id,
+
+            details["status"],
+
+            exchange_order_id=details[
+
+                "exchange_order_id"
+            ],
+
+            reason=details["reason"],
+
+            response=response
+        )
+
+    except Exception as exc:
+
+        order = unit_13_update_close(
+
+            client_id,
+
+            "ACK_UNKNOWN",
+
+            reason=type(exc).__name__
+        )
+
+    if order["status"] != "REJECTED":
+
+        try:
+
+            order = (
+
+                unit_13_reconcile_close(
+
+                    order,
+
+                    context
+                )
+            )
+
+        except Exception as exc:
+
+            log(
+
+                "UNIT 13 IMMEDIATE "
+
+                "RECONCILIATION ERROR = "
+
+                + str(exc)
+            )
+
+    return order
+
+
+# ============================================================
+# 13.17 TP STAGE COMPLETION
+# ============================================================
+
+def unit_13_stage_completed(
+
+    lot,
+
+    accounting,
+
+    stage
+):
+
+    key = {
+
+        "TP1": "tp1_quantity",
+
+        "TP2": "tp2_quantity",
+
+        "TP3": "tp3_quantity",
+
+    }[stage]
+
+    planned = unit_13_D(
+
+        lot[key]
+    )
+
+    filled = accounting[
+
+        "stage_fills"
+
+    ].get(
+
+        stage,
+
+        UNIT13_ZERO
+    )
+
+    return (
+
+        planned == 0
+
+        or filled >= planned
+    )
+
+
+# ============================================================
+# 13.18 PERSISTENT TRAILING PROFIT
+#
+# FAVORABLE PEAK ONLY MOVES FAVORABLY
+# TRAILING STOP NEVER LOOSENS
+# ============================================================
+
+def unit_13_update_trailing(
+
+    lot,
+
+    mark,
+
+    break_even,
+
+    trailing_percent
+):
+
+    mark = unit_13_positive(mark)
+
+    break_even = unit_13_positive(
+
+        break_even
+    )
+
+    fraction = unit_13_positive(
+
+        trailing_percent
+
+    ) / 100
+
+    direction = lot["direction"]
+
+    with unit_13_db() as db:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        row = db.execute("""
+
+            SELECT
+
+                favorable_peak,
+
+                trailing_stop
+
+            FROM lots
+
+            WHERE lot_id = ?
+
+        """, (
+
+            lot["lot_id"],
+
+        )).fetchone()
+
+        old_peak = (
+
+            unit_13_D(
+                row["favorable_peak"]
+            )
+
+            if row["favorable_peak"]
+                is not None
+
+            else mark
+        )
+
+        old_stop = (
+
+            unit_13_D(
+                row["trailing_stop"]
+            )
+
+            if row["trailing_stop"]
+                is not None
+
+            else None
+        )
+
+        if direction == "LONG":
+
+            peak = max(
+
+                mark, old_peak
+            )
+
+            stop = max(
+
+                break_even,
+
+                peak * (1 - fraction)
+            )
+
+            if old_stop is not None:
+
+                stop = max(
+
+                    stop, old_stop
+                )
+
+        else:
+
+            peak = min(
+
+                mark, old_peak
+            )
+
+            stop = min(
+
+                break_even,
+
+                peak * (1 + fraction)
+            )
+
+            if old_stop is not None:
+
+                stop = min(
+
+                    stop, old_stop
+                )
+
+        db.execute("""
+
+            UPDATE lots
+
+            SET
+
+                favorable_peak = ?,
+
+                trailing_stop = ?,
+
+                updated_at = ?
+
+            WHERE lot_id = ?
+
+        """, (
+
+            str(peak),
+
+            str(stop),
+
+            int(time.time()),
+
+            lot["lot_id"]
+        ))
+
+    return peak, stop
+
+
+# ============================================================
+# 13.19 PERSISTENT EXIT INTENT
+#
+# ONCE BREAK-EVEN OR TP3 TRIGGERS,
+# COMPLETE THE REMAINING EXECUTABLE CLOSE
+# ============================================================
+
+def unit_13_set_exit_stage(
+
+    lot_id,
+
+    stage
+):
+
+    with unit_13_db() as db:
+
+        db.execute("""
+
+            UPDATE lots
+
+            SET
+
+                exit_stage = COALESCE(
+
+                    exit_stage,
+
+                    ?
+                ),
+
+                updated_at = ?
+
+            WHERE lot_id = ?
+
+        """, (
+
+            stage,
+
+            int(time.time()),
+
+            lot_id
+        ))
+
+
+# ============================================================
+# 13.20 INDEPENDENT TP POSITION MANAGEMENT
+# ============================================================
+
+def unit_13_manage_position(
+
+    lot,
+
+    mark,
+
+    exchange_active_size,
+
+    config,
+
+    context,
+
+    dynamic_atr=None
+):
+
+    strategy = config["strategy"]
+
+    lot_id = lot["lot_id"]
+
+    mark = unit_13_positive(mark)
+
+    direction = lot["direction"]
+
+    entry = unit_13_positive(
+
+        lot["entry_price"]
+    )
+
+    leverage = unit_13_positive(
+
+        lot["leverage"]
+    )
+
+    step = unit_13_positive(
+
+        lot["price_step"]
+    )
+
+    fee = unit_13_D(
+
+        strategy.get(
+
+            "futures_taker_fee_percent",
+
+            "0.08"
+        )
+    )
+
+    floor1 = unit_13_D(
+
+        strategy.get(
+
+            "tp1_net_roi_floor_percent",
+
+            20
+        )
+    )
+
+    floor2 = unit_13_D(
+
+        strategy.get(
+
+            "tp2_net_roi_floor_percent",
+
+            40
+        )
+    )
+
+    target1 = unit_13_net_roi_target(
+
+        entry,
+
+        leverage,
+
+        direction,
+
+        floor1,
+
+        fee,
+
+        step
+    )
+
+    target2 = unit_13_net_roi_target(
+
+        entry,
+
+        leverage,
+
+        direction,
+
+        floor2,
+
+        fee,
+
+        step
+    )
+
+    if direction == "LONG":
+
+        target2 = max(
+
+            target2,
+
+            target1 + step
+        )
+
+    else:
+
+        target2 = min(
+
+            target2,
+
+            target1 - step
+        )
+
+    break_even = (
+
+        unit_13_net_roi_target(
+
+            entry,
+
+            leverage,
+
+            direction,
+
+            0,
+
+            fee,
+
+            step
+        )
+    )
+
+    accounting = (
+
+        unit_13_lot_accounting(
+            lot_id
+        )
+    )
+
+    remaining = accounting[
+
+        "remaining_quantity"
+    ]
+
+    tp1_done = unit_13_stage_completed(
+
+        lot,
+
+        accounting,
+
+        "TP1"
+    )
+
+    tp2_done = unit_13_stage_completed(
+
+        lot,
+
+        accounting,
+
+        "TP2"
+    )
+
+    result = {
+
+        "lot_id":
+            lot_id,
+
+        "entry_type":
+            lot["entry_type"],
+
+        "symbol":
+            lot["order_symbol"],
+
+        "direction":
+            direction,
+
+        "entry":
+            str(entry),
+
+        "mark":
+            str(mark),
+
+        "leverage":
+            str(leverage),
+
+        "remaining":
+            str(remaining),
+
+        "tp1_target":
+            str(target1),
+
+        "tp2_target":
+            str(target2),
+
+        "tp1_quantity":
+            lot["tp1_quantity"],
+
+        "tp2_quantity":
+            lot["tp2_quantity"],
+
+        "tp3_quantity":
+            lot["tp3_quantity"],
+
+        "tp1_completed":
+            tp1_done,
+
+        "tp2_completed":
+            tp2_done,
+
+        "break_even":
+            str(break_even),
+
+        "tp3_armed":
+            False,
+
+        "trailing_stop":
+            None,
+
+        "action":
+            "NONE",
+
+        "status":
+            "MONITORING",
+    }
+
+    def finish(status, action="NONE"):
+
+        result["status"] = status
+
+        result["action"] = action
+
+        log(
+
+            "UNIT 13 "
+
+            + lot["entry_type"]
+
+            + " "
+
+            + direction
+
+            + " "
+
+            + json.dumps(
+
+                result,
+
+                default=str
+            )
+        )
+
+        return result
+
+    if remaining <= 0:
+
+        return finish("NO_ACTIVE_QUANTITY")
+
+    if accounting["pending_orders"]:
+
+        return finish(
+
+            "CLOSE_RECONCILIATION_PENDING"
+        )
+
+    if unit_13_D(
+
+        exchange_active_size
+
+    ) <= 0:
+
+        return finish(
+
+            "NO_EXCHANGE_ACTIVE_QUANTITY"
+        )
+
+    # --------------------------------------------------------
+    # CONTINUE PREVIOUSLY TRIGGERED FULL EXIT
+    # --------------------------------------------------------
+
+    if lot.get("exit_stage"):
+
+        stage = lot["exit_stage"]
+
+        order = unit_13_execute_close(
+
+            lot,
+
+            stage,
+
+            remaining,
+
+            exchange_active_size,
+
+            context
+        )
+
+        result["order"] = order
+
+        return finish(
+
+            order["status"],
+
+            stage
+        )
+
+    # --------------------------------------------------------
+    # TP1 DIRECT EXECUTION
+    # --------------------------------------------------------
+
+    if not tp1_done:
+
+        if unit_13_target_reached(
+
+            direction,
+
+            mark,
+
+            target1
+        ):
+
+            filled = accounting[
+
+                "stage_fills"
+
+            ].get(
+
+                "TP1",
+
+                UNIT13_ZERO
+            )
+
+            outstanding = (
+
+                unit_13_D(
+                    lot["tp1_quantity"]
+                )
+
+                - filled
+            )
+
+            order = unit_13_execute_close(
+
+                lot,
+
+                "TP1",
+
+                outstanding,
+
+                exchange_active_size,
+
+                context
+            )
+
+            result["order"] = order
+
+            return finish(
+
+                order["status"],
+
+                "TP1"
+            )
+
+        return finish(
+
+            "AWAITING_TP1"
+        )
+
+    # --------------------------------------------------------
+    # TP2 DIRECT EXECUTION
+    # --------------------------------------------------------
+
+    if not tp2_done:
+
+        if unit_13_target_reached(
+
+            direction,
+
+            mark,
+
+            target2
+        ):
+
+            filled = accounting[
+
+                "stage_fills"
+
+            ].get(
+
+                "TP2",
+
+                UNIT13_ZERO
+            )
+
+            outstanding = (
+
+                unit_13_D(
+                    lot["tp2_quantity"]
+                )
+
+                - filled
+            )
+
+            order = unit_13_execute_close(
+
+                lot,
+
+                "TP2",
+
+                outstanding,
+
+                exchange_active_size,
+
+                context
+            )
+
+            result["order"] = order
+
+            return finish(
+
+                order["status"],
+
+                "TP2"
+            )
+
+        # ----------------------------------------------------
+        # POST-TP1 BREAK-EVEN
+        # ----------------------------------------------------
+
+        if (
+
+            unit_13_D(
+
+                lot["tp1_quantity"]
+
+            ) > 0
+
+            and unit_13_stop_reached(
+
+                direction,
+
+                mark,
+
+                break_even
+            )
+        ):
+
+            unit_13_set_exit_stage(
+
+                lot_id,
+
+                "BE"
+            )
+
+            order = unit_13_execute_close(
+
+                lot,
+
+                "BE",
+
+                remaining,
+
+                exchange_active_size,
+
+                context
+            )
+
+            result["order"] = order
+
+            return finish(
+
+                order["status"],
+
+                "BE"
+            )
+
+        return finish(
+
+            "TP1_COMPLETE_AWAITING_TP2"
+        )
+
+    # --------------------------------------------------------
+    # TP3 TRAILING PROFIT
+    # --------------------------------------------------------
+
+    if unit_13_D(
+
+        lot["tp3_quantity"]
+
+    ) <= 0:
+
+        return finish(
+
+            "TP_ALLOCATION_EXHAUSTED"
+        )
+
+    trail_reference = unit_13_positive(
+
+        strategy.get(
+
+            "tp3_trailing_reference_percent",
+
+            "0.20"
+        )
+    )
+
+    trail_minimum = unit_13_positive(
+
+        strategy.get(
+
+            "tp3_trailing_min_percent",
+
+            "0.10"
+        )
+    )
+
+    trail_maximum = unit_13_positive(
+
+        strategy.get(
+
+            "tp3_trailing_max_percent",
+
+            "0.40"
+        )
+    )
+
+    trail_percent = trail_reference
+
+    if dynamic_atr is not None:
+
+        atr = unit_13_positive(
+
+            dynamic_atr
+        )
+
+        trail_percent = (
+
+            atr / mark * 100
+        )
+
+    trail_percent = max(
+
+        trail_minimum,
+
+        min(
+
+            trail_maximum,
+
+            trail_percent
+        )
+    )
+
+    peak, stop = unit_13_update_trailing(
+
+        lot,
+
+        mark,
+
+        break_even,
+
+        trail_percent
+    )
+
+    result.update({
+
+        "tp3_armed":
+            True,
+
+        "favorable_peak":
+            str(peak),
+
+        "trailing_stop":
+            str(stop),
+
+        "trailing_percent":
+            str(trail_percent),
+    })
+
+    if unit_13_stop_reached(
+
+        direction,
+
+        mark,
+
+        stop
+    ):
+
+        unit_13_set_exit_stage(
+
+            lot_id,
+
+            "TP3"
+        )
+
+        order = unit_13_execute_close(
+
+            lot,
+
+            "TP3",
+
+            remaining,
+
+            exchange_active_size,
+
+            context
+        )
+
+        result["order"] = order
+
+        return finish(
+
+            order["status"],
+
+            "TP3"
+        )
+
+    return finish("TP3_ARMED")
+
+
+# ============================================================
+# 13.21 EXCHANGE POSITION SIZE DISCOVERY
+#
+# LONG AND SHORT ACCOUNTED SEPARATELY
+# NO CUMULATIVE OPEN SIZE
+# ============================================================
+
+def unit_13_position_sizes(
+
+    positions
+):
+
+    sizes = {}
+
+    for position in positions:
+
+        symbol = str(
+
+            position.get("symbol", "")
+
+        ).upper()
+
+        direction = str(
+
+            position.get("side")
+
+            or position.get(
+                "positionSide"
+            )
+
+            or ""
+
+        ).upper()
+
+        if direction not in (
+
+            "LONG", "SHORT"
+        ):
+
+            continue
+
+        size = unit_13_D(
+
+            position.get("size") or 0
+        )
+
+        if size <= 0:
+
+            continue
+
+        key = (
+
+            symbol,
+
+            direction
+        )
+
+        sizes[key] = (
+
+            sizes.get(
+
+                key,
+
+                UNIT13_ZERO
+            )
+
+            + size
+        )
+
+    return sizes
+
+
+# ============================================================
+# 13.22 INDEPENDENT TRANSACTION HANDOVER
+#
+# AVAILABLE TO UNIT 14 AND UNIT 15
+# ============================================================
+
+def unit_13_confirmed_transactions(
+
+    account_id,
+
+    lot_id=None
+):
+
+    with unit_13_db() as db:
+
+        query = """
+
+            SELECT
+
+                c.*,
+
+                l.entry_type,
+
+                l.market_symbol,
+
+                l.entry_price,
+
+                l.leverage,
+
+                l.contract_multiplier
+
+            FROM close_orders c
+
+            JOIN lots l
+
+                ON l.lot_id = c.lot_id
+
+            WHERE c.account_id = ?
+
+            AND CAST(
+                c.filled_qty AS REAL
+            ) > 0
+        """
+
+        parameters = [account_id]
+
+        if lot_id is not None:
+
+            query += """
+
+                AND c.lot_id = ?
+            """
+
+            parameters.append(lot_id)
+
+        query += """
+
+            ORDER BY c.created_at
+        """
+
+        rows = db.execute(
+
+            query,
+
+            parameters
+
+        ).fetchall()
+
+        return [
+
+            dict(row)
+
+            for row in rows
+        ]
+
+
+def unit_13_transaction_handover(
+
+    account_id
+):
+
+    lots = unit_13_account_lots(
+
+        account_id
+    )
+
+    result = []
+
+    for lot in lots:
+
+        accounting = (
+
+            unit_13_lot_accounting(
+
+                lot["lot_id"]
+            )
+        )
+
+        result.append({
+
+            **lot,
+
+            "accounting":
+                accounting,
+
+            "tp1_completed":
+
+                unit_13_stage_completed(
+
+                    lot,
+
+                    accounting,
+
+                    "TP1"
+                ),
+
+            "tp2_completed":
+
+                unit_13_stage_completed(
+
+                    lot,
+
+                    accounting,
+
+                    "TP2"
+                ),
+        })
+
+    return result
+
+
+# ============================================================
+# 13.23 INDEPENDENT UNIT 13 SCAN
+#
+# DOES NOT REQUIRE UNIT 6 - UNIT 12 ENTRY READY
+#
+# CONTRACTS:
+# DICTIONARY KEYED BY ACTUAL ORDER SYMBOL
+#
+# POSITIONS:
+# FRESH EXCHANGE POSITION RECORDS
+#
+# MARKS:
+# DICTIONARY KEYED BY MARKET SYMBOL
+# ============================================================
+
+def fresh_reconstruction_unit_13(
+
+    config,
+
+    context,
+
+    positions,
+
+    contracts,
+
+    marks=None,
+
+    atr_values=None
+):
+
+    marks = dict(marks or {})
+
+    atr_values = dict(
+
+        atr_values or {}
+    )
+
+    account_id = context["account_id"]
+
+    result = {
+
+        "version":
+            UNIT13_VERSION,
+
+        "account_id":
+            account_id,
+
+        "status":
+            "MONITORING",
+
+        "managed_positions":
+            [],
+
+        "unattributed_positions":
+            [],
+
+        "confirmed_transactions":
+            [],
+
+        "errors":
+            [],
+    }
+
+    with UNIT13_LOCK:
+
+        # ----------------------------------------------------
+        # RECONCILE OLD CLOSE ORDERS FIRST
+        # ----------------------------------------------------
+
+        reconciled = (
+
+            unit_13_reconcile_pending(
+
+                context
+            )
+        )
+
+        # A fresh position snapshot is required
+        # after newly reconciled closing fills.
+
+        if reconciled:
+
+            result["status"] = (
+
+                "POSITION_REFRESH_REQUIRED"
+            )
+
+            result["confirmed_transactions"] = (
+
+                unit_13_confirmed_transactions(
+
+                    account_id
+                )
+            )
+
+            return result
+
+        # ----------------------------------------------------
+        # IMPORT E0 CONFIRMED OPENING TRANSACTIONS
+        # ----------------------------------------------------
+
+        unit_13_import_e0(
+
+            context,
+
+            config,
+
+            contracts
+        )
+
+        sizes = unit_13_position_sizes(
+
+            positions
+        )
+
+        lots = unit_13_account_lots(
+
+            account_id
+        )
+
+        active_lots = []
+
+        attributed = {}
+
+        for lot in lots:
+
+            if lot["environment"] != (
+
+                context["environment"]
+            ):
+
+                continue
+
+            try:
+
+                accounting = (
+
+                    unit_13_lot_accounting(
+
+                        lot["lot_id"]
+                    )
+                )
+
+                remaining = accounting[
+
+                    "remaining_quantity"
+                ]
+
+                if remaining <= 0:
+
+                    continue
+
+                key = (
+
+                    lot["order_symbol"],
+
+                    lot["direction"]
+                )
+
+                attributed[key] = (
+
+                    attributed.get(
+
+                        key,
+
+                        UNIT13_ZERO
+                    )
+
+                    + remaining
+                )
+
+                active_lots.append(lot)
+
+            except Exception as exc:
+
+                result["errors"].append(
+
+                    str(exc)
+                )
+
+        # ----------------------------------------------------
+        # IDENTIFY EXISTING UNATTRIBUTED POSITIONS
+        #
+        # DO NOT INVENT OPENING TRANSACTIONS
+        # ----------------------------------------------------
+
+        for key, size in sizes.items():
+
+            known = attributed.get(
+
+                key,
+
+                UNIT13_ZERO
+            )
+
+            if size > known:
+
+                result[
+
+                    "unattributed_positions"
+
+                ].append({
+
+                    "symbol":
+                        key[0],
+
+                    "direction":
+                        key[1],
+
+                    "exchange_size":
+                        str(size),
+
+                    "attributed_size":
+                        str(known),
+
+                    "unattributed_size":
+                        str(size - known),
+                })
+
+        # ----------------------------------------------------
+        # MANAGE EACH INDEPENDENT VIRTUAL POSITION
+        # ----------------------------------------------------
+
+        submitted_keys = set()
+
+        for lot in active_lots:
+
+            key = (
+
+                lot["order_symbol"],
+
+                lot["direction"]
+            )
+
+            if key in submitted_keys:
+
+                continue
+
+            active_size = sizes.get(
+
+                key,
+
+                UNIT13_ZERO
+            )
+
+            if active_size < attributed[key]:
+
+                result["errors"].append(
+
+                    "POSITION_ATTRIBUTION_MISMATCH: "
+
+                    + str(key)
+                )
+
+                continue
+
+            market_symbol = lot[
+
+                "market_symbol"
+            ]
+
+            try:
+
+                if market_symbol not in marks:
+
+                    snapshot = weex_mark_price(
+
+                        market_symbol
+                    )
+
+                    marks[market_symbol] = (
+
+                        snapshot["price"]
+                    )
+
+                managed = (
+
+                    unit_13_manage_position(
+
+                        lot,
+
+                        marks[market_symbol],
+
+                        active_size,
+
+                        config,
+
+                        context,
+
+                        atr_values.get(
+
+                            market_symbol
+                        )
+                    )
+                )
+
+                result[
+
+                    "managed_positions"
+
+                ].append(managed)
+
+                if managed.get("order"):
+
+                    submitted_keys.add(key)
+
+            except Exception as exc:
+
+                result["errors"].append(
+
+                    lot["lot_id"]
+
+                    + ": "
+
+                    + str(exc)
+                )
+
+                log(
+
+                    "UNIT 13 LOT ERROR = "
+
+                    + str(exc)
+                )
+
+        result["confirmed_transactions"] = (
+
+            unit_13_confirmed_transactions(
+
+                account_id
+            )
+        )
+
+        log(
+
+            "UNIT 13 ACTIVE LOTS = "
+
+            + str(len(active_lots))
+        )
+
+        log(
+
+            "UNIT 13 UNATTRIBUTED POSITIONS = "
+
+            + str(
+
+                len(
+
+                    result[
+                        "unattributed_positions"
+                    ]
+                )
+            )
+        )
+
+        log(
+
+            "UNIT 13 STATUS = "
+
+            + result["status"]
+        )
+
+        return result
+
+
+# ============================================================
+# 13.24 UNIVERSAL HYBRID ADAPTER
+#
+# INDEPENDENT OF NEW ENTRY PIPELINE
+# ============================================================
+
+def fresh_unit_13_hybrid_adapter(
+
+    execution_config,
+
+    account_context,
+
+    positions,
+
+    contracts,
+
+    marks=None,
+
+    atr_values=None
+):
+
+    return fresh_reconstruction_unit_13(
+
+        execution_config,
+
+        account_context,
+
+        positions,
+
+        contracts,
+
+        marks,
+
+        atr_values
+    )
+
+
+# ============================================================
+# 13.25 INDEPENDENT STARTUP INITIALIZATION
+# ============================================================
+
+FRESH_UNIT_13_VALIDATION_READY = False
+
+FRESH_UNIT_13_OPTIMIZATION_READY = False
+
+FRESH_RECONSTRUCTION_UNIT_13_RESULT = None
+
+try:
+
+    unit_13_initialize_database()
+
+    FRESH_UNIT_13_OPTIMIZATION_READY = True
+
+    FRESH_RECONSTRUCTION_UNIT_13_RESULT = {
+
+        "version":
+            UNIT13_VERSION,
+
+        "status":
+            "INITIALIZED",
+
+        "reason":
+            "AWAITING_CONTINUOUS_SCAN",
+
+        "exchange_write":
+            False,
+    }
+
+    log(
+
+        "UNIT 13 VERSION = "
+
+        + UNIT13_VERSION
+    )
+
+    log(
+
+        "UNIT 13 SQLITE = ENABLED"
+    )
+
+    log(
+
+        "UNIT 13 INDEPENDENT LOTS = ENABLED"
+    )
+
+    log(
+
+        "UNIT 13 TP1 TP2 TP3 = ENABLED"
+    )
+
+    log(
+
+        "UNIT 13 BREAK EVEN = ENABLED"
+    )
+
+    log(
+
+        "UNIT 13 TRAILING PROFIT = ENABLED"
+    )
+
+    log(
+
+        "UNIT 13 INITIALIZATION = PASS"
+    )
+
+except Exception as exc:
+
+    log(
+
+        "UNIT 13 INITIALIZATION ERROR = "
+
+        + str(exc)
+    )
+
+    log(
+
+        "UNIT 13 STATUS = UNAVAILABLE"
+    )
+
+
+# ============================================================
+# END COMPLETE LEAN UNIT 13
+# UNIT 14 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
