@@ -28198,3 +28198,3252 @@ def unit15_collect_reporting_data(
 # PART 2 FOLLOWS DIRECTLY
 # DO NOT START REPORTING WORKER YET
 # ============================================================
+
+
+# ============================================================
+# WEEX BOT - COMPLETE RECONSTRUCTED UNIT 15
+# VERSION V8 LEAN INDEPENDENT REPORTING
+# PART 2 OF 3
+# PROFIT AND LOSS ACCOUNTING
+# REPORT GENERATION
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 15.20 REPORTING FEE CONFIGURATION
+#
+# REUSE EXISTING STRATEGY CONFIGURATION
+# DEFAULT TAKER FEE = 0.08% PER SIDE
+# ============================================================
+
+def unit15_fee_rate(config):
+
+    strategy = config.get("strategy", {})
+
+    fee = unit15_decimal(
+
+        strategy.get(
+
+            "futures_taker_fee_percent",
+
+            "0.08"
+        )
+    )
+
+    if fee < 0:
+
+        raise ValueError(
+
+            "UNIT 15 INVALID FEE RATE"
+        )
+
+    return fee / 100
+
+
+# ============================================================
+# 15.21 REPORTING NUMBER FORMAT
+# ============================================================
+
+def unit15_format_number(
+    value,
+    places=4
+):
+
+    if value is None:
+
+        return "N/A"
+
+    return format(
+
+        unit15_decimal(value),
+
+        f",.{places}f"
+    )
+
+
+def unit15_format_signed(
+    value,
+    places=4
+):
+
+    if value is None:
+
+        return "N/A"
+
+    return format(
+
+        unit15_decimal(value),
+
+        f"+,.{places}f"
+    )
+
+
+# ============================================================
+# 15.22 REPORTING ACCOUNT ASSET
+# ============================================================
+
+def unit15_account_asset(context):
+
+    return context.get(
+
+        "asset",
+
+        "SUSDT"
+
+        if context["environment"] == "DEMO"
+
+        else "USDT"
+    )
+
+
+# ============================================================
+# 15.23 INDEPENDENT ECONOMIC POSITION IDENTITY
+#
+# E0 ORIGINAL DIRECTION
+# OPPOSITE HEDGE DIRECTION
+# B1 - B5 INDEPENDENT VIRTUAL POSITIONS
+#
+# RECOVERY OPENINGS RETURN TO ORIGINAL E0
+# ============================================================
+
+def unit15_position_key(transaction):
+
+    source = transaction["source"]
+
+    stage = transaction["stage"]
+
+    lot_id = transaction.get("lot_id")
+
+    if source == "UNIT14_HEDGE":
+
+        if stage.endswith("_HO"):
+
+            identity = (
+
+                "HEDGE:"
+
+                + transaction["cycle_id"]
+            )
+
+        elif stage.endswith("_RC"):
+
+            identity = (
+
+                "HEDGE:"
+
+                + transaction["cycle_id"]
+            )
+
+        else:
+
+            identity = lot_id
+
+    else:
+
+        identity = lot_id
+
+    if not identity:
+
+        raise RuntimeError(
+
+            "UNIT 15 ECONOMIC POSITION ID MISSING"
+        )
+
+    return (
+
+        transaction["account_id"],
+
+        transaction["environment"],
+
+        transaction["order_symbol"],
+
+        transaction["direction"],
+
+        identity
+    )
+
+
+# ============================================================
+# 15.24 INDEPENDENT ECONOMIC POSITION STATE
+# ============================================================
+
+def unit15_new_position_state(transaction):
+
+    return {
+
+        "position_key":
+
+            unit15_position_key(transaction),
+
+        "lot_id":
+
+            transaction.get("lot_id"),
+
+        "cycle_id":
+
+            transaction.get("cycle_id"),
+
+        "entry_type":
+
+            transaction.get("entry_type"),
+
+        "symbol":
+
+            transaction["order_symbol"],
+
+        "direction":
+
+            transaction["direction"],
+
+        "opened_quantity":
+
+            UNIT15_ZERO,
+
+        "closed_quantity":
+
+            UNIT15_ZERO,
+
+        "remaining_quantity":
+
+            UNIT15_ZERO,
+
+        "remaining_cost":
+
+            UNIT15_ZERO,
+
+        "remaining_entry_fees":
+
+            UNIT15_ZERO,
+
+        "gross_realized_pnl":
+
+            UNIT15_ZERO,
+
+        "realized_entry_fees":
+
+            UNIT15_ZERO,
+
+        "realized_exit_fees":
+
+            UNIT15_ZERO,
+
+        "net_realized_pnl":
+
+            UNIT15_ZERO,
+
+        "total_opening_fees":
+
+            UNIT15_ZERO,
+
+        "total_closing_fees":
+
+            UNIT15_ZERO,
+
+        "first_open_time":
+
+            None,
+
+        "last_close_time":
+
+            None,
+
+        "opening_orders":
+
+            0,
+
+        "closing_orders":
+
+            0,
+
+        "accounting_complete":
+
+            True,
+    }
+
+
+# ============================================================
+# 15.25 CONFIRMED TRANSACTION NOTIONAL
+#
+# QUANTITY x PRICE x CONTRACT MULTIPLIER
+# LEVERAGE DOES NOT MULTIPLY REALIZED PNL
+# ============================================================
+
+def unit15_transaction_notional(transaction):
+
+    quantity = unit15_decimal(
+
+        transaction["quantity"]
+    )
+
+    price = transaction.get(
+
+        "average_price"
+    )
+
+    multiplier = transaction.get(
+
+        "contract_multiplier"
+    )
+
+    if price is None:
+
+        raise RuntimeError(
+
+            "UNIT 15 CONFIRMED FILL PRICE MISSING"
+        )
+
+    if multiplier is None:
+
+        raise RuntimeError(
+
+            "UNIT 15 CONTRACT MULTIPLIER MISSING"
+        )
+
+    price = unit15_decimal(price)
+
+    multiplier = unit15_decimal(multiplier)
+
+    if (
+
+        quantity <= 0
+
+        or price <= 0
+
+        or multiplier <= 0
+    ):
+
+        raise RuntimeError(
+
+            "UNIT 15 INVALID TRANSACTION VALUES"
+        )
+
+    return quantity * price * multiplier
+
+
+# ============================================================
+# 15.26 ESTIMATED TRANSACTION FEE
+# ============================================================
+
+def unit15_transaction_fee(
+    transaction,
+    fee_rate
+):
+
+    notional = unit15_transaction_notional(
+
+        transaction
+    )
+
+    return notional * fee_rate
+
+
+# ============================================================
+# 15.27 CONFIRMED OPENING ACCOUNTING
+#
+# E0 / HO / RO / B1 - B5
+#
+# RECOVERY OPENINGS ESTABLISH NEW
+# ECONOMIC COST BASIS
+# ============================================================
+
+def unit15_apply_open(
+    state,
+    transaction,
+    fee_rate
+):
+
+    quantity = unit15_decimal(
+
+        transaction["quantity"]
+    )
+
+    notional = unit15_transaction_notional(
+
+        transaction
+    )
+
+    fee = notional * fee_rate
+
+    state["opened_quantity"] += quantity
+
+    state["remaining_quantity"] += quantity
+
+    state["remaining_cost"] += notional
+
+    state["remaining_entry_fees"] += fee
+
+    state["total_opening_fees"] += fee
+
+    state["opening_orders"] += 1
+
+    timestamp = int(
+
+        transaction["updated_at"]
+    )
+
+    if state["first_open_time"] is None:
+
+        state["first_open_time"] = timestamp
+
+    else:
+
+        state["first_open_time"] = min(
+
+            state["first_open_time"],
+
+            timestamp
+        )
+
+    return {
+
+        "transaction_id":
+
+            transaction["transaction_id"],
+
+        "position_key":
+
+            state["position_key"],
+
+        "lot_id":
+
+            transaction.get("lot_id"),
+
+        "cycle_id":
+
+            transaction.get("cycle_id"),
+
+        "entry_type":
+
+            transaction.get("entry_type"),
+
+        "symbol":
+
+            transaction["order_symbol"],
+
+        "direction":
+
+            transaction["direction"],
+
+        "stage":
+
+            transaction["stage"],
+
+        "action":
+
+            "OPEN",
+
+        "quantity":
+
+            quantity,
+
+        "price":
+
+            unit15_decimal(
+
+                transaction["average_price"]
+            ),
+
+        "notional":
+
+            notional,
+
+        "gross_pnl":
+
+            UNIT15_ZERO,
+
+        "allocated_entry_fee":
+
+            UNIT15_ZERO,
+
+        "exit_fee":
+
+            UNIT15_ZERO,
+
+        "execution_fee":
+
+            fee,
+
+        "net_realized_pnl":
+
+            UNIT15_ZERO,
+
+        "timestamp":
+
+            timestamp,
+    }
+
+
+# ============================================================
+# 15.28 CONFIRMED CLOSING ACCOUNTING
+#
+# WEIGHTED AVERAGE ECONOMIC COST BASIS
+#
+# LONG  = EXIT VALUE - ENTRY COST
+# SHORT = ENTRY COST - EXIT VALUE
+#
+# ALLOCATE OPENING FEES PROPORTIONATELY
+# ============================================================
+
+def unit15_apply_close(
+    state,
+    transaction,
+    fee_rate
+):
+
+    quantity = unit15_decimal(
+
+        transaction["quantity"]
+    )
+
+    remaining = state[
+
+        "remaining_quantity"
+    ]
+
+    if remaining <= 0:
+
+        raise RuntimeError(
+
+            "UNIT 15 CLOSE WITHOUT OPENING HISTORY"
+        )
+
+    if quantity > remaining:
+
+        raise RuntimeError(
+
+            "UNIT 15 CLOSE EXCEEDS "
+
+            "ATTRIBUTED OPEN QUANTITY"
+        )
+
+    exit_notional = (
+
+        unit15_transaction_notional(
+
+            transaction
+        )
+    )
+
+    fraction = quantity / remaining
+
+    if quantity == remaining:
+
+        allocated_cost = state[
+
+            "remaining_cost"
+        ]
+
+        allocated_entry_fee = state[
+
+            "remaining_entry_fees"
+        ]
+
+    else:
+
+        allocated_cost = (
+
+            state["remaining_cost"]
+
+            * fraction
+        )
+
+        allocated_entry_fee = (
+
+            state["remaining_entry_fees"]
+
+            * fraction
+        )
+
+    exit_fee = exit_notional * fee_rate
+
+    if state["direction"] == "LONG":
+
+        gross = (
+
+            exit_notional
+
+            - allocated_cost
+        )
+
+    elif state["direction"] == "SHORT":
+
+        gross = (
+
+            allocated_cost
+
+            - exit_notional
+        )
+
+    else:
+
+        raise RuntimeError(
+
+            "UNIT 15 INVALID PNL DIRECTION"
+        )
+
+    net = (
+
+        gross
+
+        - allocated_entry_fee
+
+        - exit_fee
+    )
+
+    state["closed_quantity"] += quantity
+
+    state["remaining_quantity"] -= quantity
+
+    state["remaining_cost"] -= allocated_cost
+
+    state["remaining_entry_fees"] -= (
+
+        allocated_entry_fee
+    )
+
+    state["gross_realized_pnl"] += gross
+
+    state["realized_entry_fees"] += (
+
+        allocated_entry_fee
+    )
+
+    state["realized_exit_fees"] += exit_fee
+
+    state["net_realized_pnl"] += net
+
+    state["total_closing_fees"] += exit_fee
+
+    state["closing_orders"] += 1
+
+    timestamp = int(
+
+        transaction["updated_at"]
+    )
+
+    state["last_close_time"] = timestamp
+
+    if state["remaining_quantity"] == 0:
+
+        state["remaining_cost"] = UNIT15_ZERO
+
+        state["remaining_entry_fees"] = (
+
+            UNIT15_ZERO
+        )
+
+    return {
+
+        "transaction_id":
+
+            transaction["transaction_id"],
+
+        "position_key":
+
+            state["position_key"],
+
+        "lot_id":
+
+            transaction.get("lot_id"),
+
+        "cycle_id":
+
+            transaction.get("cycle_id"),
+
+        "entry_type":
+
+            transaction.get("entry_type"),
+
+        "symbol":
+
+            transaction["order_symbol"],
+
+        "direction":
+
+            transaction["direction"],
+
+        "stage":
+
+            transaction["stage"],
+
+        "action":
+
+            "CLOSE",
+
+        "quantity":
+
+            quantity,
+
+        "price":
+
+            unit15_decimal(
+
+                transaction["average_price"]
+            ),
+
+        "notional":
+
+            exit_notional,
+
+        "allocated_entry_cost":
+
+            allocated_cost,
+
+        "gross_pnl":
+
+            gross,
+
+        "allocated_entry_fee":
+
+            allocated_entry_fee,
+
+        "exit_fee":
+
+            exit_fee,
+
+        "execution_fee":
+
+            exit_fee,
+
+        "net_realized_pnl":
+
+            net,
+
+        "timestamp":
+
+            timestamp,
+    }
+
+
+# ============================================================
+# 15.29 COMPLETE ECONOMIC TRANSACTION REPLAY
+#
+# REPLAY ALL AVAILABLE HISTORY BEFORE
+# CALCULATING A REPORT WINDOW
+#
+# DO NOT RESET COST BASIS AT 1H / 8H / 24H
+# ============================================================
+
+def unit15_replay_transactions(
+    config,
+    context,
+    end_time=None
+):
+
+    fee_rate = unit15_fee_rate(config)
+
+    transactions = unit15_transactions(
+
+        context,
+
+        end_time=end_time
+    )
+
+    transactions.sort(
+
+        key=lambda item: (
+
+            int(item["updated_at"]),
+
+            int(item["created_at"]),
+
+            0 if item["action"] == "OPEN" else 1,
+
+            item["transaction_id"]
+        )
+    )
+
+    positions = {}
+
+    events = []
+
+    errors = []
+
+    for transaction in transactions:
+
+        key = None
+
+        try:
+
+            key = unit15_position_key(
+
+                transaction
+            )
+
+            if key not in positions:
+
+                positions[key] = (
+
+                    unit15_new_position_state(
+
+                        transaction
+                    )
+                )
+
+            state = positions[key]
+
+            if not state["accounting_complete"]:
+
+                raise RuntimeError(
+
+                    "EARLIER POSITION ACCOUNTING "
+
+                    "IS INCOMPLETE"
+                )
+
+            if transaction["action"] == "OPEN":
+
+                event = unit15_apply_open(
+
+                    state,
+
+                    transaction,
+
+                    fee_rate
+                )
+
+            elif transaction["action"] == "CLOSE":
+
+                event = unit15_apply_close(
+
+                    state,
+
+                    transaction,
+
+                    fee_rate
+                )
+
+            else:
+
+                raise RuntimeError(
+
+                    "UNKNOWN TRANSACTION ACTION"
+                )
+
+            events.append(event)
+
+        except Exception as exc:
+
+            if key is not None:
+
+                if key in positions:
+
+                    positions[key][
+
+                        "accounting_complete"
+
+                    ] = False
+
+            errors.append({
+
+                "transaction_id":
+
+                    transaction["transaction_id"],
+
+                "lot_id":
+
+                    transaction.get("lot_id"),
+
+                "symbol":
+
+                    transaction["order_symbol"],
+
+                "stage":
+
+                    transaction["stage"],
+
+                "timestamp":
+
+                    transaction["updated_at"],
+
+                "error":
+
+                    str(exc),
+            })
+
+    return {
+
+        "positions":
+
+            positions,
+
+        "events":
+
+            events,
+
+        "errors":
+
+            errors,
+
+        "fee_rate":
+
+            fee_rate,
+
+        "transaction_count":
+
+            len(transactions),
+
+        "accounting_complete":
+
+            not bool(errors),
+
+        "pnl_source":
+
+            "INTERNAL_CONFIRMED_ORDER_ESTIMATE",
+
+        "fee_source":
+
+            "CONFIGURED_TAKER_FEE_ESTIMATE",
+    }
+
+
+# ============================================================
+# 15.30 REPORT WINDOW EVENT SELECTION
+# ============================================================
+
+def unit15_window_events(
+    events,
+    start_time,
+    end_time
+):
+
+    return [
+
+        event
+
+        for event in events
+
+        if start_time <= event["timestamp"] < end_time
+    ]
+
+
+# ============================================================
+# 15.31 INDEPENDENT STAGE STATISTICS
+# ============================================================
+
+def unit15_stage_statistics(events):
+
+    stages = {}
+
+    for event in events:
+
+        stage = event["stage"]
+
+        if stage not in stages:
+
+            stages[stage] = {
+
+                "orders":
+
+                    0,
+
+                "opening_orders":
+
+                    0,
+
+                "closing_orders":
+
+                    0,
+
+                "opened_quantity":
+
+                    UNIT15_ZERO,
+
+                "closed_quantity":
+
+                    UNIT15_ZERO,
+
+                "gross_pnl":
+
+                    UNIT15_ZERO,
+
+                "execution_fees":
+
+                    UNIT15_ZERO,
+
+                "net_realized_pnl":
+
+                    UNIT15_ZERO,
+            }
+
+        item = stages[stage]
+
+        item["orders"] += 1
+
+        item["execution_fees"] += (
+
+            event["execution_fee"]
+        )
+
+        if event["action"] == "OPEN":
+
+            item["opening_orders"] += 1
+
+            item["opened_quantity"] += (
+
+                event["quantity"]
+            )
+
+        else:
+
+            item["closing_orders"] += 1
+
+            item["closed_quantity"] += (
+
+                event["quantity"]
+            )
+
+            item["gross_pnl"] += (
+
+                event["gross_pnl"]
+            )
+
+            item["net_realized_pnl"] += (
+
+                event["net_realized_pnl"]
+            )
+
+    return stages
+
+
+# ============================================================
+# 15.32 ECONOMIC PROFIT CATEGORY
+#
+# E0 TP
+# HEDGE / RECOVERY
+# INDEPENDENT BACKUP TP
+# ============================================================
+
+def unit15_profit_category(event):
+
+    stage = event["stage"]
+
+    entry_type = event.get("entry_type")
+
+    if stage.endswith((
+
+        "_HC",
+
+        "_RC"
+    )):
+
+        return "HEDGE_RECOVERY"
+
+    if entry_type in (
+
+        "B1",
+
+        "B2",
+
+        "B3",
+
+        "B4",
+
+        "B5"
+    ):
+
+        return entry_type
+
+    return "E0"
+
+
+# ============================================================
+# 15.33 INDEPENDENT PROFIT BREAKDOWN
+# ============================================================
+
+def unit15_profit_breakdown(events):
+
+    categories = {
+
+        name: {
+
+            "gross_pnl":
+
+                UNIT15_ZERO,
+
+            "allocated_entry_fees":
+
+                UNIT15_ZERO,
+
+            "exit_fees":
+
+                UNIT15_ZERO,
+
+            "net_realized_pnl":
+
+                UNIT15_ZERO,
+
+            "closing_orders":
+
+                0,
+        }
+
+        for name in (
+
+            "E0",
+
+            "HEDGE_RECOVERY",
+
+            "B1",
+
+            "B2",
+
+            "B3",
+
+            "B4",
+
+            "B5"
+        )
+    }
+
+    for event in events:
+
+        if event["action"] != "CLOSE":
+
+            continue
+
+        category = unit15_profit_category(
+
+            event
+        )
+
+        item = categories[category]
+
+        item["gross_pnl"] += (
+
+            event["gross_pnl"]
+        )
+
+        item["allocated_entry_fees"] += (
+
+            event["allocated_entry_fee"]
+        )
+
+        item["exit_fees"] += (
+
+            event["exit_fee"]
+        )
+
+        item["net_realized_pnl"] += (
+
+            event["net_realized_pnl"]
+        )
+
+        item["closing_orders"] += 1
+
+    return categories
+
+
+# ============================================================
+# 15.34 PERSISTENT FAMILY IDENTITY
+#
+# E0 + HEDGE + RECOVERY + B1 - B5
+# COUNT AS ONE COMPLETE TRADING FAMILY
+#
+# TP1 AND TP2 ARE NOT SEPARATE CYCLES
+# ============================================================
+
+def unit15_family_mapping(context):
+
+    mapping = {}
+
+    cycles = unit_14_account_cycles(
+
+        context
+    )
+
+    for cycle in cycles:
+
+        parent = cycle["lot_id"]
+
+        mapping[parent] = parent
+
+        mapping[
+
+            "HEDGE:" + cycle["cycle_id"]
+
+        ] = parent
+
+        orders = unit_14_backup_orders(
+
+            cycle["cycle_id"]
+        )
+
+        for order in orders:
+
+            backup_id = (
+
+                order.get("registered_lot_id")
+
+                or order["client_id"]
+            )
+
+            mapping[backup_id] = parent
+
+    return mapping
+
+
+# ============================================================
+# 15.35 HEDGE AND BACKUP FAMILY STATUS
+#
+# DO NOT COUNT A FULLY HEDGED E0
+# AS A COMPLETED TRADING CYCLE
+# ============================================================
+
+def unit15_family_pending(context):
+
+    pending_families = set()
+
+    cycles = unit_14_account_cycles(
+
+        context
+    )
+
+    for cycle in cycles:
+
+        accounting = unit_14_cycle_accounting(
+
+            cycle["cycle_id"]
+        )
+
+        if (
+
+            accounting["pending_orders"]
+
+            or accounting["opposite_remaining"] > 0
+
+            or accounting["hedge_closed"]
+
+                > accounting["recovery_opened"]
+
+            or (
+
+                accounting["hedge_target"] > 0
+
+                and not cycle["recovery_completed"]
+            )
+        ):
+
+            pending_families.add(
+
+                cycle["lot_id"]
+            )
+
+        orders = unit_14_backup_orders(
+
+            cycle["cycle_id"]
+        )
+
+        if any(
+
+            order["status"] in UNIT14_PENDING
+
+            for order in orders
+        ):
+
+            pending_families.add(
+
+                cycle["lot_id"]
+            )
+
+    return pending_families
+
+
+# ============================================================
+# 15.36 UNIT 13 PENDING TP FAMILY DISCOVERY
+# ============================================================
+
+def unit15_pending_tp_families(
+    context,
+    mapping
+):
+
+    pending = set()
+
+    with unit_13_db() as db:
+
+        rows = db.execute("""
+
+            SELECT DISTINCT lot_id
+
+            FROM close_orders
+
+            WHERE account_id = ?
+
+            AND environment = ?
+
+            AND status IN (
+
+                'SUBMITTING',
+
+                'ACK_UNKNOWN',
+
+                'ACKNOWLEDGED',
+
+                'PARTIALLY_FILLED'
+            )
+
+        """, (
+
+            context["account_id"],
+
+            context["environment"]
+
+        )).fetchall()
+
+    for row in rows:
+
+        lot_id = row["lot_id"]
+
+        pending.add(
+
+            mapping.get(
+
+                lot_id,
+
+                lot_id
+            )
+        )
+
+    return pending
+
+
+# ============================================================
+# 15.37 COMPLETE TRADING FAMILY ACCOUNTING
+#
+# WIN / LOSS BASED ON TOTAL FAMILY PNL
+# INCLUDING HEDGE AND RECOVERY LOSSES
+# ============================================================
+
+def unit15_trading_families(
+    replay,
+    context
+):
+
+    mapping = unit15_family_mapping(
+
+        context
+    )
+
+    pending = unit15_family_pending(
+
+        context
+    )
+
+    pending.update(
+
+        unit15_pending_tp_families(
+
+            context,
+
+            mapping
+        )
+    )
+
+    families = {}
+
+    for key, state in replay["positions"].items():
+
+        identity = key[-1]
+
+        family_id = mapping.get(
+
+            identity,
+
+            identity
+        )
+
+        if family_id not in families:
+
+            families[family_id] = {
+
+                "family_id":
+
+                    family_id,
+
+                "symbol":
+
+                    state["symbol"],
+
+                "positions":
+
+                    0,
+
+                "opening_orders":
+
+                    0,
+
+                "closing_orders":
+
+                    0,
+
+                "active_positions":
+
+                    0,
+
+                "gross_realized_pnl":
+
+                    UNIT15_ZERO,
+
+                "realized_entry_fees":
+
+                    UNIT15_ZERO,
+
+                "realized_exit_fees":
+
+                    UNIT15_ZERO,
+
+                "net_realized_pnl":
+
+                    UNIT15_ZERO,
+
+                "first_open_time":
+
+                    None,
+
+                "last_close_time":
+
+                    None,
+
+                "accounting_complete":
+
+                    True,
+
+                "pending":
+
+                    family_id in pending,
+
+                "completed":
+
+                    False,
+            }
+
+        family = families[family_id]
+
+        family["positions"] += 1
+
+        family["opening_orders"] += (
+
+            state["opening_orders"]
+        )
+
+        family["closing_orders"] += (
+
+            state["closing_orders"]
+        )
+
+        if state["remaining_quantity"] > 0:
+
+            family["active_positions"] += 1
+
+        family["gross_realized_pnl"] += (
+
+            state["gross_realized_pnl"]
+        )
+
+        family["realized_entry_fees"] += (
+
+            state["realized_entry_fees"]
+        )
+
+        family["realized_exit_fees"] += (
+
+            state["realized_exit_fees"]
+        )
+
+        family["net_realized_pnl"] += (
+
+            state["net_realized_pnl"]
+        )
+
+        if not state["accounting_complete"]:
+
+            family["accounting_complete"] = False
+
+        opened = state["first_open_time"]
+
+        closed = state["last_close_time"]
+
+        if opened is not None:
+
+            previous = family["first_open_time"]
+
+            family["first_open_time"] = (
+
+                opened
+
+                if previous is None
+
+                else min(previous, opened)
+            )
+
+        if closed is not None:
+
+            previous = family["last_close_time"]
+
+            family["last_close_time"] = (
+
+                closed
+
+                if previous is None
+
+                else max(previous, closed)
+            )
+
+    for family in families.values():
+
+        family["completed"] = (
+
+            family["accounting_complete"]
+
+            and not family["pending"]
+
+            and family["opening_orders"] > 0
+
+            and family["closing_orders"] > 0
+
+            and family["active_positions"] == 0
+
+            and family["last_close_time"] is not None
+        )
+
+    return families
+
+
+# ============================================================
+# 15.38 COMPLETED CYCLE STATISTICS
+#
+# FAMILY COMPLETION TIME DETERMINES
+# WHICH REPORT WINDOW COUNTS THE CYCLE
+# ============================================================
+
+def unit15_cycle_statistics(
+    families,
+    start_time,
+    end_time
+):
+
+    completed = []
+
+    wins = 0
+
+    losses = 0
+
+    breakeven = 0
+
+    gross_winning = UNIT15_ZERO
+
+    gross_losing = UNIT15_ZERO
+
+    completed_pnl = UNIT15_ZERO
+
+    for family in families.values():
+
+        if not family["completed"]:
+
+            continue
+
+        timestamp = family["last_close_time"]
+
+        if not (
+
+            start_time <= timestamp < end_time
+        ):
+
+            continue
+
+        completed.append(family)
+
+        pnl = family["net_realized_pnl"]
+
+        completed_pnl += pnl
+
+        if pnl > 0:
+
+            wins += 1
+
+            gross_winning += pnl
+
+        elif pnl < 0:
+
+            losses += 1
+
+            gross_losing += abs(pnl)
+
+        else:
+
+            breakeven += 1
+
+    count = len(completed)
+
+    win_rate = None
+
+    if count > 0:
+
+        win_rate = (
+
+            Decimal(wins)
+
+            / Decimal(count)
+
+            * 100
+        )
+
+    profit_factor = None
+
+    if gross_losing > 0:
+
+        profit_factor = (
+
+            gross_winning
+
+            / gross_losing
+        )
+
+    return {
+
+        "completed_cycles":
+
+            count,
+
+        "wins":
+
+            wins,
+
+        "losses":
+
+            losses,
+
+        "breakeven":
+
+            breakeven,
+
+        "win_rate":
+
+            win_rate,
+
+        "winning_cycle_profit":
+
+            gross_winning,
+
+        "losing_cycle_loss":
+
+            gross_losing,
+
+        "profit_factor":
+
+            profit_factor,
+
+        "completed_cycle_pnl":
+
+            completed_pnl,
+
+        "average_cycle_pnl":
+
+            completed_pnl / Decimal(count)
+
+            if count > 0
+
+            else None,
+
+        "completed_families":
+
+            completed,
+    }
+
+
+# ============================================================
+# 15.39 REPORT WINDOW REALIZED PNL
+#
+# PERIOD PNL IS SEPARATE FROM
+# LIFETIME PNL OF COMPLETED CYCLES
+# ============================================================
+
+def unit15_window_profit(events):
+
+    gross = UNIT15_ZERO
+
+    allocated_entry_fees = UNIT15_ZERO
+
+    exit_fees = UNIT15_ZERO
+
+    execution_fees = UNIT15_ZERO
+
+    net = UNIT15_ZERO
+
+    openings = 0
+
+    closings = 0
+
+    for event in events:
+
+        execution_fees += (
+
+            event["execution_fee"]
+        )
+
+        if event["action"] == "OPEN":
+
+            openings += 1
+
+            continue
+
+        closings += 1
+
+        gross += event["gross_pnl"]
+
+        allocated_entry_fees += (
+
+            event["allocated_entry_fee"]
+        )
+
+        exit_fees += event["exit_fee"]
+
+        net += event["net_realized_pnl"]
+
+    return {
+
+        "gross_realized_pnl":
+
+            gross,
+
+        "allocated_entry_fees":
+
+            allocated_entry_fees,
+
+        "exit_fees":
+
+            exit_fees,
+
+        "realized_fees":
+
+            allocated_entry_fees + exit_fees,
+
+        "execution_fees_in_window":
+
+            execution_fees,
+
+        "net_realized_pnl":
+
+            net,
+
+        "opening_orders":
+
+            openings,
+
+        "closing_orders":
+
+            closings,
+
+        "confirmed_orders":
+
+            openings + closings,
+    }
+
+
+# ============================================================
+# 15.40 ACCOUNT EQUITY CHANGE
+#
+# EQUITY CHANGE IS NOT REALIZED PNL
+# ============================================================
+
+def unit15_equity_change(
+    context,
+    start_time,
+    end_time
+):
+
+    start = unit15_equity_at(
+
+        context,
+
+        start_time
+    )
+
+    end = unit15_equity_at(
+
+        context,
+
+        end_time
+    )
+
+    result = {
+
+        "starting_equity":
+
+            None,
+
+        "ending_equity":
+
+            None,
+
+        "equity_change":
+
+            None,
+
+        "equity_change_percent":
+
+            None,
+
+        "starting_snapshot_time":
+
+            None,
+
+        "ending_snapshot_time":
+
+            None,
+
+        "status":
+
+            "INSUFFICIENT_HISTORY",
+    }
+
+    if start is not None:
+
+        result["starting_equity"] = (
+
+            unit15_decimal(
+
+                start["account_equity"]
+            )
+        )
+
+        result["starting_snapshot_time"] = (
+
+            start["snapshot_time"]
+        )
+
+    if end is not None:
+
+        result["ending_equity"] = (
+
+            unit15_decimal(
+
+                end["account_equity"]
+            )
+        )
+
+        result["ending_snapshot_time"] = (
+
+            end["snapshot_time"]
+        )
+
+    if start is None or end is None:
+
+        return result
+
+    if (
+
+        start["snapshot_time"]
+
+        == end["snapshot_time"]
+    ):
+
+        return result
+
+    change = (
+
+        result["ending_equity"]
+
+        - result["starting_equity"]
+    )
+
+    result["equity_change"] = change
+
+    if result["starting_equity"] > 0:
+
+        result["equity_change_percent"] = (
+
+            change
+
+            / result["starting_equity"]
+
+            * 100
+        )
+
+    result["status"] = "CALCULATED"
+
+    return result
+
+
+# ============================================================
+# 15.41 CURRENT ACCOUNT SUMMARY
+#
+# ACTUAL EXCHANGE UNREALIZED PNL
+# NO SYNTHETIC ZERO FOR MISSING VALUES
+# ============================================================
+
+def unit15_account_summary(context):
+
+    equity = unit15_latest_equity(
+
+        context
+    )
+
+    positions = unit15_current_positions(
+
+        context
+    )
+
+    unrealized = UNIT15_ZERO
+
+    complete = True
+
+    for position in positions:
+
+        pnl = position.get(
+
+            "unrealized_pnl"
+        )
+
+        if pnl is None:
+
+            complete = False
+
+        else:
+
+            unrealized += unit15_decimal(pnl)
+
+    if equity is None:
+
+        complete = False
+
+    elif equity.get("open_positions") is None:
+
+        complete = False
+
+    elif (
+
+        equity["open_positions"] > 0
+
+        and not positions
+    ):
+
+        complete = False
+
+    return {
+
+        "available_balance":
+
+            equity.get("available_balance")
+
+            if equity else None,
+
+        "account_equity":
+
+            equity.get("account_equity")
+
+            if equity else None,
+
+        "snapshot_time":
+
+            equity.get("snapshot_time")
+
+            if equity else None,
+
+        "open_positions":
+
+            positions,
+
+        "open_position_count":
+
+            len(positions)
+
+            if equity is not None
+
+            and equity.get("open_positions") is not None
+
+            else None,
+
+        "unrealized_pnl":
+
+            unrealized
+
+            if complete
+
+            else None,
+    }
+
+
+# ============================================================
+# 15.42 INDEPENDENT BACKUP PERFORMANCE
+# ============================================================
+
+def unit15_backup_statistics(
+    events,
+    replay
+):
+
+    result = {}
+
+    for stage in (
+
+        "B1",
+
+        "B2",
+
+        "B3",
+
+        "B4",
+
+        "B5"
+    ):
+
+        stage_events = [
+
+            event
+
+            for event in events
+
+            if event.get("entry_type") == stage
+        ]
+
+        opened = [
+
+            event
+
+            for event in stage_events
+
+            if event["action"] == "OPEN"
+        ]
+
+        closed = [
+
+            event
+
+            for event in stage_events
+
+            if event["action"] == "CLOSE"
+        ]
+
+        active = [
+
+            state
+
+            for state in replay["positions"].values()
+
+            if state.get("entry_type") == stage
+
+            and state["remaining_quantity"] > 0
+        ]
+
+        result[stage] = {
+
+            "opening_orders":
+
+                len(opened),
+
+            "closing_orders":
+
+                len(closed),
+
+            "active_lots":
+
+                len(active),
+
+            "net_realized_pnl":
+
+                sum(
+
+                    (
+
+                        event["net_realized_pnl"]
+
+                        for event in closed
+                    ),
+
+                    UNIT15_ZERO
+                ),
+        }
+
+    return result
+
+
+# ============================================================
+# 15.43 COMPLETE PERIOD REPORT DATA
+# ============================================================
+
+def unit15_build_period_report(
+    config,
+    context,
+    hours,
+    end_time=None
+):
+
+    window = unit15_report_window(
+
+        hours,
+
+        end_time
+    )
+
+    replay = unit15_replay_transactions(
+
+        config,
+
+        context,
+
+        window["end_time"]
+    )
+
+    events = unit15_window_events(
+
+        replay["events"],
+
+        window["start_time"],
+
+        window["end_time"]
+    )
+
+    families = unit15_trading_families(
+
+        replay,
+
+        context
+    )
+
+    cycles = unit15_cycle_statistics(
+
+        families,
+
+        window["start_time"],
+
+        window["end_time"]
+    )
+
+    profit = unit15_window_profit(
+
+        events
+    )
+
+    equity = unit15_equity_change(
+
+        context,
+
+        window["start_time"],
+
+        window["end_time"]
+    )
+
+    return {
+
+        "version":
+
+            UNIT15_VERSION,
+
+        "report_type":
+
+            "PERIOD",
+
+        "account_id":
+
+            context["account_id"],
+
+        "environment":
+
+            context["environment"],
+
+        "asset":
+
+            unit15_account_asset(context),
+
+        "window":
+
+            window,
+
+        "profit":
+
+            profit,
+
+        "cycles":
+
+            cycles,
+
+        "stages":
+
+            unit15_stage_statistics(events),
+
+        "profit_breakdown":
+
+            unit15_profit_breakdown(events),
+
+        "backups":
+
+            unit15_backup_statistics(
+
+                events,
+
+                replay
+            ),
+
+        "equity":
+
+            equity,
+
+        "account":
+
+            unit15_account_summary(context),
+
+        "active_families":
+
+            sum(
+
+                1
+
+                for family in families.values()
+
+                if not family["completed"]
+            ),
+
+        "fee_rate_percent":
+
+            replay["fee_rate"] * 100,
+
+        "accounting_complete":
+
+            replay["accounting_complete"],
+
+        "accounting_errors":
+
+            replay["errors"],
+
+        "pnl_source":
+
+            replay["pnl_source"],
+
+        "fee_source":
+
+            replay["fee_source"],
+
+        "funding_fees_included":
+
+            False,
+
+        "external_trades_included":
+
+            False,
+
+        "exact_fill_timestamps":
+
+            False,
+    }
+
+
+# ============================================================
+# 15.44 CURRENT STATUS REPORT DATA
+#
+# /report
+# ============================================================
+
+def unit15_build_current_report(
+    config,
+    context
+):
+
+    replay = unit15_replay_transactions(
+
+        config,
+
+        context
+    )
+
+    families = unit15_trading_families(
+
+        replay,
+
+        context
+    )
+
+    active = [
+
+        family
+
+        for family in families.values()
+
+        if not family["completed"]
+    ]
+
+    return {
+
+        "version":
+
+            UNIT15_VERSION,
+
+        "report_type":
+
+            "CURRENT",
+
+        "environment":
+
+            context["environment"],
+
+        "asset":
+
+            unit15_account_asset(context),
+
+        "generated_at":
+
+            unit15_now(),
+
+        "account":
+
+            unit15_account_summary(context),
+
+        "active_families":
+
+            len(active),
+
+        "active_family_details":
+
+            active,
+
+        "pending_hedge_orders":
+
+            len(
+
+                unit_14_pending_orders(
+
+                    context
+                )
+            ),
+
+        "accounting_complete":
+
+            replay["accounting_complete"],
+
+        "accounting_errors":
+
+            replay["errors"],
+    }
+
+
+# ============================================================
+# 15.45 REPORT HEADER
+# ============================================================
+
+def unit15_report_header(
+    environment,
+    description
+):
+
+    return [
+
+        "WEEX " + environment + " REPORT",
+
+        description,
+
+        "--------------------------------",
+
+    ]
+
+
+# ============================================================
+# 15.46 ACCOUNT SUMMARY FORMAT
+# ============================================================
+
+def unit15_format_account(
+    account,
+    asset
+):
+
+    lines = [
+
+        "ACCOUNT STATUS",
+
+        "Available: "
+
+        + unit15_format_number(
+
+            account["available_balance"]
+        )
+
+        + " " + asset,
+
+        "Equity: "
+
+        + unit15_format_number(
+
+            account["account_equity"]
+        )
+
+        + " " + asset,
+
+        "Unrealized P&L: "
+
+        + unit15_format_signed(
+
+            account["unrealized_pnl"]
+        )
+
+        + " " + asset,
+
+        "Open positions: "
+
+        + str(
+
+            account["open_position_count"]
+
+            if account["open_position_count"] is not None
+
+            else "N/A"
+        ),
+    ]
+
+    timestamp = account.get(
+
+        "snapshot_time"
+    )
+
+    if timestamp is not None:
+
+        lines.append(
+
+            "Account snapshot: "
+
+            + unit15_time_text(timestamp)
+        )
+
+        age = max(
+
+            0,
+
+            unit15_now() - timestamp
+        )
+
+        if age > 120:
+
+            lines.append(
+
+                "WARNING: Account snapshot "
+
+                "is more than 120 seconds old."
+            )
+
+    return lines
+
+
+# ============================================================
+# 15.47 CURRENT POSITION FORMAT
+# ============================================================
+
+def unit15_format_positions(
+    positions,
+    asset
+):
+
+    lines = []
+
+    for position in positions:
+
+        lines.extend([
+
+            "",
+
+            position["order_symbol"]
+
+            + " "
+
+            + position["direction"],
+
+            "Size: "
+
+            + unit15_format_number(
+
+                position["quantity"]
+            ),
+
+            "Entry: "
+
+            + unit15_format_number(
+
+                position["entry_price"],
+
+                8
+            ),
+
+            "Mark: "
+
+            + unit15_format_number(
+
+                position["mark_price"],
+
+                8
+            ),
+
+            "Liquidation: "
+
+            + unit15_format_number(
+
+                position["liquidation_price"],
+
+                8
+            ),
+
+            "Unrealized: "
+
+            + unit15_format_signed(
+
+                position["unrealized_pnl"]
+            )
+
+            + " " + asset,
+
+            "Position snapshot: "
+
+            + unit15_time_text(
+
+                position["updated_at"]
+            ),
+        ])
+
+    return lines
+
+
+# ============================================================
+# 15.48 CURRENT STATUS MESSAGE
+# ============================================================
+
+def unit15_format_current_report(report):
+
+    lines = unit15_report_header(
+
+        report["environment"],
+
+        "CURRENT TRADING STATUS"
+    )
+
+    lines.append(
+
+        unit15_time_text(
+
+            report["generated_at"]
+        )
+    )
+
+    lines.append("")
+
+    lines.extend(
+
+        unit15_format_account(
+
+            report["account"],
+
+            report["asset"]
+        )
+    )
+
+    lines.extend([
+
+        "",
+
+        "Active trading families: "
+
+        + str(report["active_families"]),
+
+        "Pending Unit 14 orders: "
+
+        + str(report["pending_hedge_orders"]),
+    ])
+
+    lines.extend(
+
+        unit15_format_positions(
+
+            report["account"]["open_positions"],
+
+            report["asset"]
+        )
+    )
+
+    if not report["accounting_complete"]:
+
+        lines.extend([
+
+            "",
+
+            "WARNING: Internal transaction "
+
+            "accounting is incomplete.",
+
+            "Accounting errors: "
+
+            + str(
+
+                len(report["accounting_errors"])
+            ),
+        ])
+
+    return "\n".join(lines)
+
+
+# ============================================================
+# 15.49 PERIOD PROFIT MESSAGE
+# ============================================================
+
+def unit15_format_period_profit(report):
+
+    profit = report["profit"]
+
+    asset = report["asset"]
+
+    return [
+
+        "PERIOD TRADING P&L (ESTIMATED)",
+
+        "Gross realized: "
+
+        + unit15_format_signed(
+
+            profit["gross_realized_pnl"]
+        )
+
+        + " " + asset,
+
+        "Allocated entry fees: "
+
+        + unit15_format_number(
+
+            profit["allocated_entry_fees"]
+        ),
+
+        "Closing fees: "
+
+        + unit15_format_number(
+
+            profit["exit_fees"]
+        ),
+
+        "Net realized: "
+
+        + unit15_format_signed(
+
+            profit["net_realized_pnl"]
+        )
+
+        + " " + asset,
+
+        "Execution fees in period: "
+
+        + unit15_format_number(
+
+            profit["execution_fees_in_window"]
+        ),
+
+        "Confirmed opening orders: "
+
+        + str(profit["opening_orders"]),
+
+        "Confirmed closing orders: "
+
+        + str(profit["closing_orders"]),
+    ]
+
+
+# ============================================================
+# 15.50 COMPLETED CYCLE MESSAGE
+# ============================================================
+
+def unit15_format_cycle_statistics(report):
+
+    cycles = report["cycles"]
+
+    asset = report["asset"]
+
+    win_rate = cycles["win_rate"]
+
+    factor = cycles["profit_factor"]
+
+    if (
+
+        factor is None
+
+        and cycles["winning_cycle_profit"] > 0
+
+        and cycles["losing_cycle_loss"] == 0
+    ):
+
+        factor_text = "No losing cycles"
+
+    else:
+
+        factor_text = unit15_format_number(
+
+            factor,
+
+            2
+        )
+
+    return [
+
+        "COMPLETED TRADING CYCLES",
+
+        "Cycles: "
+
+        + str(cycles["completed_cycles"]),
+
+        "Wins: "
+
+        + str(cycles["wins"]),
+
+        "Losses: "
+
+        + str(cycles["losses"]),
+
+        "Break-even: "
+
+        + str(cycles["breakeven"]),
+
+        "Win rate: "
+
+        + (
+
+            unit15_format_number(win_rate, 2) + "%"
+
+            if win_rate is not None
+
+            else "N/A"
+        ),
+
+        "Profit factor: "
+
+        + factor_text,
+
+        "Completed-cycle lifetime P&L: "
+
+        + unit15_format_signed(
+
+            cycles["completed_cycle_pnl"]
+        )
+
+        + " " + asset,
+
+        "Active families: "
+
+        + str(report["active_families"]),
+    ]
+
+
+# ============================================================
+# 15.51 HEDGE AND BACKUP PROFIT MESSAGE
+# ============================================================
+
+def unit15_format_profit_breakdown(report):
+
+    breakdown = report["profit_breakdown"]
+
+    lines = [
+
+        "INDEPENDENT PROFIT BREAKDOWN",
+
+        "E0 exits: "
+
+        + unit15_format_signed(
+
+            breakdown["E0"]["net_realized_pnl"]
+        ),
+
+        "Hedge/recovery: "
+
+        + unit15_format_signed(
+
+            breakdown["HEDGE_RECOVERY"][
+
+                "net_realized_pnl"
+            ]
+        ),
+    ]
+
+    for stage in (
+
+        "B1",
+
+        "B2",
+
+        "B3",
+
+        "B4",
+
+        "B5"
+    ):
+
+        backup = report["backups"][stage]
+
+        lines.append(
+
+            stage
+
+            + ": "
+
+            + unit15_format_signed(
+
+                backup["net_realized_pnl"]
+            )
+
+            + " | Open orders: "
+
+            + str(backup["opening_orders"])
+
+            + " | Close orders: "
+
+            + str(backup["closing_orders"])
+
+            + " | Active lots: "
+
+            + str(backup["active_lots"])
+        )
+
+    return lines
+
+
+# ============================================================
+# 15.52 EXECUTION STAGE MESSAGE
+# ============================================================
+
+def unit15_format_stage_statistics(report):
+
+    stages = report["stages"]
+
+    lines = [
+
+        "CONFIRMED EXECUTION STAGES"
+    ]
+
+    preferred = (
+
+        "E0",
+
+        "TP1",
+
+        "TP2",
+
+        "TP3",
+
+        "BE",
+
+        "H1_HC",
+
+        "H1_HO",
+
+        "H2_HC",
+
+        "H2_HO",
+
+        "H1H2_HC",
+
+        "H1H2_HO",
+
+        "R1_RC",
+
+        "R1_RO",
+
+        "R2_RC",
+
+        "R2_RO",
+
+        "R1R2_RC",
+
+        "R1R2_RO",
+
+        "B1",
+
+        "B2",
+
+        "B3",
+
+        "B4",
+
+        "B5"
+    )
+
+    ordered = list(preferred)
+
+    ordered.extend(
+
+        sorted(
+
+            set(stages) - set(preferred)
+        )
+    )
+
+    for stage in ordered:
+
+        item = stages.get(stage)
+
+        if item is None:
+
+            continue
+
+        lines.append(
+
+            stage
+
+            + ": "
+
+            + str(item["orders"])
+
+            + " order(s)"
+        )
+
+    if len(lines) == 1:
+
+        lines.append(
+
+            "No confirmed transactions in period."
+        )
+
+    return lines
+
+
+# ============================================================
+# 15.53 ACCOUNT EQUITY MESSAGE
+# ============================================================
+
+def unit15_format_equity_change(report):
+
+    equity = report["equity"]
+
+    asset = report["asset"]
+
+    lines = [
+
+        "ACCOUNT EQUITY MOVEMENT",
+
+        "Starting equity: "
+
+        + unit15_format_number(
+
+            equity["starting_equity"]
+        )
+
+        + " " + asset,
+
+        "Ending equity: "
+
+        + unit15_format_number(
+
+            equity["ending_equity"]
+        )
+
+        + " " + asset,
+
+        "Equity change: "
+
+        + unit15_format_signed(
+
+            equity["equity_change"]
+        )
+
+        + " " + asset,
+    ]
+
+    percent = equity["equity_change_percent"]
+
+    if percent is not None:
+
+        lines.append(
+
+            "Equity change %: "
+
+            + unit15_format_signed(
+
+                percent,
+
+                4
+            )
+
+            + "%"
+        )
+
+    if equity["status"] != "CALCULATED":
+
+        lines.append(
+
+            "Insufficient historical equity snapshots."
+        )
+
+    if equity["starting_snapshot_time"] is not None:
+
+        lines.append(
+
+            "Start snapshot: "
+
+            + unit15_time_text(
+
+                equity["starting_snapshot_time"]
+            )
+        )
+
+    if equity["ending_snapshot_time"] is not None:
+
+        lines.append(
+
+            "End snapshot: "
+
+            + unit15_time_text(
+
+                equity["ending_snapshot_time"]
+            )
+        )
+
+    return lines
+
+
+# ============================================================
+# 15.54 COMPLETE PERIOD REPORT MESSAGE
+# ============================================================
+
+def unit15_format_period_report(report):
+
+    window = report["window"]
+
+    lines = unit15_report_header(
+
+        report["environment"],
+
+        str(window["hours"]) + "-HOUR REPORT"
+    )
+
+    lines.extend([
+
+        "From: "
+
+        + unit15_time_text(
+
+            window["start_time"]
+        ),
+
+        "To: "
+
+        + unit15_time_text(
+
+            window["end_time"]
+        ),
+
+        "",
+    ])
+
+    sections = (
+
+        unit15_format_period_profit(report),
+
+        unit15_format_cycle_statistics(report),
+
+        unit15_format_profit_breakdown(report),
+
+        unit15_format_stage_statistics(report),
+
+        unit15_format_equity_change(report),
+
+        unit15_format_account(
+
+            report["account"],
+
+            report["asset"]
+        ),
+    )
+
+    for section in sections:
+
+        lines.extend(section)
+
+        lines.append("")
+
+    lines.extend([
+
+        "ACCOUNTING BASIS",
+
+        "Confirmed internal order records.",
+
+        "Estimated taker fee per side: "
+
+        + unit15_format_number(
+
+            report["fee_rate_percent"],
+
+            4
+        )
+
+        + "%.",
+
+        "Period attribution uses order update times.",
+
+        "Funding fees and external trades excluded.",
+
+        "Equity movement is not realized trading P&L.",
+    ])
+
+    if not report["accounting_complete"]:
+
+        lines.extend([
+
+            "",
+
+            "WARNING: PARTIAL ACCOUNTING ONLY.",
+
+            "Some transactions could not be valued.",
+
+            "Accounting errors: "
+
+            + str(
+
+                len(report["accounting_errors"])
+            ),
+        ])
+
+    return "\n".join(lines)
+
+
+# ============================================================
+# 15.55 UNIVERSAL REPORT GENERATOR
+#
+# /report
+# /report1h
+# /report8h
+# /report24h
+#
+# SCHEDULED REPORTS USE SAME ENGINE
+# ============================================================
+
+def unit15_generate_report(
+    config,
+    context,
+    command="/report",
+    end_time=None,
+    refresh=True
+):
+
+    command = str(command).strip().lower()
+
+    if command not in UNIT15_COMMANDS:
+
+        raise ValueError(
+
+            "UNIT 15 UNKNOWN REPORT COMMAND"
+        )
+
+    with UNIT15_LOCK:
+
+        collection = None
+
+        if refresh:
+
+            collection = (
+
+                unit15_collect_reporting_data(
+
+                    config,
+
+                    context
+                )
+            )
+
+        hours = UNIT15_COMMANDS[command]
+
+        if hours == 0:
+
+            report = unit15_build_current_report(
+
+                config,
+
+                context
+            )
+
+            message = unit15_format_current_report(
+
+                report
+            )
+
+        else:
+
+            report = unit15_build_period_report(
+
+                config,
+
+                context,
+
+                hours,
+
+                end_time
+            )
+
+            message = unit15_format_period_report(
+
+                report
+            )
+
+        collection_errors = []
+
+        if collection is not None:
+
+            collection_errors = collection.get(
+
+                "errors",
+
+                []
+            )
+
+        if collection_errors:
+
+            message += (
+
+                "\n\nWARNING: Latest data collection "
+
+                "was incomplete."
+
+                "\nCollection errors: "
+
+                + str(len(collection_errors))
+            )
+
+        return {
+
+            "command":
+
+                command,
+
+            "report":
+
+                report,
+
+            "message":
+
+                message,
+
+            "collection":
+
+                collection,
+
+            "status":
+
+                "GENERATED_WITH_ERRORS"
+
+                if (
+
+                    collection_errors
+
+                    or not report["accounting_complete"]
+                )
+
+                else "GENERATED",
+
+            "exchange_write":
+
+                False,
+        }
+
+
+# ============================================================
+# END UNIT 15 PART 2 OF 3
+#
+# PART 3 FOLLOWS DIRECTLY
+#
+# TELEGRAM COMMANDS
+# SCHEDULED REPORTS
+# PERSISTENT DELIVERY TRACKING
+# SINGLE REPORTING WORKER
+# CONTINUOUS SCAN ADAPTER
+# STARTUP INITIALIZATION
+#
+# DO NOT START REPORTING WORKER YET
+# ============================================================
