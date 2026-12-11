@@ -23774,3 +23774,2453 @@ def unit_14_scan_hedges(
 #
 # DO NOT DEPLOY YET
 # ============================================================
+
+
+# ============================================================
+# WEEX BOT - COMPLETE RECONSTRUCTED UNIT 14
+# VERSION V8 LEAN INDEPENDENT EXECUTION
+# PART 4 OF 4
+# PROGRESSIVE BACKUPS AND FINAL EXECUTION ADAPTER
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 14.63 BACKUP CONFIGURATION
+#
+# REUSE EXISTING UNIT 2 CONFIGURATION
+# NO NEW RENDER ENVIRONMENT VARIABLES
+# ============================================================
+
+def unit_14_backup_configuration(config):
+
+    strategy = config.get("strategy", {})
+
+    enabled = strategy.get(
+        "backup_enabled",
+        True
+    )
+
+    if isinstance(enabled, str):
+
+        enabled = enabled.strip().lower() in (
+            "true",
+            "1",
+            "yes",
+            "on"
+        )
+
+    percent = unit_14_D(
+
+        strategy.get(
+            "backup_margin_percent",
+            "0.5"
+        )
+    )
+
+    buffer = unit_14_D(
+
+        strategy.get(
+            "backup_buffer_percent",
+            "0.3"
+        )
+    )
+
+    exposure_cap = unit_14_D(
+
+        strategy.get(
+            "exposure_cap_percent",
+            "100"
+        )
+    )
+
+    maximum = int(
+
+        strategy.get(
+            "max_backups",
+            5
+        )
+    )
+
+    return {
+
+        "enabled":
+            bool(enabled),
+
+        "backup_percent":
+            max(UNIT14_ZERO, percent),
+
+        "buffer_percent":
+            max(UNIT14_ZERO, buffer),
+
+        "exposure_cap_percent":
+
+            min(
+                Decimal("100"),
+                max(
+                    UNIT14_ZERO,
+                    exposure_cap
+                )
+            ),
+
+        "max_backups":
+            max(0, min(5, maximum)),
+
+        "progressive_funding":
+            True,
+
+        "full_ladder_reservation":
+            False,
+
+        "independent_tp_management":
+            True,
+
+        "recursive_hedging":
+            False,
+    }
+
+
+# ============================================================
+# 14.64 FRESH BACKUP LIQUIDATION TRIGGER
+#
+# LONG  = LQ + BUFFER
+# SHORT = LQ - BUFFER
+#
+# TRIGGER BEFORE LIQUIDATION
+# ============================================================
+
+def unit_14_backup_trigger(
+    liquidation_price,
+    direction,
+    buffer_percent
+):
+
+    liquidation = unit_14_positive(
+        liquidation_price
+    )
+
+    buffer = unit_14_D(
+        buffer_percent
+    ) / 100
+
+    if direction == "LONG":
+
+        return liquidation * (
+            UNIT14_ONE + buffer
+        )
+
+    if direction == "SHORT":
+
+        return liquidation * (
+            UNIT14_ONE - buffer
+        )
+
+    raise ValueError(
+        "UNIT 14 INVALID BACKUP DIRECTION"
+    )
+
+
+def unit_14_backup_trigger_reached(
+    mark_price,
+    trigger_price,
+    direction
+):
+
+    mark = unit_14_positive(
+        mark_price
+    )
+
+    trigger = unit_14_positive(
+        trigger_price
+    )
+
+    if direction == "LONG":
+
+        return mark <= trigger
+
+    if direction == "SHORT":
+
+        return mark >= trigger
+
+    raise ValueError(
+        "UNIT 14 INVALID BACKUP DIRECTION"
+    )
+
+
+# ============================================================
+# 14.65 ACCOUNT-WIDE COMMITTED MARGIN
+#
+# USE EXCHANGE POSITION MARGIN WHERE AVAILABLE
+# ============================================================
+
+def unit_14_committed_margin(positions):
+
+    total = UNIT14_ZERO
+
+    for position in positions:
+
+        margin = None
+
+        for field in (
+
+            "initialMargin",
+
+            "positionMargin",
+
+            "isolatedMargin",
+
+            "margin"
+        ):
+
+            value = position.get(field)
+
+            if value is None:
+
+                continue
+
+            try:
+
+                candidate = unit_14_D(value)
+
+                if candidate >= 0:
+
+                    margin = candidate
+
+                    break
+
+            except Exception:
+
+                continue
+
+        if margin is None:
+
+            size = unit_14_position_size(
+                position
+            )
+
+            entry = (
+
+                position.get("entryPrice")
+
+                or position.get("averageOpenPrice")
+
+                or position.get("avgPrice")
+            )
+
+            leverage = position.get(
+                "leverage"
+            )
+
+            if (
+
+                size > 0
+
+                and entry is not None
+
+                and leverage is not None
+            ):
+
+                margin = (
+
+                    size
+
+                    * unit_14_positive(entry)
+
+                    / unit_14_positive(leverage)
+                )
+
+        if margin is None:
+
+            raise RuntimeError(
+
+                "UNIT 14 POSITION MARGIN UNAVAILABLE"
+            )
+
+        total += margin
+
+    return total
+
+
+# ============================================================
+# 14.66 OUTSTANDING BACKUP MARGIN RESERVATION
+#
+# RESERVE ONLY SUBMITTED UNFILLED QUANTITY
+# NEVER RESERVE ALL FIVE BACKUPS
+# ============================================================
+
+def unit_14_reserved_backup_margin(context):
+
+    with unit_14_db() as db:
+
+        rows = db.execute("""
+
+            SELECT
+
+                b.requested_qty,
+
+                b.filled_qty,
+
+                s.requested_margin,
+
+                s.requested_quantity
+
+            FROM backup_orders b
+
+            JOIN backup_stages s
+
+                ON s.cycle_id = b.cycle_id
+
+                AND s.stage = b.stage
+
+            WHERE b.account_id = ?
+
+            AND b.environment = ?
+
+            AND b.status IN (
+
+                'SUBMITTING',
+
+                'ACK_UNKNOWN',
+
+                'ACKNOWLEDGED',
+
+                'PARTIALLY_FILLED'
+            )
+
+        """, (
+
+            context["account_id"],
+
+            context["environment"]
+
+        )).fetchall()
+
+    total = UNIT14_ZERO
+
+    for row in rows:
+
+        requested = unit_14_D(
+
+            row["requested_qty"]
+        )
+
+        filled = unit_14_D(
+
+            row["filled_qty"]
+        )
+
+        stage_quantity = unit_14_D(
+
+            row["requested_quantity"] or "0"
+        )
+
+        stage_margin = unit_14_D(
+
+            row["requested_margin"] or "0"
+        )
+
+        if stage_quantity <= 0:
+
+            continue
+
+        outstanding = max(
+
+            UNIT14_ZERO,
+
+            requested - filled
+        )
+
+        total += (
+
+            outstanding
+
+            * stage_margin
+
+            / stage_quantity
+        )
+
+    return total
+
+
+# ============================================================
+# 14.67 PROGRESSIVE BACKUP MARGIN
+#
+# B1 - B5 EACH USE FRESH AVAILABLE BALANCE
+# ============================================================
+
+def unit_14_backup_margin(
+    balance,
+    positions,
+    context,
+    policy
+):
+
+    available = max(
+
+        UNIT14_ZERO,
+
+        unit_14_D(
+            balance["available_balance"]
+        )
+    )
+
+    requested = (
+
+        available
+
+        * policy["backup_percent"]
+
+        / 100
+    )
+
+    equity = balance.get(
+        "account_equity"
+    )
+
+    if equity is None:
+
+        return {
+
+            "status":
+                "ACCOUNT_EQUITY_UNAVAILABLE",
+
+            "requested_margin":
+                requested,
+
+            "permitted_margin":
+                UNIT14_ZERO,
+        }
+
+    equity = max(
+
+        UNIT14_ZERO,
+
+        unit_14_D(equity)
+    )
+
+    committed = unit_14_committed_margin(
+
+        positions
+    )
+
+    reserved = unit_14_reserved_backup_margin(
+
+        context
+    )
+
+    maximum_exposure = (
+
+        equity
+
+        * policy["exposure_cap_percent"]
+
+        / 100
+    )
+
+    remaining_capacity = max(
+
+        UNIT14_ZERO,
+
+        maximum_exposure
+
+        - committed
+
+        - reserved
+    )
+
+    permitted = min(
+
+        requested,
+
+        available,
+
+        remaining_capacity
+    )
+
+    return {
+
+        "status":
+            "CALCULATED",
+
+        "available_balance":
+            available,
+
+        "account_equity":
+            equity,
+
+        "requested_margin":
+            requested,
+
+        "committed_margin":
+            committed,
+
+        "reserved_margin":
+            reserved,
+
+        "maximum_exposure":
+            maximum_exposure,
+
+        "remaining_capacity":
+            remaining_capacity,
+
+        "permitted_margin":
+            permitted,
+    }
+
+
+# ============================================================
+# 14.68 BACKUP CONTRACT DISCOVERY
+# ============================================================
+
+def unit_14_backup_contract(
+    cycle,
+    contracts=None
+):
+
+    contracts = contracts or {}
+
+    contract = contracts.get(
+
+        cycle["order_symbol"]
+    )
+
+    if contract is None:
+
+        contract = contracts.get(
+
+            cycle["market_symbol"]
+        )
+
+    if contract is None:
+
+        contract = (
+
+            unit_8_contract_specifications(
+
+                cycle["market_symbol"]
+            )
+        )
+
+    return contract
+
+
+# ============================================================
+# 14.69 BACKUP EXECUTABLE QUANTITY
+#
+# REUSE UNIT 7 SIZING
+# NO HARDCODED CONTRACT PRECISION
+# ============================================================
+
+def unit_14_backup_quantity(
+    cycle,
+    margin,
+    mark,
+    contract
+):
+
+    leverage = unit_14_positive(
+
+        render_leverage(
+
+            cycle["direction"]
+        )
+    )
+
+    sizing = unit_7_calculate_quantity(
+
+        margin_usdt=margin,
+
+        leverage=leverage,
+
+        mark_price=mark,
+
+        quantity_step=contract[
+            "quantity_step"
+        ],
+
+        minimum_quantity=contract[
+            "minimum_quantity"
+        ],
+
+        contract_multiplier=contract.get(
+            "contract_multiplier",
+            "1"
+        ),
+
+        minimum_notional=contract.get(
+            "minimum_notional",
+            "0"
+        ),
+
+        symmetrical=False
+    )
+
+    quantity = unit_14_D(
+
+        sizing.get("quantity") or "0"
+    )
+
+    return {
+
+        "quantity":
+            quantity,
+
+        "leverage":
+            leverage,
+
+        "sizing":
+            sizing,
+
+        "executable":
+
+            quantity >= unit_14_D(
+
+                contract["minimum_quantity"]
+            )
+
+            and bool(
+
+                sizing.get(
+                    "minimum_quantity_pass"
+                )
+            ),
+    }
+
+
+# ============================================================
+# 14.70 INDEPENDENT BACKUP LOT IDENTITY
+#
+# ONE VIRTUAL POSITION PER CONFIRMED
+# BACKUP ORDER
+# ============================================================
+
+def unit_14_backup_lot_id(order):
+
+    return order["client_id"]
+
+
+# ============================================================
+# 14.71 REGISTER CONFIRMED BACKUP WITH UNIT 13
+#
+# USE ACTUAL FILLED QUANTITY
+# USE ACTUAL AVERAGE FILL PRICE
+#
+# NEVER USE REQUESTED QUANTITY OR MARK PRICE
+# AS CONFIRMED EXECUTION DATA
+# ============================================================
+
+def unit_14_register_confirmed_backup(
+    order,
+    cycle,
+    contract,
+    config
+):
+
+    if order["status"] not in UNIT14_TERMINAL:
+
+        return None
+
+    filled = unit_14_D(
+
+        order["filled_qty"]
+    )
+
+    if filled <= 0:
+
+        return None
+
+    average = order.get(
+
+        "average_fill_price"
+    )
+
+    if average is None:
+
+        return None
+
+    average = unit_14_positive(
+
+        average
+    )
+
+    lot_id = unit_14_backup_lot_id(
+
+        order
+    )
+
+    leverage = order.get(
+
+        "execution_leverage"
+    )
+
+    if leverage is None:
+
+        raise RuntimeError(
+
+            "UNIT 14 BACKUP EXECUTION LEVERAGE MISSING"
+        )
+
+    transaction = {
+
+        "virtual_position_id":
+            lot_id,
+
+        "entry_type":
+            order["stage"],
+
+        "account_id":
+            order["account_id"],
+
+        "execution_environment":
+            order["environment"],
+
+        "market_symbol":
+            cycle["market_symbol"],
+
+        "order_symbol":
+            order["order_symbol"],
+
+        "direction":
+            order["direction"],
+
+        "confirmed_quantity":
+            filled,
+
+        "entry_price":
+            average,
+
+        "leverage":
+            unit_14_positive(leverage),
+
+        "client_order_id":
+            order["client_id"],
+
+        "exchange_order_id":
+            order.get("exchange_order_id"),
+
+        "created_at":
+            order["created_at"],
+
+        "source":
+            "UNIT14_CONFIRMED_BACKUP",
+    }
+
+    unit_13_register_position(
+
+        transaction,
+
+        contract,
+
+        config
+    )
+
+    with unit_14_db() as db:
+
+        db.execute("""
+
+            UPDATE backup_orders
+
+            SET
+
+                registered_lot_id = ?,
+
+                updated_at = ?
+
+            WHERE client_id = ?
+
+        """, (
+
+            lot_id,
+
+            int(time.time()),
+
+            order["client_id"]
+        ))
+
+    log(
+
+        "UNIT 14 "
+
+        + order["stage"]
+
+        + " INDEPENDENT LOT = "
+
+        + lot_id
+    )
+
+    log(
+
+        "UNIT 14 BACKUP CONFIRMED SIZE = "
+
+        + str(filled)
+    )
+
+    log(
+
+        "UNIT 14 BACKUP ENTRY PRICE = "
+
+        + str(average)
+    )
+
+    return lot_id
+
+
+# ============================================================
+# 14.72 BACKUP REGISTRATION REPLAY
+#
+# RECOVER HANDOVER AFTER PROCESS RESTART
+# ============================================================
+
+def unit_14_sync_confirmed_backups(
+    config,
+    context,
+    contracts=None
+):
+
+    with unit_14_db() as db:
+
+        rows = db.execute("""
+
+            SELECT *
+
+            FROM backup_orders
+
+            WHERE account_id = ?
+
+            AND environment = ?
+
+            AND status IN (
+
+                'FILLED',
+
+                'CANCELED',
+
+                'REJECTED'
+            )
+
+            AND CAST(filled_qty AS REAL) > 0
+
+            AND average_fill_price IS NOT NULL
+
+            AND registered_lot_id IS NULL
+
+            ORDER BY created_at, client_id
+
+        """, (
+
+            context["account_id"],
+
+            context["environment"]
+
+        )).fetchall()
+
+    registered = []
+
+    errors = []
+
+    for row in rows:
+
+        order = dict(row)
+
+        try:
+
+            cycle = unit_14_get_cycle(
+
+                order["cycle_id"]
+            )
+
+            if cycle is None:
+
+                raise RuntimeError(
+
+                    "BACKUP PARENT CYCLE MISSING"
+                )
+
+            contract = unit_14_backup_contract(
+
+                cycle,
+
+                contracts
+            )
+
+            lot_id = (
+
+                unit_14_register_confirmed_backup(
+
+                    order,
+
+                    cycle,
+
+                    contract,
+
+                    config
+                )
+            )
+
+            if lot_id is not None:
+
+                registered.append(lot_id)
+
+        except Exception as exc:
+
+            errors.append({
+
+                "client_id":
+                    order["client_id"],
+
+                "symbol":
+                    order["order_symbol"],
+
+                "error":
+                    str(exc),
+            })
+
+            log(
+
+                "UNIT 14 BACKUP HANDOVER ERROR = "
+
+                + str(exc)
+            )
+
+    return {
+
+        "registered_lots":
+            registered,
+
+        "errors":
+            errors,
+    }
+
+
+# ============================================================
+# 14.73 PERSIST BACKUP EXECUTION LEVERAGE
+#
+# SAVE BEFORE ORDER SUBMISSION
+# ============================================================
+
+def unit_14_save_backup_leverage(
+    client_id,
+    leverage
+):
+
+    leverage = unit_14_positive(
+
+        leverage
+    )
+
+    with unit_14_db() as db:
+
+        db.execute("""
+
+            UPDATE backup_orders
+
+            SET execution_leverage = ?
+
+            WHERE client_id = ?
+
+        """, (
+
+            unit_14_amount(leverage),
+
+            client_id
+        ))
+
+
+# ============================================================
+# 14.74 BACKUP STAGE COMPLETION
+#
+# COMPLETION REQUIRES CONFIRMED FILLS
+# AND INDEPENDENT UNIT 13 REGISTRATION
+# ============================================================
+
+def unit_14_finalize_backup_stage(
+    cycle_id,
+    stage
+):
+
+    accounting = unit_14_backup_accounting(
+
+        cycle_id,
+
+        stage
+    )
+
+    orders = unit_14_backup_orders(
+
+        cycle_id,
+
+        stage
+    )
+
+    if accounting["pending_orders"]:
+
+        return unit_14_update_backup_stage(
+
+            cycle_id,
+
+            stage,
+
+            status="RECONCILIATION_PENDING"
+        )
+
+    if accounting["confirmed_quantity"] <= 0:
+
+        return unit_14_get_backup_stage(
+
+            cycle_id,
+
+            stage
+        )
+
+    all_registered = all(
+
+        bool(order.get("registered_lot_id"))
+
+        for order in orders
+
+        if unit_14_D(
+
+            order["filled_qty"]
+
+        ) > 0
+    )
+
+    if not all_registered:
+
+        return unit_14_update_backup_stage(
+
+            cycle_id,
+
+            stage,
+
+            status="TP_HANDOVER_PENDING"
+        )
+
+    if accounting["quantity_complete"]:
+
+        return unit_14_update_backup_stage(
+
+            cycle_id,
+
+            stage,
+
+            status="COMPLETE"
+        )
+
+    return unit_14_update_backup_stage(
+
+        cycle_id,
+
+        stage,
+
+        status="PARTIALLY_COMPLETE"
+    )
+
+
+# ============================================================
+# 14.75 NEXT INDEPENDENT BACKUP STAGE
+#
+# B1 BEFORE B2
+# B2 BEFORE B3
+# B3 BEFORE B4
+# B4 BEFORE B5
+# ============================================================
+
+def unit_14_next_backup_stage(
+    cycle_id,
+    maximum=5
+):
+
+    stages = unit_14_backup_stages(
+
+        cycle_id
+    )
+
+    allowed = UNIT14_BACKUP_STAGES[
+
+        :maximum
+    ]
+
+    for state in stages:
+
+        if state["stage"] not in allowed:
+
+            continue
+
+        if state["status"] == "COMPLETE":
+
+            continue
+
+        return state
+
+    return None
+
+
+# ============================================================
+# 14.76 ACTIVE BACKUP FAMILY DISCOVERY
+#
+# ORIGINAL E0 OR ANY REGISTERED BACKUP
+# MUST STILL HAVE ACTIVE QUANTITY
+# ============================================================
+
+def unit_14_backup_family_active(cycle):
+
+    original = unit_13_lot_accounting(
+
+        cycle["lot_id"]
+    )
+
+    if original["remaining_quantity"] > 0:
+
+        return True
+
+    orders = unit_14_backup_orders(
+
+        cycle["cycle_id"]
+    )
+
+    for order in orders:
+
+        if order["status"] in UNIT14_PENDING:
+
+            return True
+
+        lot_id = order.get(
+
+            "registered_lot_id"
+        )
+
+        if not lot_id:
+
+            continue
+
+        accounting = unit_13_lot_accounting(
+
+            lot_id
+        )
+
+        if accounting["remaining_quantity"] > 0:
+
+            return True
+
+    return False
+
+
+# ============================================================
+# 14.77 DIRECT BACKUP SUBMISSION WITH
+# PERSISTENT EXECUTION LEVERAGE
+# ============================================================
+
+def unit_14_submit_backup(
+    cycle,
+    stage,
+    quantity,
+    leverage,
+    context
+):
+
+    with UNIT14_LOCK:
+
+        accounting = unit_14_backup_accounting(
+
+            cycle["cycle_id"],
+
+            stage
+        )
+
+        quantity = unit_14_floor(
+
+            min(
+
+                unit_14_D(quantity),
+
+                accounting["outstanding_quantity"]
+            ),
+
+            cycle["quantity_step"]
+        )
+
+        minimum = unit_14_positive(
+
+            cycle["minimum_quantity"]
+        )
+
+        if quantity < minimum:
+
+            return {
+
+                "status":
+                    "BELOW_EXECUTABLE_QUANTITY",
+
+                "quantity":
+                    str(quantity),
+            }
+
+        client_id = unit_14_claim_backup_order(
+
+            cycle,
+
+            stage,
+
+            quantity,
+
+            context
+        )
+
+        if client_id is None:
+
+            return {
+
+                "status":
+                    "TRANSACTION_RECONCILIATION_PENDING"
+            }
+
+        unit_14_save_backup_leverage(
+
+            client_id,
+
+            leverage
+        )
+
+        payload = unit_14_order_payload(
+
+            cycle["order_symbol"],
+
+            cycle["direction"],
+
+            "OPEN",
+
+            quantity,
+
+            client_id
+        )
+
+        return unit_14_submit_claimed_order(
+
+            "backup_orders",
+
+            client_id,
+
+            payload,
+
+            context
+        )
+
+
+# ============================================================
+# 14.78 COMPLETE PROGRESSIVE BACKUP DISPATCHER
+# ============================================================
+
+def unit_14_manage_backup_cycle(
+    cycle,
+    mark,
+    config,
+    context,
+    contracts=None
+):
+
+    with UNIT14_LOCK:
+
+        cycle_id = cycle["cycle_id"]
+
+        cycle = unit_14_get_cycle(
+
+            cycle_id
+        )
+
+        policy = unit_14_backup_configuration(
+
+            config
+        )
+
+        result = {
+
+            "cycle_id":
+                cycle_id,
+
+            "symbol":
+                cycle["order_symbol"],
+
+            "direction":
+                cycle["direction"],
+
+            "status":
+                "MONITORING_BACKUPS",
+
+            "stage":
+                None,
+
+            "order":
+                None,
+        }
+
+        # ----------------------------------------------------
+        # BACKUPS ONLY AFTER COMPLETED RECOVERY
+        # ----------------------------------------------------
+
+        if not cycle["recovery_completed"]:
+
+            result["status"] = (
+
+                "AWAITING_HEDGE_RECOVERY"
+            )
+
+            return result
+
+        if not policy["enabled"]:
+
+            result["status"] = (
+
+                "BACKUPS_DISABLED"
+            )
+
+            return result
+
+        if not unit_14_backup_family_active(
+
+            cycle
+        ):
+
+            result["status"] = (
+
+                "BACKUP_FAMILY_CLOSED"
+            )
+
+            return result
+
+        # ----------------------------------------------------
+        # FINALIZE PREVIOUSLY CONFIRMED BACKUPS
+        # ----------------------------------------------------
+
+        for stage in UNIT14_BACKUP_STAGES:
+
+            unit_14_finalize_backup_stage(
+
+                cycle_id,
+
+                stage
+            )
+
+        state = unit_14_next_backup_stage(
+
+            cycle_id,
+
+            policy["max_backups"]
+        )
+
+        if state is None:
+
+            result["status"] = (
+
+                "BACKUP_LADDER_COMPLETE"
+            )
+
+            return result
+
+        stage = state["stage"]
+
+        result["stage"] = stage
+
+        accounting = unit_14_backup_accounting(
+
+            cycle_id,
+
+            stage
+        )
+
+        if accounting["pending_orders"]:
+
+            result["status"] = (
+
+                stage + "_RECONCILIATION_PENDING"
+            )
+
+            return result
+
+        if state["status"] == "TP_HANDOVER_PENDING":
+
+            result["status"] = (
+
+                stage + "_TP_HANDOVER_PENDING"
+            )
+
+            return result
+
+        # ----------------------------------------------------
+        # FRESH ACTIVE EXCHANGE POSITION
+        # ----------------------------------------------------
+
+        positions = unit_14_fresh_positions(
+
+            context
+        )
+
+        active_size = unit_14_active_size(
+
+            positions,
+
+            cycle["order_symbol"],
+
+            cycle["direction"]
+        )
+
+        if active_size <= 0:
+
+            result["status"] = (
+
+                "NO_ACTIVE_ORIGINAL_DIRECTION"
+            )
+
+            return result
+
+        liquidation = unit_14_liquidation_price(
+
+            positions,
+
+            cycle["order_symbol"],
+
+            cycle["direction"]
+        )
+
+        mark = unit_14_positive(mark)
+
+        contract = unit_14_backup_contract(
+
+            cycle,
+
+            contracts
+        )
+
+        # ----------------------------------------------------
+        # INITIAL BACKUP TRIGGER
+        #
+        # AFTER TRIGGERING, RETAIN THE TARGET
+        # UNTIL THE STAGE IS COMPLETED
+        # ----------------------------------------------------
+
+        target = accounting["requested_quantity"]
+
+        if target <= 0:
+
+            if liquidation is None:
+
+                result["status"] = (
+
+                    stage + "_LIQUIDATION_PRICE_UNAVAILABLE"
+                )
+
+                return result
+
+            trigger = unit_14_backup_trigger(
+
+                liquidation,
+
+                cycle["direction"],
+
+                policy["buffer_percent"]
+            )
+
+            reached = unit_14_backup_trigger_reached(
+
+                mark,
+
+                trigger,
+
+                cycle["direction"]
+            )
+
+            unit_14_update_backup_stage(
+
+                cycle_id,
+
+                stage,
+
+                liquidation_reference=liquidation,
+
+                trigger_price=trigger
+            )
+
+            result["liquidation_price"] = (
+
+                str(liquidation)
+            )
+
+            result["trigger_price"] = str(
+
+                trigger
+            )
+
+            result["trigger_reached"] = reached
+
+            log(
+
+                "UNIT 14 "
+
+                + stage
+
+                + " LIQUIDATION REFERENCE = "
+
+                + str(liquidation)
+            )
+
+            log(
+
+                "UNIT 14 "
+
+                + stage
+
+                + " TRIGGER PRICE = "
+
+                + str(trigger)
+            )
+
+            if not reached:
+
+                result["status"] = (
+
+                    stage + "_MONITORING"
+                )
+
+                return result
+
+        # ----------------------------------------------------
+        # FRESH PROGRESSIVE FUNDING
+        # ----------------------------------------------------
+
+        balance = unit_8_account_balance(
+
+            context
+        )
+
+        funding = unit_14_backup_margin(
+
+            balance,
+
+            positions,
+
+            context,
+
+            policy
+        )
+
+        permitted = funding["permitted_margin"]
+
+        result["funding"] = funding
+
+        if permitted <= 0:
+
+            result["status"] = (
+
+                stage + "_NO_EXECUTABLE_MARGIN"
+            )
+
+            return result
+
+        sizing = unit_14_backup_quantity(
+
+            cycle,
+
+            permitted,
+
+            mark,
+
+            contract
+        )
+
+        if not sizing["executable"]:
+
+            result["status"] = (
+
+                stage + "_BELOW_EXCHANGE_MINIMUM"
+            )
+
+            result["sizing"] = sizing
+
+            return result
+
+        # ----------------------------------------------------
+        # PERSIST INITIAL BACKUP TARGET
+        # ----------------------------------------------------
+
+        if target <= 0:
+
+            target = sizing["quantity"]
+
+            unit_14_update_backup_stage(
+
+                cycle_id,
+
+                stage,
+
+                status="TRIGGERED",
+
+                requested_margin=permitted,
+
+                requested_quantity=target
+            )
+
+        accounting = unit_14_backup_accounting(
+
+            cycle_id,
+
+            stage
+        )
+
+        quantity = min(
+
+            accounting["outstanding_quantity"],
+
+            sizing["quantity"]
+        )
+
+        # ----------------------------------------------------
+        # DIRECT EXCHANGE EXECUTION
+        # ----------------------------------------------------
+
+        order = unit_14_submit_backup(
+
+            cycle,
+
+            stage,
+
+            quantity,
+
+            sizing["leverage"],
+
+            context
+        )
+
+        result["order"] = order
+
+        # ----------------------------------------------------
+        # CONFIRMED BACKUP TP HANDOVER
+        # ----------------------------------------------------
+
+        if order.get("client_id"):
+
+            updated = unit_14_get_backup_order(
+
+                order["client_id"]
+            )
+
+            if updated is not None:
+
+                lot_id = (
+
+                    unit_14_register_confirmed_backup(
+
+                        updated,
+
+                        cycle,
+
+                        contract,
+
+                        config
+                    )
+                )
+
+                result["registered_lot_id"] = (
+
+                    lot_id
+                )
+
+        state = unit_14_finalize_backup_stage(
+
+            cycle_id,
+
+            stage
+        )
+
+        result["status"] = (
+
+            stage
+
+            + "_"
+
+            + state["status"]
+        )
+
+        result["accounting"] = (
+
+            unit_14_backup_accounting(
+
+                cycle_id,
+
+                stage
+            )
+        )
+
+        return result
+
+
+# ============================================================
+# 14.79 INDEPENDENT BACKUP SCAN
+# ============================================================
+
+def unit_14_scan_backups(
+    config,
+    context,
+    cycle_ids,
+    marks=None,
+    contracts=None,
+    submitted_symbols=None
+):
+
+    marks = marks or {}
+
+    contracts = contracts or {}
+
+    submitted_symbols = set(
+
+        submitted_symbols or []
+    )
+
+    result = {
+
+        "status":
+            "MONITORING",
+
+        "backups":
+            [],
+
+        "errors":
+            [],
+
+        "registered_lots":
+            [],
+    }
+
+    with UNIT14_LOCK:
+
+        synchronization = (
+
+            unit_14_sync_confirmed_backups(
+
+                config,
+
+                context,
+
+                contracts
+            )
+        )
+
+        result["registered_lots"].extend(
+
+            synchronization["registered_lots"]
+        )
+
+        result["errors"].extend(
+
+            synchronization["errors"]
+        )
+
+        blocked_symbols = {
+
+            error["symbol"]
+
+            for error in synchronization["errors"]
+
+            if error.get("symbol")
+        }
+
+        for cycle_id in dict.fromkeys(cycle_ids):
+
+            try:
+
+                cycle = unit_14_get_cycle(
+
+                    cycle_id
+                )
+
+                if cycle is None:
+
+                    continue
+
+                symbol = cycle["order_symbol"]
+
+                if symbol in blocked_symbols:
+
+                    continue
+
+                if symbol in submitted_symbols:
+
+                    continue
+
+                mark = unit_14_current_mark(
+
+                    cycle["market_symbol"],
+
+                    marks
+                )
+
+                managed = unit_14_manage_backup_cycle(
+
+                    cycle,
+
+                    mark,
+
+                    config,
+
+                    context,
+
+                    contracts
+                )
+
+                result["backups"].append(
+
+                    managed
+                )
+
+                if managed.get(
+
+                    "registered_lot_id"
+                ):
+
+                    result["registered_lots"].append(
+
+                        managed["registered_lot_id"]
+                    )
+
+                order = managed.get("order")
+
+                if (
+
+                    isinstance(order, dict)
+
+                    and order.get("client_id")
+                ):
+
+                    submitted_symbols.add(
+
+                        symbol
+                    )
+
+                log(
+
+                    "UNIT 14 BACKUP STATUS = "
+
+                    + managed["status"]
+                )
+
+            except Exception as exc:
+
+                result["errors"].append({
+
+                    "cycle_id":
+                        cycle_id,
+
+                    "error":
+                        str(exc),
+                })
+
+                log(
+
+                    "UNIT 14 BACKUP SCAN ERROR = "
+
+                    + str(exc)
+                )
+
+    result["submitted_symbols"] = sorted(
+
+        submitted_symbols
+    )
+
+    if result["errors"]:
+
+        result["status"] = (
+
+            "MONITORING_WITH_ERRORS"
+        )
+
+    return result
+
+
+# ============================================================
+# 14.80 UNIT 13 EXECUTION COORDINATION
+#
+# USE EXISTING UNIT 13 EXECUTOR
+# NO RECONSTRUCTION OF TP STRATEGY
+# ============================================================
+
+UNIT14_ORIGINAL_UNIT13_MANAGER = (
+
+    unit_13_manage_position
+)
+
+
+def unit_14_coordinated_unit13_manager(
+
+    lot,
+
+    mark,
+
+    exchange_active_size,
+
+    config,
+
+    context,
+
+    dynamic_atr=None
+):
+
+    with UNIT14_LOCK:
+
+        managed = unit_14_managed_lot_ids(
+
+            context
+        )
+
+        if lot["lot_id"] in managed:
+
+            return {
+
+                "lot_id":
+                    lot["lot_id"],
+
+                "status":
+                    "UNIT14_ACTIVE_CONVERSION",
+
+                "exchange_write":
+                    False,
+            }
+
+        pending = unit_14_pending_orders(
+
+            context,
+
+            lot["order_symbol"]
+        )
+
+        if pending:
+
+            return {
+
+                "lot_id":
+                    lot["lot_id"],
+
+                "status":
+                    "UNIT14_TRANSACTION_PENDING",
+
+                "exchange_write":
+                    False,
+            }
+
+        return UNIT14_ORIGINAL_UNIT13_MANAGER(
+
+            lot,
+
+            mark,
+
+            exchange_active_size,
+
+            config,
+
+            context,
+
+            dynamic_atr
+        )
+
+
+def unit_14_install_unit13_coordination():
+
+    global unit_13_manage_position
+
+    unit_13_manage_position = (
+
+        unit_14_coordinated_unit13_manager
+    )
+
+
+# ============================================================
+# 14.81 BACKUP DATABASE SCHEMA COMPLETION
+#
+# PRESERVE EXECUTION LEVERAGE
+# NO EXISTING RECORD DELETION
+# ============================================================
+
+def unit_14_complete_database_schema():
+
+    with unit_14_db() as db:
+
+        columns = {
+
+            row["name"]
+
+            for row in db.execute(
+
+                "PRAGMA table_info(backup_orders)"
+
+            ).fetchall()
+        }
+
+        if "execution_leverage" not in columns:
+
+            db.execute("""
+
+                ALTER TABLE backup_orders
+
+                ADD COLUMN execution_leverage TEXT
+
+            """)
+
+
+# ============================================================
+# 14.82 FINAL INDEPENDENT UNIT 14 EXECUTION
+#
+# RECONCILE
+# DISCOVER
+# EXECUTE HEDGE / RECOVERY
+# EXECUTE BACKUPS
+# HAND OVER CONFIRMED TRANSACTIONS
+# ============================================================
+
+def fresh_reconstruction_unit_14(
+    config,
+    context=None,
+    positions=None,
+    contracts=None,
+    marks=None,
+    atr_values=None
+):
+
+    global FRESH_RECONSTRUCTION_UNIT_14_RESULT
+
+    if context is None:
+
+        context = unit_8_account_context(
+
+            config
+        )
+
+    contracts = contracts or {}
+
+    marks = marks or {}
+
+    atr_values = atr_values or {}
+
+    result = {
+
+        "version":
+            UNIT14_VERSION,
+
+        "account_id":
+            context["account_id"],
+
+        "environment":
+            context["environment"],
+
+        "status":
+            "RUNNING",
+
+        "hedge_result":
+            None,
+
+        "backup_result":
+            None,
+
+        "managed_lot_ids":
+            [],
+
+        "confirmed_transactions":
+            {},
+
+        "errors":
+            [],
+
+        "bot_mode_dependency":
+            False,
+
+        "entry_signal_dependency":
+            False,
+    }
+
+    with UNIT14_LOCK:
+
+        try:
+
+            # ------------------------------------------------
+            # IMPORT CONFIRMED E0 TRANSACTIONS
+            # ------------------------------------------------
+
+            unit_13_import_e0(
+
+                context,
+
+                config,
+
+                contracts
+            )
+
+            # ------------------------------------------------
+            # HEDGE AND RECOVERY EXECUTION
+            # ------------------------------------------------
+
+            hedge_result = unit_14_scan_hedges(
+
+                config,
+
+                context,
+
+                marks,
+
+                atr_values
+            )
+
+            result["hedge_result"] = (
+
+                hedge_result
+            )
+
+            result["errors"].extend(
+
+                hedge_result["errors"]
+            )
+
+            # ------------------------------------------------
+            # DISCOVER ALL RECOVERED ACTIVE FAMILIES
+            # ------------------------------------------------
+
+            backup_cycles = list(
+
+                hedge_result[
+                    "backup_eligible_cycles"
+                ]
+            )
+
+            for cycle in unit_14_account_cycles(
+
+                context
+            ):
+
+                if not cycle["recovery_completed"]:
+
+                    continue
+
+                if unit_14_backup_family_active(
+
+                    cycle
+                ):
+
+                    backup_cycles.append(
+
+                        cycle["cycle_id"]
+                    )
+
+            # ------------------------------------------------
+            # PROGRESSIVE B1 - B5 EXECUTION
+            # ------------------------------------------------
+
+            backup_result = unit_14_scan_backups(
+
+                config=config,
+
+                context=context,
+
+                cycle_ids=backup_cycles,
+
+                marks=hedge_result.get(
+
+                    "marks",
+
+                    marks
+                ),
+
+                contracts=contracts,
+
+                submitted_symbols=hedge_result.get(
+
+                    "submitted_symbols",
+
+                    []
+                )
+            )
+
+            result["backup_result"] = (
+
+                backup_result
+            )
+
+            result["errors"].extend(
+
+                backup_result["errors"]
+            )
+
+            # ------------------------------------------------
+            # FINAL EXECUTION OWNERSHIP
+            # ------------------------------------------------
+
+            result["managed_lot_ids"] = sorted(
+
+                unit_14_managed_lot_ids(
+
+                    context
+                )
+            )
+
+            # ------------------------------------------------
+            # CONFIRMED TRANSACTION HANDOVER
+            # ------------------------------------------------
+
+            result["confirmed_transactions"] = (
+
+                unit_14_transaction_handover(
+
+                    context["account_id"]
+                )
+            )
+
+            result["status"] = (
+
+                "MONITORING_WITH_ERRORS"
+
+                if result["errors"]
+
+                else "MONITORING"
+            )
+
+        except Exception as exc:
+
+            result["status"] = "EXECUTION_ERROR"
+
+            result["errors"].append({
+
+                "error":
+                    str(exc)
+            })
+
+            log(
+
+                "UNIT 14 EXECUTION ERROR = "
+
+                + str(exc)
+            )
+
+    FRESH_RECONSTRUCTION_UNIT_14_RESULT = (
+
+        result
+    )
+
+    log(
+
+        "UNIT 14 VERSION = "
+
+        + UNIT14_VERSION
+    )
+
+    log(
+
+        "UNIT 14 FINAL STATUS = "
+
+        + result["status"]
+    )
+
+    log(
+
+        "UNIT 14 MANAGED LOTS = "
+
+        + str(
+
+            result["managed_lot_ids"]
+        )
+    )
+
+    return result
+
+
+# ============================================================
+# 14.83 CONTINUOUS SCAN HYBRID ADAPTER
+#
+# SAME EXECUTION PATH FOR EXISTING
+# AND NEWLY CONFIRMED POSITIONS
+# ============================================================
+
+def fresh_unit_14_hybrid_adapter(
+
+    execution_config,
+
+    account_context,
+
+    positions=None,
+
+    contracts=None,
+
+    marks=None,
+
+    atr_values=None
+):
+
+    return fresh_reconstruction_unit_14(
+
+        config=execution_config,
+
+        context=account_context,
+
+        positions=positions,
+
+        contracts=contracts,
+
+        marks=marks,
+
+        atr_values=atr_values
+    )
+
+
+# ============================================================
+# 14.84 STARTUP INITIALIZATION
+#
+# INITIALIZE DATABASE ONLY
+# NO AUTOMATIC STARTUP ORDER
+# ============================================================
+
+FRESH_UNIT_14_VALIDATION_READY = False
+
+FRESH_UNIT_14_OPTIMIZATION_READY = False
+
+FRESH_RECONSTRUCTION_UNIT_14_RESULT = {
+
+    "version":
+        UNIT14_VERSION,
+
+    "status":
+        "NOT_INITIALIZED",
+}
+
+
+try:
+
+    unit_14_initialize_database()
+
+    unit_14_complete_database_schema()
+
+    unit_14_install_unit13_coordination()
+
+    FRESH_UNIT_14_OPTIMIZATION_READY = True
+
+    FRESH_RECONSTRUCTION_UNIT_14_RESULT = {
+
+        "version":
+            UNIT14_VERSION,
+
+        "status":
+            "INITIALIZED_AWAITING_CONTINUOUS_SCAN",
+
+        "database":
+            UNIT14_DB_PATH,
+
+        "hedge_execution":
+            True,
+
+        "recovery_execution":
+            True,
+
+        "combined_hedge_execution":
+            True,
+
+        "combined_recovery_execution":
+            True,
+
+        "direct_r1":
+            True,
+
+        "progressive_backups":
+            True,
+
+        "independent_backup_tp":
+            True,
+
+        "bot_mode_dependency":
+            False,
+
+        "exchange_write":
+            False,
+    }
+
+    log(
+
+        "UNIT 14 VERSION = "
+
+        + UNIT14_VERSION
+    )
+
+    log(
+
+        "UNIT 14 DATABASE = "
+
+        + UNIT14_DB_PATH
+    )
+
+    log(
+
+        "UNIT 14 H1-H2 EXECUTOR = INITIALIZED"
+    )
+
+    log(
+
+        "UNIT 14 R1-R2 EXECUTOR = INITIALIZED"
+    )
+
+    log(
+
+        "UNIT 14 COMBINED EXECUTION = ENABLED"
+    )
+
+    log(
+
+        "UNIT 14 DIRECT R1 = ENABLED"
+    )
+
+    log(
+
+        "UNIT 14 B1-B5 EXECUTOR = INITIALIZED"
+    )
+
+    log(
+
+        "UNIT 14 INDEPENDENT BACKUP TP = ENABLED"
+    )
+
+    log(
+
+        "UNIT 14 UNIT13 COORDINATION = ENABLED"
+    )
+
+    log(
+
+        "UNIT 14 BOT_MODE DEPENDENCY = FALSE"
+    )
+
+    log(
+
+        "UNIT 14 STATUS = "
+
+        "INITIALIZED_AWAITING_CONTINUOUS_SCAN"
+    )
+
+except Exception as exc:
+
+    FRESH_UNIT_14_OPTIMIZATION_READY = False
+
+    FRESH_RECONSTRUCTION_UNIT_14_RESULT = {
+
+        "version":
+            UNIT14_VERSION,
+
+        "status":
+            "INITIALIZATION_ERROR",
+
+        "error":
+            str(exc),
+    }
+
+    log(
+
+        "UNIT 14 INITIALIZATION ERROR = "
+
+        + str(exc)
+    )
+
+
+# ============================================================
+# END UNIT 14 PART 4 OF 4
+# END COMPLETE RECONSTRUCTED UNIT 14 V8
+# ============================================================
