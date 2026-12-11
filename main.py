@@ -36116,3 +36116,1751 @@ scan_log(
 # ============================================================
 # END COMPLETE CONTINUOUS SCAN V9
 # ============================================================
+
+
+# ============================================================
+# WEEX MANUAL DEMO POSITION CONTROLLER
+# VERSION V3 LEAN INDEPENDENT
+# COMPLETE REPLACEMENT
+# ZERO INDENTATION
+# ============================================================
+
+DPC_VERSION = "V3_LEAN_INDEPENDENT"
+
+DPC_DB_PATH = "/var/data/manual_demo_v3.sqlite3"
+
+DPC_LOCK = UNIT13_LOCK
+
+DPC_LAST_RESULT = {}
+
+DPC_LAST_LOG = None
+
+DPC_PENDING = (
+    "SUBMITTING",
+    "ACK_UNKNOWN",
+    "ACKNOWLEDGED",
+    "PARTIALLY_FILLED",
+)
+
+DPC_COMMANDS = (
+    "OFF",
+    "INSPECT",
+    "STATUS",
+    "OPEN_LONG",
+    "OPEN_SHORT",
+    "CLOSE_LONG",
+    "CLOSE_SHORT",
+    "CLOSE_ALL",
+)
+
+
+# ============================================================
+# DPC 01 - SETTINGS
+# ============================================================
+
+def dpc_setting(name, default=""):
+
+    return str(
+        os.getenv(name, default)
+    ).strip()
+
+
+def dpc_settings():
+
+    return {
+        "command": dpc_setting(
+            "DEMO_POSITION_CONTROL",
+            "OFF"
+        ).upper(),
+
+        "armed": dpc_setting(
+            "DEMO_CONTROL_ARM",
+            "NO"
+        ).upper() == "YES",
+
+        "command_id": dpc_setting(
+            "DEMO_CONTROL_COMMAND_ID",
+            ""
+        ),
+
+        "margin": dpc_setting(
+            "DEMO_CONTROL_MARGIN_USDT",
+            ""
+        ),
+
+        "quantity": dpc_setting(
+            "DEMO_CONTROL_QUANTITY",
+            ""
+        ),
+    }
+
+
+# ============================================================
+# DPC 02 - DATABASE
+# ============================================================
+
+@contextmanager
+def dpc_db():
+
+    os.makedirs(
+        os.path.dirname(DPC_DB_PATH),
+        exist_ok=True
+    )
+
+    db = sqlite3.connect(
+        DPC_DB_PATH,
+        timeout=30
+    )
+
+    db.row_factory = sqlite3.Row
+
+    db.execute(
+        "PRAGMA busy_timeout = 30000"
+    )
+
+    try:
+
+        yield db
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+def dpc_initialize_database():
+
+    with dpc_db() as db:
+
+        db.execute("""
+
+            CREATE TABLE IF NOT EXISTS manual_orders (
+
+                client_id TEXT PRIMARY KEY,
+
+                command_id TEXT NOT NULL,
+
+                account_id TEXT NOT NULL,
+
+                environment TEXT NOT NULL,
+
+                market_symbol TEXT NOT NULL,
+
+                order_symbol TEXT NOT NULL,
+
+                direction TEXT NOT NULL,
+
+                action TEXT NOT NULL,
+
+                requested_qty TEXT NOT NULL,
+
+                filled_qty TEXT NOT NULL DEFAULT '0',
+
+                average_fill_price TEXT,
+
+                leverage TEXT NOT NULL,
+
+                exchange_order_id TEXT,
+
+                status TEXT NOT NULL,
+
+                reason TEXT,
+
+                response TEXT,
+
+                registered_lot_id TEXT,
+
+                created_at INTEGER NOT NULL,
+
+                updated_at INTEGER NOT NULL,
+
+                UNIQUE (
+                    account_id,
+                    command_id,
+                    direction
+                )
+            )
+
+        """)
+
+        db.execute("""
+
+            CREATE INDEX IF NOT EXISTS
+                dpc_account_status
+
+            ON manual_orders (
+                account_id,
+                status
+            )
+
+        """)
+
+
+# ============================================================
+# DPC 03 - DECIMAL FOUNDATION
+# ============================================================
+
+def dpc_decimal(value):
+
+    result = Decimal(str(value))
+
+    if not result.is_finite():
+
+        raise ValueError(
+            "INVALID MANUAL DECIMAL"
+        )
+
+    return result
+
+
+def dpc_amount(value):
+
+    return format(
+        dpc_decimal(value),
+        "f"
+    )
+
+
+# ============================================================
+# DPC 04 - DEMO ACCOUNT CONTEXT
+#
+# MANUAL DEMO CONTROLLER NEVER USES
+# LIVE ORDER ENDPOINTS
+# ============================================================
+
+def dpc_context(config):
+
+    context = unit_8_account_context(
+        config
+    )
+
+    if context["environment"] != "DEMO":
+
+        raise RuntimeError(
+            "MANUAL DEMO REQUIRES DEMO ENVIRONMENT"
+        )
+
+    if not render_bool(
+        "DEMO_API_CREDENTIALS_ENABLED",
+        True
+    ):
+
+        raise RuntimeError(
+            "MANUAL DEMO REQUIRES DEMO CREDENTIALS"
+        )
+
+    return context
+
+
+# ============================================================
+# DPC 05 - ACTIVE SYMBOL
+# ============================================================
+
+def dpc_symbol_pair(config):
+
+    market_symbol = str(
+        config["market_symbol"]
+    ).upper()
+
+    order_symbol = (
+        config.get("order_symbol")
+        or config.get("demo_order_symbol")
+    )
+
+    if not order_symbol:
+
+        raise RuntimeError(
+            "ACTIVE DEMO ORDER SYMBOL MISSING"
+        )
+
+    return {
+        "market_symbol": market_symbol,
+        "order_symbol": str(order_symbol).upper(),
+    }
+
+
+# ============================================================
+# DPC 06 - DETERMINISTIC CLIENT ORDER ID
+#
+# SAME COMMAND ID CANNOT REPEATEDLY
+# OPEN OR CLOSE POSITIONS
+# ============================================================
+
+def dpc_client_id(
+    context,
+    command_id,
+    direction
+):
+
+    identity = json.dumps(
+        [
+            context["account_id"],
+            str(command_id),
+            direction,
+        ],
+        separators=(",", ":")
+    )
+
+    return "DPC" + hashlib.sha256(
+        identity.encode("utf-8")
+    ).hexdigest()[:29]
+
+
+# ============================================================
+# DPC 07 - MANUAL ORDER DISCOVERY
+# ============================================================
+
+def dpc_get_order(client_id):
+
+    with dpc_db() as db:
+
+        row = db.execute("""
+
+            SELECT *
+
+            FROM manual_orders
+
+            WHERE client_id = ?
+
+        """, (
+            client_id,
+        )).fetchone()
+
+    return dict(row) if row else None
+
+
+def dpc_account_orders(context):
+
+    with dpc_db() as db:
+
+        rows = db.execute("""
+
+            SELECT *
+
+            FROM manual_orders
+
+            WHERE account_id = ?
+
+            AND environment = ?
+
+            ORDER BY created_at, rowid
+
+        """, (
+            context["account_id"],
+            context["environment"]
+        )).fetchall()
+
+    return [
+        dict(row)
+        for row in rows
+    ]
+
+
+def dpc_pending_orders(context):
+
+    return [
+
+        order
+
+        for order in dpc_account_orders(context)
+
+        if order["status"] in DPC_PENDING
+    ]
+
+
+# ============================================================
+# DPC 08 - CLAIM MANUAL ORDER
+# ============================================================
+
+def dpc_claim_order(
+    context,
+    pair,
+    command_id,
+    direction,
+    action,
+    quantity,
+    leverage
+):
+
+    client_id = dpc_client_id(
+        context,
+        command_id,
+        direction
+    )
+
+    now = int(time.time())
+
+    with dpc_db() as db:
+
+        cursor = db.execute("""
+
+            INSERT OR IGNORE INTO manual_orders (
+
+                client_id,
+                command_id,
+                account_id,
+                environment,
+                market_symbol,
+                order_symbol,
+                direction,
+                action,
+                requested_qty,
+                leverage,
+                status,
+                created_at,
+                updated_at
+
+            )
+
+            VALUES (
+
+                ?, ?, ?, ?, ?, ?, ?, ?,
+                ?, ?, 'SUBMITTING', ?, ?
+
+            )
+
+        """, (
+
+            client_id,
+
+            command_id,
+
+            context["account_id"],
+
+            context["environment"],
+
+            pair["market_symbol"],
+
+            pair["order_symbol"],
+
+            direction,
+
+            action,
+
+            dpc_amount(quantity),
+
+            dpc_amount(leverage),
+
+            now,
+
+            now
+        ))
+
+        created = cursor.rowcount == 1
+
+    return client_id, created
+
+
+# ============================================================
+# DPC 09 - PERSIST EXCHANGE RESULT
+# ============================================================
+
+def dpc_update_order(
+    client_id,
+    status,
+    filled=None,
+    average_price=None,
+    exchange_order_id=None,
+    reason=None,
+    response=None
+):
+
+    with dpc_db() as db:
+
+        row = db.execute("""
+
+            SELECT *
+
+            FROM manual_orders
+
+            WHERE client_id = ?
+
+        """, (
+            client_id,
+        )).fetchone()
+
+        if row is None:
+
+            raise RuntimeError(
+                "MANUAL ORDER NOT FOUND"
+            )
+
+        previous = dpc_decimal(
+            row["filled_qty"]
+        )
+
+        quantity = previous
+
+        if filled is not None:
+
+            quantity = max(
+                previous,
+                dpc_decimal(filled)
+            )
+
+        requested = dpc_decimal(
+            row["requested_qty"]
+        )
+
+        if quantity > requested:
+
+            raise RuntimeError(
+                "MANUAL FILL EXCEEDS REQUEST"
+            )
+
+        price = row["average_fill_price"]
+
+        if quantity > previous:
+
+            price = (
+                dpc_amount(average_price)
+                if average_price is not None
+                else None
+            )
+
+        elif average_price is not None:
+
+            price = dpc_amount(
+                average_price
+            )
+
+        if row["status"] == "FILLED":
+
+            status = "FILLED"
+
+        db.execute("""
+
+            UPDATE manual_orders
+
+            SET
+
+                status = ?,
+
+                filled_qty = ?,
+
+                average_fill_price = ?,
+
+                exchange_order_id = COALESCE(
+                    ?,
+                    exchange_order_id
+                ),
+
+                reason = ?,
+
+                response = COALESCE(
+                    ?,
+                    response
+                ),
+
+                updated_at = ?
+
+            WHERE client_id = ?
+
+        """, (
+
+            status,
+
+            dpc_amount(quantity),
+
+            price,
+
+            exchange_order_id,
+
+            reason,
+
+            json.dumps(
+                response,
+                default=str
+            ) if response is not None else None,
+
+            int(time.time()),
+
+            client_id
+        ))
+
+    return dpc_get_order(client_id)
+
+
+# ============================================================
+# DPC 10 - DIRECT ORDER PAYLOAD
+# ============================================================
+
+def dpc_payload(order):
+
+    direction = order["direction"]
+
+    action = order["action"]
+
+    if direction == "LONG":
+
+        side = (
+            "BUY"
+            if action == "OPEN"
+            else "SELL"
+        )
+
+    else:
+
+        side = (
+            "SELL"
+            if action == "OPEN"
+            else "BUY"
+        )
+
+    return {
+        "symbol": order["order_symbol"],
+        "side": side,
+        "positionSide": direction,
+        "type": "MARKET",
+        "quantity": order["requested_qty"],
+        "newClientOrderId": order["client_id"],
+    }
+
+
+# ============================================================
+# DPC 11 - FRESH EXCHANGE POSITIONS
+# ============================================================
+
+def dpc_positions(context):
+
+    result = unit_8_account_positions(
+        context
+    )
+
+    if not result.get("positions_verified"):
+
+        raise RuntimeError(
+            "MANUAL POSITION DATA UNAVAILABLE"
+        )
+
+    return result["open_positions"]
+
+
+def dpc_position_size(
+    positions,
+    symbol,
+    direction
+):
+
+    total = Decimal("0")
+
+    for position in positions:
+
+        side = str(
+            position.get("positionSide")
+            or position.get("side")
+            or ""
+        ).upper()
+
+        if position["symbol"] != symbol:
+
+            continue
+
+        if side != direction:
+
+            continue
+
+        total += abs(
+            dpc_decimal(
+                position.get(
+                    "current_size",
+                    position.get("size", "0")
+                )
+            )
+        )
+
+    return total
+
+
+# ============================================================
+# DPC 12 - MANUAL POSITION INSPECTION
+# ============================================================
+
+def dpc_inspect(config, context):
+
+    pair = dpc_symbol_pair(config)
+
+    positions = dpc_positions(context)
+
+    balance = unit_8_account_balance(
+        context
+    )
+
+    result = {
+        "status": "INSPECTED",
+
+        "market_symbol":
+            pair["market_symbol"],
+
+        "order_symbol":
+            pair["order_symbol"],
+
+        "available_balance":
+            str(balance["available_balance"]),
+
+        "long_quantity":
+            dpc_amount(
+                dpc_position_size(
+                    positions,
+                    pair["order_symbol"],
+                    "LONG"
+                )
+            ),
+
+        "short_quantity":
+            dpc_amount(
+                dpc_position_size(
+                    positions,
+                    pair["order_symbol"],
+                    "SHORT"
+                )
+            ),
+
+        "long_leverage":
+            str(render_leverage("LONG")),
+
+        "short_leverage":
+            str(render_leverage("SHORT")),
+
+        "account_position_count":
+            len(positions),
+
+        "pending_manual_orders":
+            len(dpc_pending_orders(context)),
+    }
+
+    return result
+
+
+# ============================================================
+# DPC 13 - MANUAL OPENING QUANTITY
+#
+# REUSE UNIT 7 SIZING
+# REUSE UNIT 8 CONTRACT SPECIFICATIONS
+# ============================================================
+
+def dpc_open_quantity(
+    config,
+    context,
+    pair,
+    direction,
+    settings
+):
+
+    contract = unit_8_contract_specifications(
+        pair["market_symbol"]
+    )
+
+    mark = dpc_decimal(
+        weex_mark_price(
+            pair["market_symbol"]
+        )["price"]
+    )
+
+    leverage = render_leverage(
+        direction
+    )
+
+    strategy = config.get(
+        "strategy",
+        {}
+    )
+
+    margin_text = (
+        settings["margin"]
+        or strategy.get("initial_fixed_usdt")
+        or "0"
+    )
+
+    margin = dpc_decimal(
+        margin_text
+    )
+
+    if settings["quantity"]:
+
+        quantity = unit_13_floor(
+
+            dpc_decimal(
+                settings["quantity"]
+            ),
+
+            contract["quantity_step"]
+        )
+
+    else:
+
+        if margin <= 0:
+
+            raise ValueError(
+                "MANUAL ENTRY MARGIN REQUIRED"
+            )
+
+        sizing = unit_7_calculate_quantity(
+
+            margin_usdt=margin,
+
+            leverage=leverage,
+
+            mark_price=mark,
+
+            quantity_step=contract["quantity_step"],
+
+            minimum_quantity=contract["minimum_quantity"],
+
+            contract_multiplier=contract["contract_multiplier"],
+
+            minimum_notional=contract.get(
+                "minimum_notional",
+                0
+            ),
+
+            symmetrical=True
+        )
+
+        quantity = dpc_decimal(
+            sizing["quantity"]
+        )
+
+    if quantity < dpc_decimal(
+        contract["minimum_quantity"]
+    ):
+
+        raise ValueError(
+            "MANUAL QUANTITY BELOW EXCHANGE MINIMUM"
+        )
+
+    return quantity, leverage
+
+
+# ============================================================
+# DPC 14 - MANUAL CLOSING QUANTITY
+#
+# NEVER CLOSE MORE THAN CURRENT
+# EXCHANGE POSITION SIZE
+# ============================================================
+
+def dpc_close_quantity(
+    pair,
+    context,
+    direction,
+    settings
+):
+
+    positions = dpc_positions(context)
+
+    available = dpc_position_size(
+        positions,
+        pair["order_symbol"],
+        direction
+    )
+
+    if available <= 0:
+
+        return Decimal("0")
+
+    contract = unit_8_contract_specifications(
+        pair["market_symbol"]
+    )
+
+    requested = available
+
+    if settings["quantity"]:
+
+        requested = min(
+
+            available,
+
+            dpc_decimal(
+                settings["quantity"]
+            )
+        )
+
+    return unit_13_floor(
+
+        requested,
+
+        contract["quantity_step"]
+    )
+
+
+# ============================================================
+# DPC 15 - ORDER RECONCILIATION
+#
+# NEVER ASSUME HTTP ACKNOWLEDGEMENT
+# MEANS ORDER FILLED
+# ============================================================
+
+def dpc_reconcile_order(
+    order,
+    context
+):
+
+    history = unit_12_order_history(
+        order["order_symbol"],
+        context
+    )
+
+    record = unit_12_find_history_order(
+        order,
+        history
+    )
+
+    if record is None:
+
+        if order["status"] == "SUBMITTING":
+
+            return dpc_update_order(
+                order["client_id"],
+                "ACK_UNKNOWN"
+            )
+
+        return order
+
+    details = unit_12_fill_details(
+        record
+    )
+
+    # Unit 12 fill interface:
+    # confirmed quantity and average price.
+
+    if isinstance(details, dict):
+
+        filled = details.get(
+            "filled_qty",
+            details.get("filled_quantity", "0")
+        )
+
+        average = details.get(
+            "average_fill_price",
+            details.get("average_price")
+        )
+
+    else:
+
+        filled, average = details
+
+    filled = dpc_decimal(filled)
+
+    exchange_status = str(
+        record.get("status", "")
+    ).upper()
+
+    requested = dpc_decimal(
+        order["requested_qty"]
+    )
+
+    if filled >= requested:
+
+        status = "FILLED"
+
+    elif exchange_status in (
+        "CANCELED",
+        "CANCELLED",
+        "EXPIRED",
+        "FILLED"
+    ):
+
+        status = "CANCELED"
+
+    elif exchange_status == "REJECTED":
+
+        status = (
+            "CANCELED"
+            if filled > 0
+            else "REJECTED"
+        )
+
+    elif filled > 0:
+
+        status = "PARTIALLY_FILLED"
+
+    else:
+
+        status = "ACKNOWLEDGED"
+
+    return dpc_update_order(
+
+        order["client_id"],
+
+        status,
+
+        filled=filled,
+
+        average_price=average,
+
+        exchange_order_id=record.get(
+            "orderId"
+        ),
+
+        response=record
+    )
+
+
+# ============================================================
+# DPC 16 - DIRECT MANUAL ORDER SUBMISSION
+#
+# USE UNIT 12 EXCHANGE EXECUTION FOUNDATION
+# ============================================================
+
+def dpc_submit_order(
+    client_id,
+    context
+):
+
+    if context["environment"] != "DEMO":
+
+        raise RuntimeError(
+            "MANUAL DEMO ENVIRONMENT REQUIRED"
+        )
+
+    order = dpc_get_order(
+        client_id
+    )
+
+    if order["status"] != "SUBMITTING":
+
+        return order
+
+    payload = dpc_payload(order)
+
+    try:
+
+        http_status, response = (
+            unit_12_submit_order(
+                payload,
+                context
+            )
+        )
+
+        details = unit_12_response_details(
+            http_status,
+            response
+        )
+
+        order = dpc_update_order(
+
+            client_id,
+
+            details["status"],
+
+            exchange_order_id=details.get(
+                "exchange_order_id"
+            ),
+
+            reason=details.get("reason"),
+
+            response=response
+        )
+
+    except Exception as exc:
+
+        order = dpc_update_order(
+
+            client_id,
+
+            "ACK_UNKNOWN",
+
+            reason=str(exc)
+        )
+
+    if order["status"] != "REJECTED":
+
+        try:
+
+            order = dpc_reconcile_order(
+                order,
+                context
+            )
+
+        except Exception as exc:
+
+            log(
+                "DPC RECONCILIATION ERROR = "
+                + str(exc)
+            )
+
+    return order
+
+
+# ============================================================
+# DPC 17 - INDEPENDENT MANUAL E0 HANDOVER
+#
+# CONFIRMED MANUAL OPENING BECOMES
+# A NORMAL UNIT 13 E0 VIRTUAL POSITION
+# ============================================================
+
+def dpc_register_opening(
+    order,
+    config
+):
+
+    if order["action"] != "OPEN":
+
+        return None
+
+    if order["status"] not in (
+        "FILLED",
+        "CANCELED"
+    ):
+
+        return None
+
+    if dpc_decimal(
+        order["filled_qty"]
+    ) <= 0:
+
+        return None
+
+    if not order["average_fill_price"]:
+
+        return None
+
+    contract = unit_8_contract_specifications(
+        order["market_symbol"]
+    )
+
+    transaction = {
+        "virtual_position_id":
+            order["client_id"],
+
+        "entry_type":
+            "E0",
+
+        "account_id":
+            order["account_id"],
+
+        "execution_environment":
+            order["environment"],
+
+        "market_symbol":
+            order["market_symbol"],
+
+        "order_symbol":
+            order["order_symbol"],
+
+        "direction":
+            order["direction"],
+
+        "confirmed_quantity":
+            order["filled_qty"],
+
+        "entry_price":
+            order["average_fill_price"],
+
+        "leverage":
+            order["leverage"],
+
+        "created_at":
+            order["created_at"],
+
+        "source":
+            "MANUAL_DEMO",
+    }
+
+    unit_13_register_position(
+
+        transaction,
+
+        contract,
+
+        config
+    )
+
+    with dpc_db() as db:
+
+        db.execute("""
+
+            UPDATE manual_orders
+
+            SET
+
+                registered_lot_id = ?,
+
+                updated_at = ?
+
+            WHERE client_id = ?
+
+        """, (
+
+            order["client_id"],
+
+            int(time.time()),
+
+            order["client_id"]
+        ))
+
+    return order["client_id"]
+
+
+# ============================================================
+# DPC 18 - MANUAL CLOSE OWNERSHIP
+#
+# INITIAL IMPLEMENTATION:
+# MANUAL DIRECT CLOSE IS FOR UNMANAGED
+# EXCHANGE POSITIONS ONLY
+#
+# MANAGED POSITIONS REQUIRE ACCOUNTING
+# HANDOVER TO UNITS 13 AND 14
+# ============================================================
+
+def dpc_managed_quantity(
+    context,
+    symbol,
+    direction
+):
+
+    total = Decimal("0")
+
+    for lot in unit_13_account_lots(
+        context["account_id"]
+    ):
+
+        if lot["environment"] != context["environment"]:
+
+            continue
+
+        if lot["order_symbol"] != symbol:
+
+            continue
+
+        if lot["direction"] != direction:
+
+            continue
+
+        accounting = unit_13_lot_accounting(
+            lot["lot_id"]
+        )
+
+        total += accounting["remaining_quantity"]
+
+    for cycle in unit_14_account_cycles(
+        context
+    ):
+
+        if cycle["order_symbol"] != symbol:
+
+            continue
+
+        opposite = (
+            "SHORT"
+            if cycle["direction"] == "LONG"
+            else "LONG"
+        )
+
+        if opposite != direction:
+
+            continue
+
+        accounting = unit_14_cycle_accounting(
+            cycle["cycle_id"]
+        )
+
+        total += accounting["opposite_remaining"]
+
+    return total
+
+
+# ============================================================
+# DPC 19 - RECONCILE ALL MANUAL TRANSACTIONS
+#
+# RUN EVEN WHEN MANUAL CONTROL IS OFF
+# ============================================================
+
+def dpc_reconcile_pending(
+    config,
+    context
+):
+
+    results = []
+
+    for order in dpc_account_orders(
+        context
+    ):
+
+        needs_reconciliation = (
+
+            order["status"] in DPC_PENDING
+
+            or (
+                dpc_decimal(order["filled_qty"]) > 0
+                and not order["average_fill_price"]
+            )
+        )
+
+        try:
+
+            if needs_reconciliation:
+
+                order = dpc_reconcile_order(
+                    order,
+                    context
+                )
+
+            if (
+                order["action"] == "OPEN"
+                and not order["registered_lot_id"]
+            ):
+
+                dpc_register_opening(
+                    order,
+                    config
+                )
+
+            results.append(order)
+
+        except Exception as exc:
+
+            results.append({
+                "client_id": order["client_id"],
+                "status": "RECONCILIATION_ERROR",
+                "error": str(exc),
+            })
+
+    return results
+
+
+# ============================================================
+# DPC 20 - EXECUTE MANUAL COMMAND
+# ============================================================
+
+def dpc_execute(
+    config,
+    context,
+    settings,
+    direction,
+    action
+):
+
+    pair = dpc_symbol_pair(config)
+
+    command_id = settings["command_id"]
+
+    client_id = dpc_client_id(
+        context,
+        command_id,
+        direction
+    )
+
+    previous = dpc_get_order(
+        client_id
+    )
+
+    if previous is not None:
+
+        return previous
+
+    if dpc_pending_orders(context):
+
+        return {
+            "status": "MANUAL_ORDER_PENDING"
+        }
+
+    if action == "OPEN":
+
+        if dpc_positions(context):
+
+            return {
+                "status": "EXISTING_POSITION"
+            }
+
+        if scan_unfinished_family(context):
+
+            return {
+                "status": "EXISTING_TRADING_FAMILY"
+            }
+
+        if unit_12_unresolved_orders(
+            context["account_id"]
+        ):
+
+            return {
+                "status": "ENTRY_ORDER_PENDING"
+            }
+
+        quantity, leverage = (
+            dpc_open_quantity(
+                config,
+                context,
+                pair,
+                direction,
+                settings
+            )
+        )
+
+    else:
+
+        quantity = dpc_close_quantity(
+
+            pair,
+
+            context,
+
+            direction,
+
+            settings
+        )
+
+        if quantity <= 0:
+
+            return {
+                "status": "NO_POSITION"
+            }
+
+        managed = dpc_managed_quantity(
+
+            context,
+
+            pair["order_symbol"],
+
+            direction
+        )
+
+        if managed > 0:
+
+            return {
+                "status": "MANAGED_CLOSE_HANDOVER_REQUIRED",
+                "managed_quantity": str(managed),
+            }
+
+        leverage = render_leverage(
+            direction
+        )
+
+    client_id, created = dpc_claim_order(
+
+        context,
+
+        pair,
+
+        command_id,
+
+        direction,
+
+        action,
+
+        quantity,
+
+        leverage
+    )
+
+    if not created:
+
+        return dpc_get_order(
+            client_id
+        )
+
+    result = dpc_submit_order(
+        client_id,
+        context
+    )
+
+    if action == "OPEN":
+
+        dpc_register_opening(
+            result,
+            config
+        )
+
+    return result
+
+
+# ============================================================
+# DPC 21 - MAIN MANUAL COMMAND PROCESSOR
+# ============================================================
+
+def dpc_process(
+    config=None,
+    context=None
+):
+
+    global DPC_LAST_RESULT
+
+    global DPC_LAST_LOG
+
+    if config is None:
+
+        config = scan_configuration()
+
+    settings = dpc_settings()
+
+    command = settings["command"]
+
+    if config.get(
+        "execution_environment"
+    ) != "DEMO":
+
+        return {
+            "status": "DEMO_CONTROLLER_INACTIVE"
+        }
+
+    context = dpc_context(
+        config
+    )
+
+    with DPC_LOCK:
+
+        dpc_reconcile_pending(
+            config,
+            context
+        )
+
+        if command == "OFF":
+
+            result = {
+                "status": "OFF"
+            }
+
+        elif command in (
+            "INSPECT",
+            "STATUS"
+        ):
+
+            result = dpc_inspect(
+                config,
+                context
+            )
+
+        elif command not in DPC_COMMANDS:
+
+            result = {
+                "status": "UNKNOWN_COMMAND"
+            }
+
+        elif not settings["armed"]:
+
+            result = {
+                "status": "NOT_ARMED"
+            }
+
+        elif not settings["command_id"]:
+
+            result = {
+                "status": "COMMAND_ID_REQUIRED"
+            }
+
+        elif command == "CLOSE_ALL":
+
+            result = {
+                "status": "CLOSE_ALL_PROCESSED",
+
+                "LONG": dpc_execute(
+                    config,
+                    context,
+                    settings,
+                    "LONG",
+                    "CLOSE"
+                ),
+
+                "SHORT": dpc_execute(
+                    config,
+                    context,
+                    settings,
+                    "SHORT",
+                    "CLOSE"
+                ),
+            }
+
+        else:
+
+            action, direction = command.split(
+                "_",
+                1
+            )
+
+            result = dpc_execute(
+
+                config,
+
+                context,
+
+                settings,
+
+                direction,
+
+                action
+            )
+
+        DPC_LAST_RESULT = result
+
+        message = json.dumps(
+            result,
+            default=str,
+            sort_keys=True
+        )
+
+        if message != DPC_LAST_LOG:
+
+            DPC_LAST_LOG = message
+
+            log(
+                "DEMO CONTROL RESULT = "
+                + message
+            )
+
+        return result
+
+
+# ============================================================
+# DPC 22 - CONTINUOUS SCAN INTEGRATION
+#
+# PRESERVE ORIGINAL V9 SCAN
+# ADD MANUAL COMMAND PROCESSING BEFORE
+# AUTOMATED POSITION MANAGEMENT
+# ============================================================
+
+DPC_ORIGINAL_SCAN_ONE_CYCLE = scan_one_cycle
+
+
+def scan_one_cycle():
+
+    with SCAN_LOCK:
+
+        config = scan_configuration()
+
+        manual_result = scan_call(
+
+            "MANUAL DEMO CONTROLLER",
+
+            dpc_process,
+
+            config
+        )
+
+        result = DPC_ORIGINAL_SCAN_ONE_CYCLE()
+
+        result["manual_demo"] = manual_result
+
+        return result
+
+
+# ============================================================
+# DPC 23 - MANUAL CONTROLLER STATUS
+# ============================================================
+
+def dpc_status():
+
+    return {
+        "version": DPC_VERSION,
+
+        "command":
+            dpc_setting(
+                "DEMO_POSITION_CONTROL",
+                "OFF"
+            ),
+
+        "last_result":
+            DPC_LAST_RESULT,
+
+        "demo_only":
+            True,
+
+        "bot_mode_dependency":
+            False,
+    }
+
+
+# ============================================================
+# DPC 24 - INITIALIZATION
+# ============================================================
+
+FRESH_MANUAL_DEMO_CONTROLLER_READY = False
+
+try:
+
+    dpc_initialize_database()
+
+    FRESH_MANUAL_DEMO_CONTROLLER_READY = True
+
+    log(
+        "DEMO CONTROLLER VERSION = "
+        + DPC_VERSION
+    )
+
+    log(
+        "DEMO CONTROLLER DATABASE = "
+        + DPC_DB_PATH
+    )
+
+    log(
+        "DEMO CONTROLLER INITIALIZED"
+    )
+
+except Exception as exc:
+
+    log(
+        "DEMO CONTROLLER INITIALIZATION ERROR = "
+        + str(exc)
+    )
+
+
+# ============================================================
+# END COMPLETE MANUAL DEMO CONTROLLER V3
+# ============================================================
+
+
+# ============================================================
+# FINAL APPLICATION STARTUP
+#
+# ALL 15 UNITS DEFINED
+# CONTINUOUS SCAN DEFINED
+# MANUAL DEMO CONTROLLER DEFINED
+# SINGLE SUPERVISOR ACTIVATION
+# ============================================================
+
+def main():
+
+    log(
+        "WEEX RECONSTRUCTED APPLICATION STARTING"
+    )
+
+    log(
+        "CONTINUOUS SCAN VERSION = "
+        + SCAN_VERSION
+    )
+
+    log(
+        "MANUAL CONTROLLER VERSION = "
+        + DPC_VERSION
+    )
+
+    try:
+
+        scan_forever()
+
+    except KeyboardInterrupt:
+
+        log(
+            "APPLICATION SHUTDOWN REQUESTED"
+        )
+
+    finally:
+
+        scan_stop()
+
+        try:
+
+            unit15_stop_worker()
+
+        except Exception as exc:
+
+            log(
+                "REPORTING SHUTDOWN ERROR = "
+                + str(exc)
+            )
+
+
+if __name__ == "__main__":
+
+    main()
+
+
+# ============================================================
+# END COMPLETE RECONSTRUCTED MAIN.PY
+# ============================================================
