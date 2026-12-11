@@ -35245,7 +35245,7 @@ def scan_manage_hedges(
         if position["symbol"] not in affected_symbols
     ]
 
-        with UNIT13_LOCK:
+    with UNIT13_LOCK:
 
         hedge_result = scan_call(
             "UNIT 14 MANAGEMENT",
