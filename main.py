@@ -34233,3 +34233,1886 @@ except Exception as exc:
 # INDEPENDENT MANUAL DEMO CONTROLLER
 #
 # ============================================================
+
+
+# ============================================================
+# WEEX BOT - CONTINUOUS SCAN CONTROLLER
+# VERSION V9 LEAN INDEPENDENT
+# COMPLETE REPLACEMENT
+# ZERO INDENTATION
+# ============================================================
+
+import traceback
+
+SCAN_VERSION = "V9_LEAN_INDEPENDENT"
+
+SCAN_INTERVAL_SECONDS = 3
+
+SCAN_LOCK = threading.RLock()
+
+SCAN_STOP_EVENT = threading.Event()
+
+SCAN_RUNNING = False
+
+SCAN_SEQUENCE = 0
+
+SCAN_LAST_RESULT = {}
+
+SCAN_LAST_MESSAGES = {}
+
+SCAN_MARK_CACHE = {}
+
+SCAN_ATR_CACHE = {}
+
+SCAN_CONTRACT_CACHE = {}
+
+SCAN_ATR_REFRESH_SECONDS = 60
+
+SCAN_CONTRACT_REFRESH_SECONDS = 300
+
+
+# ============================================================
+# SCAN 01 - COMMON LOGGING
+# ============================================================
+
+def scan_log(message):
+
+    log("SCAN " + str(message))
+
+
+def scan_log_change(key, value):
+
+    text = str(value)
+
+    if SCAN_LAST_MESSAGES.get(key) == text:
+
+        return
+
+    SCAN_LAST_MESSAGES[key] = text
+
+    scan_log(key + " = " + text)
+
+
+# ============================================================
+# SCAN 02 - INDEPENDENT UNIT EXECUTION
+#
+# FAILURE OF ONE UNIT DOES NOT TERMINATE
+# THE CONTINUOUS SCAN SUPERVISOR
+# ============================================================
+
+def scan_call(name, function, *args, **kwargs):
+
+    try:
+
+        result = function(*args, **kwargs)
+
+        return {
+            "ok": True,
+            "unit": name,
+            "result": result,
+        }
+
+    except Exception as exc:
+
+        scan_log_change(
+            name + " ERROR",
+            type(exc).__name__ + ": " + str(exc)
+        )
+
+        return {
+            "ok": False,
+            "unit": name,
+            "result": None,
+            "error": str(exc),
+        }
+
+
+# ============================================================
+# SCAN 03 - RESULT RESOLUTION
+#
+# SUPPORT UNITS THAT PUBLISH GLOBAL RESULTS
+# ============================================================
+
+def scan_resolve_result(call, global_name=None):
+
+    if not call["ok"]:
+
+        return None
+
+    result = call["result"]
+
+    if isinstance(result, dict):
+
+        return result
+
+    if result is False:
+
+        return None
+
+    if global_name:
+
+        published = globals().get(global_name)
+
+        if isinstance(published, dict):
+
+            return published
+
+    return None
+
+
+# ============================================================
+# SCAN 04 - CURRENT RENDER CONFIGURATION
+# ============================================================
+
+def scan_configuration():
+
+    result = scan_call(
+        "UNIT 2",
+        fresh_reconstruction_unit_2
+    )
+
+    config = scan_resolve_result(
+        result,
+        "FRESH_RECONSTRUCTION_CONFIG"
+    )
+
+    if config is None:
+
+        raise RuntimeError(
+            "CURRENT CONFIGURATION UNAVAILABLE"
+        )
+
+    return config
+
+
+# ============================================================
+# SCAN 05 - BOT MODE
+#
+# BOT_MODE CONTROLS NEW E0 ENTRIES ONLY
+# ============================================================
+
+def scan_bot_mode(config):
+
+    controls = config.get("controls", {})
+
+    mode = controls.get(
+        "BOT_MODE",
+        controls.get(
+            "bot_mode",
+            os.getenv("BOT_MODE", "PAUSE")
+        )
+    )
+
+    return str(mode).strip().upper()
+
+
+def scan_entry_enabled(config):
+
+    return scan_bot_mode(config) == "RUN"
+
+
+# ============================================================
+# SCAN 06 - ACCOUNT CONTEXT
+# ============================================================
+
+def scan_account_context(config):
+
+    context = unit_8_account_context(config)
+
+    scan_log_change(
+        "ACCOUNT ID",
+        context["account_id"]
+    )
+
+    scan_log_change(
+        "EXECUTION ENVIRONMENT",
+        context["environment"]
+    )
+
+    return context
+
+
+# ============================================================
+# SCAN 07 - FRESH EXCHANGE POSITIONS
+#
+# NEVER SUBSTITUTE AN EMPTY POSITION LIST
+# FOR A FAILED ACCOUNT REQUEST
+# ============================================================
+
+def scan_positions(context):
+
+    snapshot = unit_8_account_positions(context)
+
+    if snapshot.get("positions_verified") is not True:
+
+        raise RuntimeError(
+            "EXCHANGE POSITION DATA UNAVAILABLE"
+        )
+
+    positions = snapshot["open_positions"]
+
+    scan_log_change(
+        "OPEN POSITION COUNT",
+        len(positions)
+    )
+
+    scan_log_change(
+        "POSITION FLAT",
+        not bool(positions)
+    )
+
+    return positions
+
+
+# ============================================================
+# SCAN 08 - FRESH ACCOUNT BALANCE
+# ============================================================
+
+def scan_balance(context):
+
+    balance = unit_8_account_balance(context)
+
+    scan_log_change(
+        "AVAILABLE BALANCE",
+        balance.get("available_balance")
+    )
+
+    scan_log_change(
+        "ACCOUNT EQUITY",
+        balance.get("account_equity")
+    )
+
+    return balance
+
+
+# ============================================================
+# SCAN 09 - SYMBOL MAPPING
+#
+# NO HARDCODED BTC / NEAR / LINK SYMBOLS
+# ============================================================
+
+def scan_market_symbol(order_symbol, context):
+
+    symbol = str(order_symbol).upper()
+
+    if (
+        context["environment"] == "DEMO"
+        and symbol.endswith("SUSDT")
+    ):
+
+        return symbol[:-5] + "USDT"
+
+    return symbol
+
+
+def scan_active_symbol(config):
+
+    return str(
+        config["market_symbol"]
+    ).upper()
+
+
+# ============================================================
+# SCAN 10 - INDEPENDENT POSITION SYMBOL DISCOVERY
+#
+# INCLUDE CURRENT POSITIONS AND UNFINISHED
+# HEDGE / RECOVERY CYCLES
+# ============================================================
+
+def scan_required_symbols(
+    config,
+    context,
+    positions
+):
+
+    symbols = {}
+
+    active_market = scan_active_symbol(config)
+
+    active_order = config.get(
+        "order_symbol"
+    ) or config.get(
+        "demo_order_symbol"
+    ) or active_market
+
+    symbols[active_order] = active_market
+
+    for position in positions:
+
+        order_symbol = str(
+            position["symbol"]
+        ).upper()
+
+        symbols[order_symbol] = (
+            scan_market_symbol(
+                order_symbol,
+                context
+            )
+        )
+
+    for lot in unit_13_account_lots(
+        context["account_id"]
+    ):
+
+        if lot["environment"] != context["environment"]:
+
+            continue
+
+        accounting = unit_13_lot_accounting(
+            lot["lot_id"]
+        )
+
+        if (
+            accounting["remaining_quantity"] > 0
+            or accounting["pending_orders"]
+        ):
+
+            symbols[lot["order_symbol"]] = (
+                lot["market_symbol"]
+            )
+
+    for cycle in unit_14_account_cycles(context):
+
+        accounting = unit_14_cycle_accounting(
+            cycle["cycle_id"]
+        )
+
+        unfinished = (
+            accounting["pending_orders"]
+            or accounting["opposite_remaining"] > 0
+            or (
+                accounting["hedge_closed"]
+                > accounting["recovery_opened"]
+            )
+            or (
+                accounting["hedge_target"] > 0
+                and not cycle["recovery_completed"]
+            )
+        )
+
+        if unfinished:
+
+            symbols[cycle["order_symbol"]] = (
+                cycle["market_symbol"]
+            )
+
+    return symbols
+
+
+# ============================================================
+# SCAN 11 - FRESH MARK PRICE
+#
+# NO STALE MARK PRICE FALLBACK FOR EXECUTION
+# ============================================================
+
+def scan_mark_price(market_symbol):
+
+    snapshot = weex_mark_price(
+        market_symbol
+    )
+
+    price = Decimal(
+        str(snapshot["price"])
+    )
+
+    if not price.is_finite() or price <= 0:
+
+        raise ValueError(
+            "INVALID MARK PRICE"
+        )
+
+    SCAN_MARK_CACHE[market_symbol] = {
+        "price": price,
+        "received_at": time.time(),
+        "snapshot": snapshot,
+    }
+
+    return price
+
+
+# ============================================================
+# SCAN 12 - DYNAMIC ATR
+#
+# INDEPENDENT OF SIGNAL QUALIFICATION
+# INDEPENDENT OF BOT_MODE
+# ============================================================
+
+def scan_dynamic_atr(
+    market_symbol,
+    force=False
+):
+
+    now = time.time()
+
+    previous = SCAN_ATR_CACHE.get(
+        market_symbol
+    )
+
+    if previous is not None and not force:
+
+        age = now - previous["received_at"]
+
+        if age < SCAN_ATR_REFRESH_SECONDS:
+
+            return previous["atr"]
+
+    mark = weex_mark_price(
+        market_symbol
+    )
+
+    rows = weex_mark_candles(
+        market_symbol,
+        limit=300
+    )
+
+    candles = unit_4_v5_normalize_candles(
+        rows,
+        mark["exchange_time_ms"]
+    )
+
+    atr = Decimal(
+        str(
+            unit_4_dynamic_atr(
+                candles,
+                period=14
+            )
+        )
+    )
+
+    if not atr.is_finite() or atr <= 0:
+
+        raise ValueError(
+            "INVALID DYNAMIC ATR"
+        )
+
+    SCAN_ATR_CACHE[market_symbol] = {
+        "atr": atr,
+        "received_at": now,
+    }
+
+    scan_log_change(
+        market_symbol + " DYNAMIC ATR",
+        atr
+    )
+
+    return atr
+
+
+# ============================================================
+# SCAN 13 - EXCHANGE CONTRACT SPECIFICATIONS
+#
+# REUSE UNIT 8 CONTRACT FOUNDATION
+# ============================================================
+
+def scan_contract(
+    market_symbol,
+    force=False
+):
+
+    now = time.time()
+
+    previous = SCAN_CONTRACT_CACHE.get(
+        market_symbol
+    )
+
+    if previous is not None and not force:
+
+        age = now - previous["received_at"]
+
+        if age < SCAN_CONTRACT_REFRESH_SECONDS:
+
+            return previous["contract"]
+
+    contract = unit_8_contract_specifications(
+        market_symbol
+    )
+
+    SCAN_CONTRACT_CACHE[market_symbol] = {
+        "contract": contract,
+        "received_at": now,
+    }
+
+    return contract
+
+
+# ============================================================
+# SCAN 14 - MULTI-SYMBOL MARKET COLLECTION
+#
+# FAILURE OF ONE SYMBOL DOES NOT STOP
+# MANAGEMENT OF OTHER SYMBOLS
+# ============================================================
+
+def scan_market_inputs(symbols):
+
+    marks = {}
+
+    atr_values = {}
+
+    contracts = {}
+
+    errors = []
+
+    for order_symbol, market_symbol in symbols.items():
+
+        mark_result = scan_call(
+            market_symbol + " MARK",
+            scan_mark_price,
+            market_symbol
+        )
+
+        if mark_result["ok"]:
+
+            marks[market_symbol] = (
+                mark_result["result"]
+            )
+
+            marks[order_symbol] = (
+                mark_result["result"]
+            )
+
+        else:
+
+            errors.append(mark_result)
+
+        atr_result = scan_call(
+            market_symbol + " ATR",
+            scan_dynamic_atr,
+            market_symbol
+        )
+
+        if atr_result["ok"]:
+
+            atr_values[market_symbol] = (
+                atr_result["result"]
+            )
+
+            atr_values[order_symbol] = (
+                atr_result["result"]
+            )
+
+        else:
+
+            errors.append(atr_result)
+
+        contract_result = scan_call(
+            market_symbol + " CONTRACT",
+            scan_contract,
+            market_symbol
+        )
+
+        if contract_result["ok"]:
+
+            contracts[order_symbol] = (
+                contract_result["result"]
+            )
+
+        else:
+
+            errors.append(contract_result)
+
+    return {
+        "marks": marks,
+        "atr_values": atr_values,
+        "contracts": contracts,
+        "errors": errors,
+    }
+
+
+# ============================================================
+# SCAN 15 - CONFIRMED E0 RECONCILIATION
+#
+# CONTINUES EVEN WHEN BOT_MODE = PAUSE
+# ============================================================
+
+def scan_reconcile_entries(context):
+
+    return scan_call(
+        "UNIT 12 RECONCILIATION",
+        unit_12_reconcile_pending,
+        context
+    )
+
+
+# ============================================================
+# SCAN 16 - CONFIRMED E0 HANDOVER
+#
+# IMPORT CONFIRMED ENTRY TRANSACTIONS
+# BEFORE POSITION MANAGEMENT
+# ============================================================
+
+def scan_import_entries(
+    config,
+    context,
+    contracts
+):
+
+    return scan_call(
+        "UNIT 13 E0 HANDOVER",
+        unit_13_import_e0,
+        context,
+        config,
+        contracts
+    )
+
+
+# ============================================================
+# SCAN 17 - ACTIVE HEDGE OWNERSHIP
+#
+# PREVENT UNIT 13 FROM CLOSING AN E0
+# WHILE UNIT 14 IS TRANSFERRING IT
+#
+# BACKUP LOTS RETAIN INDEPENDENT TP MANAGEMENT
+# ============================================================
+
+def scan_hedge_owned_lots(context):
+
+    owned = set()
+
+    for cycle in unit_14_account_cycles(context):
+
+        accounting = unit_14_cycle_accounting(
+            cycle["cycle_id"]
+        )
+
+        active_transfer = (
+            bool(accounting["pending_orders"])
+            or accounting["opposite_remaining"] > 0
+            or (
+                accounting["hedge_closed"]
+                > accounting["recovery_opened"]
+            )
+            or (
+                accounting["hedge_target"] > 0
+                and not cycle["recovery_completed"]
+            )
+        )
+
+        if active_transfer:
+
+            owned.add(cycle["lot_id"])
+
+    return owned
+
+
+# ============================================================
+# SCAN 18 - PENDING HEDGE POSITION IDENTITIES
+#
+# SERIALIZE UNRESOLVED ORDERS ON THE
+# SAME EXCHANGE SYMBOL AND SIDE
+# ============================================================
+
+def scan_pending_hedge_sides(context):
+
+    pending = set()
+
+    for cycle in unit_14_account_cycles(context):
+
+        orders = unit_14_cycle_orders(
+            cycle["cycle_id"]
+        )
+
+        for order in orders:
+
+            if order["status"] in UNIT14_PENDING:
+
+                pending.add((
+                    order["order_symbol"],
+                    order["direction"]
+                ))
+
+        backups = unit_14_backup_orders(
+            cycle["cycle_id"]
+        )
+
+        for order in backups:
+
+            if order["status"] in UNIT14_PENDING:
+
+                pending.add((
+                    order["order_symbol"],
+                    order["direction"]
+                ))
+
+    return pending
+
+
+# ============================================================
+# SCAN 19 - PENDING TP POSITION IDENTITIES
+# ============================================================
+
+def scan_pending_tp_sides(context):
+
+    with unit_13_db() as db:
+
+        rows = db.execute("""
+
+            SELECT DISTINCT
+                order_symbol,
+                direction
+
+            FROM close_orders
+
+            WHERE account_id = ?
+
+            AND environment = ?
+
+            AND status IN (
+                'SUBMITTING',
+                'ACK_UNKNOWN',
+                'ACKNOWLEDGED',
+                'PARTIALLY_FILLED'
+            )
+
+        """, (
+            context["account_id"],
+            context["environment"]
+        )).fetchall()
+
+    return {
+        (
+            row["order_symbol"],
+            row["direction"]
+        )
+        for row in rows
+    }
+
+
+# ============================================================
+# SCAN 20 - INDEPENDENT UNIT 13 TP DISPATCH
+#
+# DIRECT PER-LOT MANAGEMENT
+#
+# AVOID GLOBAL STALL FROM UNCHANGED
+# RECONCILIATION RECORDS
+# ============================================================
+
+def scan_manage_take_profits(
+    config,
+    context,
+    positions,
+    market_inputs
+):
+
+    result = {
+        "status": "MONITORING",
+        "managed": [],
+        "errors": [],
+    }
+
+    with UNIT13_LOCK:
+
+        reconciliation = scan_call(
+            "UNIT 13 RECONCILIATION",
+            unit_13_reconcile_pending,
+            context
+        )
+
+        if not reconciliation["ok"]:
+
+            result["errors"].append(
+                reconciliation
+            )
+
+            return result
+
+        # Re-read actual positions after reconciliation.
+
+        positions = scan_positions(context)
+
+        owned = scan_hedge_owned_lots(
+            context
+        )
+
+        blocked_sides = (
+            scan_pending_hedge_sides(context)
+            | scan_pending_tp_sides(context)
+        )
+
+        sizes = unit_13_position_sizes(
+            positions
+        )
+
+        lots = unit_13_account_lots(
+            context["account_id"]
+        )
+
+        attributed = {}
+
+        for lot in lots:
+
+            if lot["environment"] != context["environment"]:
+
+                continue
+
+            accounting = unit_13_lot_accounting(
+                lot["lot_id"]
+            )
+
+            key = (
+                lot["order_symbol"],
+                lot["direction"]
+            )
+
+            attributed[key] = (
+                attributed.get(
+                    key,
+                    Decimal("0")
+                )
+                + accounting["remaining_quantity"]
+            )
+
+        submitted_sides = set()
+
+        for lot in lots:
+
+            if lot["environment"] != context["environment"]:
+
+                continue
+
+            lot_id = lot["lot_id"]
+
+            key = (
+                lot["order_symbol"],
+                lot["direction"]
+            )
+
+            if lot_id in owned:
+
+                continue
+
+            if key in blocked_sides:
+
+                continue
+
+            if key in submitted_sides:
+
+                continue
+
+            accounting = unit_13_lot_accounting(
+                lot_id
+            )
+
+            remaining = accounting[
+                "remaining_quantity"
+            ]
+
+            if remaining <= 0:
+
+                continue
+
+            actual_size = sizes.get(
+                key,
+                Decimal("0")
+            )
+
+            if actual_size < attributed[key]:
+
+                result["errors"].append({
+                    "lot_id": lot_id,
+                    "reason": "POSITION_ATTRIBUTION_MISMATCH",
+                    "exchange_size": str(actual_size),
+                    "attributed_size": str(attributed[key]),
+                })
+
+                continue
+
+            mark = market_inputs["marks"].get(
+                lot["market_symbol"]
+            )
+
+            if mark is None:
+
+                continue
+
+            atr = market_inputs["atr_values"].get(
+                lot["market_symbol"]
+            )
+
+            managed = scan_call(
+                "UNIT 13 LOT " + lot_id,
+                unit_13_manage_position,
+                lot,
+                mark,
+                min(actual_size, remaining),
+                config,
+                context,
+                dynamic_atr=atr
+            )
+
+            result["managed"].append(
+                managed
+            )
+
+            # Conservative same-side serialization:
+            # refresh before managing another lot
+            # on this exchange symbol and side.
+
+            submitted_sides.add(key)
+
+    return result
+
+
+# ============================================================
+# SCAN 21 - UNIT 14 DIRECT MANAGEMENT
+#
+# H1 / H2 / R1 / R2 / B1 - B5
+#
+# USE RECONSTRUCTED UNIT 14 ADAPTER
+# ============================================================
+
+def scan_manage_hedges(
+    config,
+    context,
+    positions,
+    market_inputs,
+    balance
+):
+
+    pending_tp = scan_pending_tp_sides(
+        context
+    )
+
+    # Do not transfer a position while its
+    # existing TP order remains unresolved.
+
+    affected_symbols = {
+        symbol
+        for symbol, direction in pending_tp
+    }
+
+    eligible_positions = [
+
+        position
+
+        for position in positions
+
+        if position["symbol"] not in affected_symbols
+    ]
+
+    with UNIT13_LOCK:
+
+        return scan_call(
+            "UNIT 14 MANAGEMENT",
+            fresh_unit_14_hybrid_adapter,
+            execution_config=config,
+            account_context=context,
+            positions=eligible_positions,
+            contracts=market_inputs["contracts"],
+            marks=market_inputs["marks"],
+            atr_values=market_inputs["atr_values"],
+            balance=balance
+        )
+
+
+# ============================================================
+# SCAN 22 - UNIT 15 REPORTING HANDOVER
+#
+# NON-BLOCKING
+# INDEPENDENT OF ENTRY SIGNAL
+# ============================================================
+
+def scan_reporting(config, context):
+
+    return scan_call(
+        "UNIT 15 REPORTING",
+        fresh_unit_15_hybrid_adapter,
+        config,
+        context
+    )
+
+
+# ============================================================
+# SCAN 23 - ACTIVE MARKET ANALYSIS
+#
+# UNITS 3 AND 4
+# ============================================================
+
+def scan_entry_market_analysis():
+
+    market_call = scan_call(
+        "UNIT 3",
+        fresh_reconstruction_unit_3
+    )
+
+    market = scan_resolve_result(
+        market_call,
+        "FRESH_RECONSTRUCTION_MARKET_SNAPSHOT"
+    )
+
+    if market is None:
+
+        return None, None
+
+    analysis_call = scan_call(
+        "UNIT 4",
+        fresh_reconstruction_unit_4
+    )
+
+    analysis = scan_resolve_result(
+        analysis_call,
+        "FRESH_RECONSTRUCTION_ANALYSIS_SNAPSHOT"
+    )
+
+    return market, analysis
+
+
+# ============================================================
+# SCAN 24 - UNIT 5 REGIME CLASSIFICATION
+# ============================================================
+
+def scan_unit_5(config, analysis):
+
+    call = scan_call(
+        "UNIT 5",
+        fresh_reconstruction_unit_5,
+        config,
+        analysis
+    )
+
+    return scan_resolve_result(
+        call,
+        "FRESH_RECONSTRUCTION_SIGNAL_CANDIDATE"
+    )
+
+
+# ============================================================
+# SCAN 25 - UNIT 6 EXECUTION QUALIFICATION
+# ============================================================
+
+def scan_unit_6(
+    config,
+    analysis,
+    candidate
+):
+
+    call = scan_call(
+        "UNIT 6",
+        fresh_reconstruction_unit_6,
+        config,
+        analysis,
+        candidate
+    )
+
+    return scan_resolve_result(
+        call,
+        "FRESH_RECONSTRUCTION_EXECUTION_CANDIDATE"
+    )
+
+
+# ============================================================
+# SCAN 26 - UNIT 7 POSITION SIZING
+# ============================================================
+
+def scan_unit_7(config, candidate):
+
+    call = scan_call(
+        "UNIT 7",
+        fresh_reconstruction_unit_7,
+        config,
+        candidate
+    )
+
+    return scan_resolve_result(
+        call,
+        "FRESH_RECONSTRUCTION_SIZING_CANDIDATE"
+    )
+
+
+# ============================================================
+# SCAN 27 - UNIT 8 ACCOUNT / CONFIGURATION
+#
+# RETAIN ENTRY MARGIN ACCEPTANCE
+# RETAIN SYMBOL SWITCHING
+# RETAIN EXISTING CONFIGURATION CONTROLLERS
+# ============================================================
+
+def scan_unit_8(
+    config,
+    sizing=None,
+    market=None
+):
+
+    call = scan_call(
+        "UNIT 8",
+        fresh_reconstruction_unit_8,
+        config,
+        sizing,
+        market
+    )
+
+    return scan_resolve_result(
+        call,
+        "FRESH_RECONSTRUCTION_UNIT_8_RESULT"
+    )
+
+
+# ============================================================
+# SCAN 28 - UNIT 9 ENTRY CONFIRMATION
+# ============================================================
+
+def scan_unit_9(config, account):
+
+    call = scan_call(
+        "UNIT 9",
+        fresh_reconstruction_unit_9,
+        config,
+        account
+    )
+
+    return scan_resolve_result(
+        call,
+        "FRESH_RECONSTRUCTION_UNIT_9_RESULT"
+    )
+
+
+# ============================================================
+# SCAN 29 - UNIT 10 EXECUTION READINESS
+# ============================================================
+
+def scan_unit_10(config, candidate):
+
+    call = scan_call(
+        "UNIT 10",
+        fresh_reconstruction_unit_10,
+        config,
+        candidate
+    )
+
+    return scan_resolve_result(
+        call,
+        "FRESH_RECONSTRUCTION_UNIT_10_RESULT"
+    )
+
+
+# ============================================================
+# SCAN 30 - UNIT 11 ORDER PAYLOAD
+# ============================================================
+
+def scan_unit_11(config, instruction):
+
+    call = scan_call(
+        "UNIT 11",
+        fresh_reconstruction_unit_11,
+        config,
+        instruction
+    )
+
+    return scan_resolve_result(
+        call,
+        "FRESH_RECONSTRUCTION_UNIT_11_RESULT"
+    )
+
+
+# ============================================================
+# SCAN 31 - UNFINISHED TRADING FAMILY
+#
+# AN EXCHANGE ACCOUNT MAY BE TEMPORARILY FLAT
+# DURING A HEDGE OR RECOVERY TRANSFER
+#
+# DO NOT MISTAKE THIS FOR A NEW E0 OPPORTUNITY
+# ============================================================
+
+def scan_unfinished_family(context):
+
+    for cycle in unit_14_account_cycles(context):
+
+        accounting = unit_14_cycle_accounting(
+            cycle["cycle_id"]
+        )
+
+        if accounting["pending_orders"]:
+
+            return True
+
+        if accounting["opposite_remaining"] > 0:
+
+            return True
+
+        if (
+            accounting["hedge_closed"]
+            > accounting["recovery_opened"]
+        ):
+
+            return True
+
+        if (
+            accounting["hedge_target"] > 0
+            and not cycle["recovery_completed"]
+        ):
+
+            return True
+
+        for order in unit_14_backup_orders(
+            cycle["cycle_id"]
+        ):
+
+            if order["status"] in UNIT14_PENDING:
+
+                return True
+
+    for lot in unit_13_account_lots(
+        context["account_id"]
+    ):
+
+        if lot["environment"] != context["environment"]:
+
+            continue
+
+        accounting = unit_13_lot_accounting(
+            lot["lot_id"]
+        )
+
+        if (
+            accounting["remaining_quantity"] > 0
+            or accounting["pending_orders"]
+        ):
+
+            return True
+
+    return False
+
+
+# ============================================================
+# SCAN 32 - NEW E0 EXECUTION PIPELINE
+#
+# THIS IS THE ONLY SCAN SECTION CONTROLLED
+# BY BOT_MODE RUN / PAUSE
+# ============================================================
+
+def scan_new_entry(
+    config,
+    context
+):
+
+    result = {
+        "status": "MONITORING",
+        "unit_5": None,
+        "unit_6": None,
+        "unit_7": None,
+        "unit_8": None,
+        "unit_9": None,
+        "unit_10": None,
+        "unit_11": None,
+        "unit_12": None,
+    }
+
+    market, analysis = (
+        scan_entry_market_analysis()
+    )
+
+    if market is None or analysis is None:
+
+        result["status"] = (
+            "MARKET_ANALYSIS_UNAVAILABLE"
+        )
+
+        return result
+
+    candidate = scan_unit_5(
+        config,
+        analysis
+    )
+
+    result["unit_5"] = candidate
+
+    if candidate is None:
+
+        result["status"] = "UNIT_5_UNAVAILABLE"
+
+        return result
+
+    qualified = scan_unit_6(
+        config,
+        analysis,
+        candidate
+    )
+
+    result["unit_6"] = qualified
+
+    if qualified is None:
+
+        result["status"] = "UNIT_6_UNAVAILABLE"
+
+        return result
+
+    sizing = scan_unit_7(
+        config,
+        qualified
+    )
+
+    result["unit_7"] = sizing
+
+    if sizing is None:
+
+        result["status"] = "UNIT_7_UNAVAILABLE"
+
+        return result
+
+    account = scan_unit_8(
+        config,
+        sizing,
+        market
+    )
+
+    result["unit_8"] = account
+
+    if account is None:
+
+        result["status"] = "UNIT_8_UNAVAILABLE"
+
+        return result
+
+    if not scan_entry_enabled(config):
+
+        result["status"] = "NEW_ENTRY_PAUSED"
+
+        return result
+
+    positions = scan_positions(context)
+
+    if positions:
+
+        result["status"] = (
+            "EXISTING_POSITION_MANAGEMENT"
+        )
+
+        return result
+
+    if scan_unfinished_family(context):
+
+        result["status"] = (
+            "EXISTING_TRADING_FAMILY"
+        )
+
+        return result
+
+    confirmation = scan_unit_9(
+        config,
+        account
+    )
+
+    result["unit_9"] = confirmation
+
+    if confirmation is None:
+
+        result["status"] = "UNIT_9_UNAVAILABLE"
+
+        return result
+
+    instruction = scan_unit_10(
+        config,
+        confirmation
+    )
+
+    result["unit_10"] = instruction
+
+    if instruction is None:
+
+        result["status"] = "UNIT_10_UNAVAILABLE"
+
+        return result
+
+    payload = scan_unit_11(
+        config,
+        instruction
+    )
+
+    result["unit_11"] = payload
+
+    if payload is None:
+
+        result["status"] = "UNIT_11_UNAVAILABLE"
+
+        return result
+
+    # Unit 12 remains the sole automated
+    # E0 order executor.
+
+    execution = scan_call(
+        "UNIT 12 EXECUTION",
+        fresh_reconstruction_unit_12,
+        config,
+        payload
+    )
+
+    result["unit_12"] = execution
+
+    if execution["ok"]:
+
+        value = execution["result"]
+
+        if isinstance(value, dict):
+
+            result["status"] = value.get(
+                "status",
+                "ENTRY_PIPELINE_COMPLETED"
+            )
+
+        else:
+
+            result["status"] = (
+                "ENTRY_PIPELINE_COMPLETED"
+            )
+
+    else:
+
+        result["status"] = "ENTRY_EXECUTION_ERROR"
+
+    return result
+
+
+# ============================================================
+# SCAN 33 - POSITION MANAGEMENT PIPELINE
+#
+# DOES NOT REQUIRE:
+#
+# QUALIFIED SIGNAL
+# STRUCTURE MODE
+# SCALP MODE
+# BREAKOUT MODE
+# BOT_MODE RUN
+# NEW ENTRY MARGIN ACCEPTANCE
+# ============================================================
+
+def scan_existing_positions(
+    config,
+    context
+):
+
+    result = {
+        "status": "MONITORING",
+        "positions": None,
+        "market_inputs": None,
+        "unit_13": None,
+        "unit_14": None,
+        "errors": [],
+    }
+
+    positions = scan_positions(context)
+
+    result["positions"] = positions
+
+    symbols = scan_required_symbols(
+        config,
+        context,
+        positions
+    )
+
+    market_inputs = scan_market_inputs(
+        symbols
+    )
+
+    result["market_inputs"] = market_inputs
+
+    result["errors"].extend(
+        market_inputs["errors"]
+    )
+
+    handover = scan_import_entries(
+        config,
+        context,
+        market_inputs["contracts"]
+    )
+
+    if not handover["ok"]:
+
+        result["errors"].append(handover)
+
+    # --------------------------------------------------------
+    # UNIT 13: TP1 / TP2 / TP3
+    # --------------------------------------------------------
+
+    tp_result = scan_call(
+        "UNIT 13 MANAGEMENT",
+        scan_manage_take_profits,
+        config,
+        context,
+        positions,
+        market_inputs
+    )
+
+    result["unit_13"] = tp_result
+
+    if not tp_result["ok"]:
+
+        result["errors"].append(tp_result)
+
+    # --------------------------------------------------------
+    # REFRESH EXCHANGE POSITIONS AFTER TP MANAGEMENT
+    # --------------------------------------------------------
+
+    positions = scan_positions(context)
+
+    # --------------------------------------------------------
+    # BALANCE READ IS INDEPENDENT
+    #
+    # FAILED BALANCE READ DOES NOT AUTOMATICALLY
+    # BLOCK CLOSING EXISTING POSITIONS
+    # --------------------------------------------------------
+
+    balance_call = scan_call(
+        "BALANCE",
+        scan_balance,
+        context
+    )
+
+    balance = (
+        balance_call["result"]
+        if balance_call["ok"]
+        else None
+    )
+
+    # --------------------------------------------------------
+    # UNIT 14: HEDGE / RECOVERY / BACKUPS
+    # --------------------------------------------------------
+
+    hedge_result = scan_manage_hedges(
+        config,
+        context,
+        positions,
+        market_inputs,
+        balance
+    )
+
+    result["unit_14"] = hedge_result
+
+    if not hedge_result["ok"]:
+
+        result["errors"].append(hedge_result)
+
+    result["status"] = (
+        "MANAGEMENT_WITH_ERRORS"
+        if result["errors"]
+        else "MANAGEMENT_COMPLETED"
+    )
+
+    return result
+
+
+# ============================================================
+# SCAN 34 - ONE COMPLETE CONTINUOUS SCAN
+# ============================================================
+
+def scan_one_cycle():
+
+    global SCAN_SEQUENCE
+
+    global SCAN_LAST_RESULT
+
+    started = time.monotonic()
+
+    with SCAN_LOCK:
+
+        SCAN_SEQUENCE += 1
+
+        result = {
+            "version": SCAN_VERSION,
+            "sequence": SCAN_SEQUENCE,
+            "status": "RUNNING",
+            "configuration": None,
+            "management": None,
+            "entry": None,
+            "reporting": None,
+            "errors": [],
+        }
+
+        # ----------------------------------------------------
+        # CONFIGURATION
+        # ----------------------------------------------------
+
+        config = scan_configuration()
+
+        result["configuration"] = {
+            "market_symbol": config.get("market_symbol"),
+            "order_symbol": config.get("order_symbol"),
+            "bot_mode": scan_bot_mode(config),
+            "environment": config.get(
+                "execution_environment"
+            ),
+        }
+
+        scan_log_change(
+            "BOT_MODE",
+            scan_bot_mode(config)
+        )
+
+        scan_log_change(
+            "ACTIVE MARKET SYMBOL",
+            config.get("market_symbol")
+        )
+
+        scan_log_change(
+            "ACTIVE ORDER SYMBOL",
+            config.get("order_symbol")
+        )
+
+        context = scan_account_context(
+            config
+        )
+
+        # ----------------------------------------------------
+        # REPORTING STARTS INDEPENDENTLY
+        # ----------------------------------------------------
+
+        result["reporting"] = scan_reporting(
+            config,
+            context
+        )
+
+        # ----------------------------------------------------
+        # RECONCILE CONFIRMED ENTRY ORDERS
+        # ----------------------------------------------------
+
+        reconciliation = scan_reconcile_entries(
+            context
+        )
+
+        if not reconciliation["ok"]:
+
+            result["errors"].append(
+                reconciliation
+            )
+
+        # ----------------------------------------------------
+        # EXISTING POSITION MANAGEMENT FIRST
+        # ----------------------------------------------------
+
+        management = scan_call(
+            "POSITION MANAGEMENT",
+            scan_existing_positions,
+            config,
+            context
+        )
+
+        result["management"] = management
+
+        if not management["ok"]:
+
+            result["errors"].append(
+                management
+            )
+
+        # ----------------------------------------------------
+        # NEW ENTRY PIPELINE
+        #
+        # CONFIGURATION PROCESSING REMAINS ACTIVE
+        # EVEN IF BOT_MODE = PAUSE
+        # ----------------------------------------------------
+
+        if management["ok"] and reconciliation["ok"]:
+
+            entry = scan_call(
+                "ENTRY PIPELINE",
+                scan_new_entry,
+                config,
+                context
+            )
+
+            result["entry"] = entry
+
+            if not entry["ok"]:
+
+                result["errors"].append(
+                    entry
+                )
+
+        else:
+
+            result["entry"] = {
+                "ok": False,
+                "status": "ACCOUNT_MANAGEMENT_UNRESOLVED",
+            }
+
+        # ----------------------------------------------------
+        # FINAL SCAN STATUS
+        # ----------------------------------------------------
+
+        result["elapsed_seconds"] = round(
+            time.monotonic() - started,
+            3
+        )
+
+        result["status"] = (
+            "COMPLETED_WITH_ERRORS"
+            if result["errors"]
+            else "COMPLETED"
+        )
+
+        result["continues"] = True
+
+        SCAN_LAST_RESULT = result
+
+        scan_log(
+            "SEQUENCE = " + str(SCAN_SEQUENCE)
+        )
+
+        scan_log(
+            "FINAL STATUS = " + result["status"]
+        )
+
+        scan_log(
+            "ELAPSED SECONDS = "
+            + str(result["elapsed_seconds"])
+        )
+
+        scan_log(
+            "CONTINUES = TRUE"
+        )
+
+        return result
+
+
+# ============================================================
+# SCAN 35 - CONTINUOUS SUPERVISOR
+#
+# NO GLOBAL VALIDATION PASS REQUIRED
+# NO STARTUP TEST CONTROLS TRADING
+# ============================================================
+
+def scan_forever():
+
+    global SCAN_RUNNING
+
+    with SCAN_LOCK:
+
+        if SCAN_RUNNING:
+
+            return
+
+        SCAN_RUNNING = True
+
+        SCAN_STOP_EVENT.clear()
+
+    scan_log(
+        "CONTINUOUS CONTROLLER " + SCAN_VERSION
+    )
+
+    scan_log(
+        "INTERVAL SECONDS = "
+        + str(SCAN_INTERVAL_SECONDS)
+    )
+
+    scan_log(
+        "INDEPENDENT POSITION MANAGEMENT = ENABLED"
+    )
+
+    scan_log(
+        "UNIT 13 TP1 TP2 TP3 = CONNECTED"
+    )
+
+    scan_log(
+        "UNIT 14 H1 H2 R1 R2 = CONNECTED"
+    )
+
+    scan_log(
+        "UNIT 14 B1 B2 B3 B4 B5 = CONNECTED"
+    )
+
+    scan_log(
+        "UNIT 15 REPORTING = CONNECTED"
+    )
+
+    scan_log(
+        "MANAGEMENT INDEPENDENT OF BOT_MODE"
+    )
+
+    try:
+
+        while not SCAN_STOP_EVENT.is_set():
+
+            started = time.monotonic()
+
+            try:
+
+                scan_one_cycle()
+
+            except Exception as exc:
+
+                scan_log(
+                    "SUPERVISOR ERROR = "
+                    + type(exc).__name__
+                    + ": "
+                    + str(exc)
+                )
+
+                traceback.print_exc()
+
+            elapsed = (
+                time.monotonic() - started
+            )
+
+            delay = max(
+                0.25,
+                SCAN_INTERVAL_SECONDS - elapsed
+            )
+
+            SCAN_STOP_EVENT.wait(delay)
+
+    finally:
+
+        SCAN_RUNNING = False
+
+        scan_log(
+            "CONTINUOUS CONTROLLER STOPPED"
+        )
+
+
+# ============================================================
+# SCAN 36 - CONTROLLED SHUTDOWN
+# ============================================================
+
+def scan_stop():
+
+    SCAN_STOP_EVENT.set()
+
+    return {
+        "status": "STOP_REQUESTED"
+    }
+
+
+# ============================================================
+# SCAN 37 - READ ONLY SUPERVISOR STATUS
+# ============================================================
+
+def scan_status():
+
+    return {
+        "version": SCAN_VERSION,
+        "running": SCAN_RUNNING,
+        "sequence": SCAN_SEQUENCE,
+        "interval_seconds": SCAN_INTERVAL_SECONDS,
+        "last_result": SCAN_LAST_RESULT,
+    }
+
+
+# ============================================================
+# SCAN 38 - FINAL CONTINUOUS SCAN INITIALIZATION
+#
+# DO NOT START THE BLOCKING LOOP BEFORE
+# THE MANUAL DEMO CONTROLLER IS DEFINED
+# ============================================================
+
+FRESH_CONTINUOUS_SCAN_READY = True
+
+FRESH_CONTINUOUS_SCAN_RESULT = {
+    "version": SCAN_VERSION,
+    "status": "INITIALIZED",
+    "supervisor_running": False,
+    "unit_13_connected": True,
+    "unit_14_connected": True,
+    "unit_15_connected": True,
+    "management_independent_of_bot_mode": True,
+}
+
+scan_log(
+    "CONTINUOUS SCAN INITIALIZED"
+)
+
+scan_log(
+    "AWAITING FINAL APPLICATION STARTUP"
+)
+
+
+# ============================================================
+# END COMPLETE CONTINUOUS SCAN V9
+# ============================================================
