@@ -35245,9 +35245,9 @@ def scan_manage_hedges(
         if position["symbol"] not in affected_symbols
     ]
 
-    with UNIT13_LOCK:
+        with UNIT13_LOCK:
 
-        return scan_call(
+        hedge_result = scan_call(
             "UNIT 14 MANAGEMENT",
             fresh_unit_14_hybrid_adapter,
             execution_config=config,
@@ -35255,9 +35255,20 @@ def scan_manage_hedges(
             positions=eligible_positions,
             contracts=market_inputs["contracts"],
             marks=market_inputs["marks"],
-            atr_values=market_inputs["atr_values"],
-            balance=balance
+            atr_values=market_inputs["atr_values"]
         )
+
+        monitoring_result = scan_call(
+            "UNIT14_MONITORING",
+            scan_unit14_monitoring,
+            context,
+            market_inputs["marks"],
+            market_inputs["atr_values"]
+        )
+
+        hedge_result["monitoring"] = monitoring_result
+
+        return hedge_result
 
 
 # ============================================================
