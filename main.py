@@ -1348,10 +1348,16 @@ def unit_4_publish_tuning(config):
 # 4.5 COMPLETE MARKET ANALYSIS
 # ============================================================
 
-def fresh_reconstruction_unit_4():
+def fresh_reconstruction_unit_4(
+    config=None,
+    market=None
+):
 
-    config = FRESH_RECONSTRUCTION_CONFIG
-    market = FRESH_RECONSTRUCTION_MARKET_SNAPSHOT
+    if config is None:
+        config = FRESH_RECONSTRUCTION_CONFIG
+
+    if market is None:
+        market = fresh_reconstruction_unit_3()
 
     t = UNIT_4_V5_TUNING
 
