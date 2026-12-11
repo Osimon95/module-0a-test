@@ -17786,6 +17786,1811 @@ def unit_13_virtual_confirmed_transactions(
 
 # ============================================================
 # COMPLETE UNIT 13 V10
+# PART 4 OF 5
+# INDEPENDENT TP1 / TP2 EXECUTION
+# INDEPENDENT BE / TP3 HANDOVER
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 13.49 INDEPENDENT TP CONFIGURATION
+# ============================================================
+
+def unit_13_virtual_tp_config(
+    leverage,
+    quantity_step,
+    minimum_quantity,
+    price_step,
+    tp1_floor,
+    tp2_floor,
+    taker_fee,
+):
+
+    D = unit_13_virtual_decimal
+
+    config = {
+
+        "leverage":
+            D(leverage),
+
+        "quantity_step":
+            D(quantity_step),
+
+        "minimum_quantity":
+            D(minimum_quantity),
+
+        "price_step":
+            D(price_step),
+
+        "tp1_floor":
+            D(tp1_floor),
+
+        "tp2_floor":
+            D(tp2_floor),
+
+        "taker_fee":
+            D(taker_fee),
+
+        "tp1_percentage":
+            D("10"),
+
+        "tp2_percentage":
+            D("20"),
+
+        "tp3_percentage":
+            D("70"),
+    }
+
+    for key in (
+
+        "leverage",
+
+        "quantity_step",
+
+        "minimum_quantity",
+
+        "price_step",
+
+    ):
+
+        if config[key] <= 0:
+
+            raise ValueError(
+                "INVALID VIRTUAL TP CONFIG: "
+                + key
+            )
+
+    if (
+
+        config["tp1_floor"] < 0
+
+        or config["tp2_floor"] < 0
+
+        or config["taker_fee"] < 0
+
+    ):
+
+        raise ValueError(
+            "INVALID VIRTUAL TP FLOOR OR FEE"
+        )
+
+    return config
+
+
+# ============================================================
+# 13.50 READ ALL INDEPENDENT TP TARGETS
+# ============================================================
+
+def unit_13_virtual_targets(
+    virtual_id,
+):
+
+    db = unit_13_virtual_db()
+
+    try:
+
+        rows = db.execute("""
+
+            SELECT *
+
+            FROM virtual_tp_targets
+
+            WHERE virtual_id = ?
+
+            ORDER BY stage
+
+        """, (
+
+            virtual_id,
+
+        )).fetchall()
+
+        return {
+
+            row["stage"]: dict(row)
+
+            for row in rows
+        }
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 13.51 ATOMIC INDEPENDENT TP ALLOCATION
+#
+# ALLOCATION BASED ON INDIVIDUAL CONFIRMED QUANTITY
+# NEVER EXCHANGE CUMULATIVE OPEN QUANTITY
+#
+# ALL THREE TARGETS WRITTEN IN ONE TRANSACTION
+# ============================================================
+
+def unit_13_virtual_prepare_targets(
+    virtual_id,
+    config,
+):
+
+    D = unit_13_virtual_decimal
+
+    db = unit_13_virtual_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        position = unit_13_virtual_read_from_db(
+
+            db,
+
+            virtual_id,
+        )
+
+        if position is None:
+
+            raise RuntimeError(
+                "VIRTUAL POSITION NOT FOUND"
+            )
+
+        if not position["accounting_valid"]:
+
+            raise RuntimeError(
+                "INVALID VIRTUAL ACCOUNTING"
+            )
+
+        if not position["opening_complete"]:
+
+            db.execute("COMMIT")
+
+            return {
+
+                "status":
+                    "OPENING_RECONCILIATION_PENDING",
+
+                "virtual_id":
+                    virtual_id,
+            }
+
+        if position["status"] != "ACTIVE":
+
+            db.execute("COMMIT")
+
+            return {
+
+                "status":
+                    "VIRTUAL_POSITION_INACTIVE",
+
+                "virtual_id":
+                    virtual_id,
+            }
+
+        entry = position["entry_price"]
+
+        opened = position["confirmed_opened"]
+
+        if entry is None or opened <= 0:
+
+            raise RuntimeError(
+                "INVALID CONFIRMED OPENING DETAILS"
+            )
+
+        existing_rows = db.execute("""
+
+            SELECT *
+
+            FROM virtual_tp_targets
+
+            WHERE virtual_id = ?
+
+        """, (
+
+            virtual_id,
+
+        )).fetchall()
+
+        existing = {
+
+            row["stage"]: dict(row)
+
+            for row in existing_rows
+        }
+
+        frozen = any(
+
+            row["activated"]
+
+            or row["completed"]
+
+            for row in existing_rows
+        )
+
+        if frozen:
+
+            if set(existing) != {
+
+                "TP1",
+
+                "TP2",
+
+                "TP3",
+
+            }:
+
+                raise RuntimeError(
+                    "INCOMPLETE FROZEN TP ALLOCATION"
+                )
+
+            db.execute("COMMIT")
+
+            return {
+
+                "status":
+                    "TARGETS_PRESERVED",
+
+                "virtual_id":
+                    virtual_id,
+
+                "targets":
+                    existing,
+            }
+
+        quantity_step = config[
+            "quantity_step"
+        ]
+
+        minimum_quantity = config[
+            "minimum_quantity"
+        ]
+
+        allocation_base = position[
+            "remaining_quantity"
+        ]
+
+        executable_base = unit_13_floor(
+
+            allocation_base,
+
+            quantity_step,
+        )
+
+        if executable_base < minimum_quantity:
+
+            db.execute("COMMIT")
+
+            return {
+
+                "status":
+                    "BELOW_EXECUTABLE_MINIMUM",
+
+                "virtual_id":
+                    virtual_id,
+
+                "remaining_quantity":
+                    allocation_base,
+            }
+
+        tp1_qty, tp2_qty, tp3_qty = (
+
+            unit_13_v4_allocation(
+
+                executable_base,
+
+                quantity_step,
+
+                config["tp1_percentage"],
+
+                config["tp2_percentage"],
+
+                minimum_quantity,
+            )
+        )
+
+        tp1_price, tp2_price = (
+
+            unit_13_v4_targets(
+
+                entry,
+
+                config["leverage"],
+
+                position["position_side"],
+
+                config["price_step"],
+
+                config["tp1_floor"],
+
+                config["tp2_floor"],
+
+                config["taker_fee"],
+            )
+        )
+
+        if tp1_price <= 0 or tp2_price <= 0:
+
+            raise RuntimeError(
+                "INVALID CALCULATED TP PRICE"
+            )
+
+        allocations = (
+
+            (
+                "TP1",
+                tp1_qty,
+                tp1_price,
+            ),
+
+            (
+                "TP2",
+                tp2_qty,
+                tp2_price,
+            ),
+
+            (
+                "TP3",
+                tp3_qty,
+                None,
+            ),
+        )
+
+        total_allocated = sum(
+
+            (
+                D(item[1])
+
+                for item in allocations
+            ),
+
+            D("0"),
+        )
+
+        if total_allocated > allocation_base:
+
+            raise RuntimeError(
+                "INDEPENDENT TP ALLOCATION EXCEEDED"
+            )
+
+        now = unit_13_virtual_now()
+
+        for stage, quantity, price in allocations:
+
+            db.execute("""
+
+                INSERT INTO virtual_tp_targets (
+
+                    virtual_id,
+
+                    stage,
+
+                    target_quantity,
+
+                    target_price,
+
+                    activated,
+
+                    completed,
+
+                    updated_at
+                )
+
+                VALUES (?, ?, ?, ?, 0, 0, ?)
+
+                ON CONFLICT (
+
+                    virtual_id,
+
+                    stage
+                )
+
+                DO UPDATE SET
+
+                    target_quantity =
+                        excluded.target_quantity,
+
+                    target_price =
+                        excluded.target_price,
+
+                    updated_at =
+                        excluded.updated_at
+
+            """, (
+
+                virtual_id,
+
+                stage,
+
+                unit_13_virtual_amount(
+                    quantity
+                ),
+
+                (
+                    unit_13_virtual_amount(price)
+
+                    if price is not None
+
+                    else None
+                ),
+
+                now,
+            ))
+
+        db.execute("COMMIT")
+
+    except Exception:
+
+        if db.in_transaction:
+
+            db.execute("ROLLBACK")
+
+        raise
+
+    finally:
+
+        db.close()
+
+    return {
+
+        "status":
+            "TARGETS_READY",
+
+        "virtual_id":
+            virtual_id,
+
+        "targets":
+
+            unit_13_virtual_targets(
+                virtual_id
+            ),
+    }
+
+
+# ============================================================
+# 13.52 INDEPENDENT TP STAGE STATUS
+# CONFIRMED EXECUTION ONLY
+# ============================================================
+
+def unit_13_virtual_stage_status(
+    virtual_id,
+    stage,
+):
+
+    D = unit_13_virtual_decimal
+
+    stage = str(stage).upper()
+
+    position = unit_13_virtual_position(
+        virtual_id
+    )
+
+    target = unit_13_virtual_target_get(
+
+        virtual_id,
+
+        stage,
+    )
+
+    if position is None or target is None:
+
+        return {
+
+            "stage":
+                stage,
+
+            "status":
+                "TARGET_UNAVAILABLE",
+
+            "completed":
+                False,
+
+            "applicable":
+                False,
+        }
+
+    planned = D(
+        target["target_quantity"]
+    )
+
+    confirmed = position[
+        "confirmed_by_action"
+    ].get(
+
+        stage,
+
+        D("0"),
+    )
+
+    unresolved = position[
+        "unresolved_by_action"
+    ].get(
+
+        stage,
+
+        D("0"),
+    )
+
+    outstanding = max(
+
+        D("0"),
+
+        planned - confirmed - unresolved,
+    )
+
+    applicable = planned > 0
+
+    completed = (
+
+        applicable
+
+        and confirmed >= planned
+
+        and unresolved == 0
+    )
+
+    if completed:
+
+        status = "COMPLETED"
+
+    elif not applicable:
+
+        status = "NOT_ALLOCATED"
+
+    elif unresolved > 0:
+
+        status = "RECONCILIATION_PENDING"
+
+    elif target["activated"]:
+
+        status = "ACTIVATED"
+
+    else:
+
+        status = "AWAITING_TARGET"
+
+    return {
+
+        "virtual_id":
+            virtual_id,
+
+        "stage":
+            stage,
+
+        "status":
+            status,
+
+        "applicable":
+            applicable,
+
+        "activated":
+            bool(target["activated"]),
+
+        "completed":
+            completed,
+
+        "planned_quantity":
+            planned,
+
+        "confirmed_quantity":
+            confirmed,
+
+        "unresolved_quantity":
+            unresolved,
+
+        "outstanding_quantity":
+            outstanding,
+
+        "target_price":
+
+            D(target["target_price"])
+
+            if target["target_price"] is not None
+
+            else None,
+    }
+
+
+# ============================================================
+# 13.53 INDEPENDENT TP TARGET ACTIVATION
+# EXECUTE AT TARGET OR BEYOND TARGET
+# NO FRESH CROSSING REQUIREMENT
+# ============================================================
+
+def unit_13_virtual_check_activation(
+    virtual_id,
+    stage,
+    mark,
+):
+
+    D = unit_13_virtual_decimal
+
+    mark = D(mark)
+
+    position = unit_13_virtual_position(
+        virtual_id
+    )
+
+    target = unit_13_virtual_target_get(
+
+        virtual_id,
+
+        stage,
+    )
+
+    if position is None or target is None:
+
+        return False
+
+    if D(target["target_quantity"]) <= 0:
+
+        return False
+
+    if target["completed"]:
+
+        return False
+
+    if target["activated"]:
+
+        return True
+
+    if target["target_price"] is None:
+
+        return False
+
+    reached = unit_13_target_reached(
+
+        position["position_side"],
+
+        mark,
+
+        D(target["target_price"]),
+    )
+
+    if reached:
+
+        unit_13_virtual_activate_target(
+
+            virtual_id,
+
+            stage,
+        )
+
+        return True
+
+    return False
+
+
+# ============================================================
+# 13.54 INDEPENDENT TP1 / TP2 DIRECT EXECUTION
+#
+# NO AVAILABLE BALANCE CONDITION
+# NO ENTRY MARGIN CONDITION
+# NO BOT_MODE CONDITION
+# NO GLOBAL PENDING ORDER CONDITION
+# ============================================================
+
+def unit_13_virtual_execute_tp_stage(
+    virtual_id,
+    stage,
+    mark,
+    config,
+):
+
+    D = unit_13_virtual_decimal
+
+    stage = str(stage).upper()
+
+    if stage not in ("TP1", "TP2"):
+
+        raise ValueError(
+            "UNIT 13 EXECUTES TP1 AND TP2 ONLY"
+        )
+
+    position = unit_13_virtual_position(
+        virtual_id
+    )
+
+    if position is None:
+
+        return {
+
+            "status":
+                "VIRTUAL_POSITION_NOT_FOUND",
+        }
+
+    if position["status"] != "ACTIVE":
+
+        return {
+
+            "status":
+                "VIRTUAL_POSITION_INACTIVE",
+        }
+
+    state = unit_13_virtual_stage_status(
+
+        virtual_id,
+
+        stage,
+    )
+
+    if not state["applicable"]:
+
+        return state
+
+    if state["completed"]:
+
+        unit_13_virtual_complete_target(
+
+            virtual_id,
+
+            stage,
+        )
+
+        return state
+
+    if not unit_13_virtual_check_activation(
+
+        virtual_id,
+
+        stage,
+
+        mark,
+
+    ):
+
+        return state
+
+    # TP1 must actually complete before TP2.
+    # TP2 activation remains persistent if
+    # its price has already been reached.
+
+    if stage == "TP2":
+
+        tp1 = unit_13_virtual_stage_status(
+
+            virtual_id,
+
+            "TP1",
+        )
+
+        if not tp1["completed"]:
+
+            return {
+
+                "virtual_id":
+                    virtual_id,
+
+                "stage":
+                    stage,
+
+                "status":
+                    "AWAITING_INDIVIDUAL_TP1",
+
+                "activated":
+                    True,
+            }
+
+    state = unit_13_virtual_stage_status(
+
+        virtual_id,
+
+        stage,
+    )
+
+    position = unit_13_virtual_position(
+        virtual_id
+    )
+
+    executable = min(
+
+        state["outstanding_quantity"],
+
+        position["available_close_quantity"],
+    )
+
+    executable = unit_13_floor(
+
+        executable,
+
+        config["quantity_step"],
+    )
+
+    if executable < config["minimum_quantity"]:
+
+        return {
+
+            "virtual_id":
+                virtual_id,
+
+            "stage":
+                stage,
+
+            "status":
+                "NO_EXECUTABLE_STAGE_QUANTITY",
+
+            "outstanding_quantity":
+                state["outstanding_quantity"],
+
+            "unresolved_quantity":
+                state["unresolved_quantity"],
+        }
+
+    result = unit_13_virtual_execute_close(
+
+        virtual_id,
+
+        stage,
+
+        executable,
+
+        config["quantity_step"],
+
+        config["minimum_quantity"],
+    )
+
+    print(
+
+        "UNIT 13 V10 INDEPENDENT TP EXECUTION =",
+
+        {
+
+            "virtual_id":
+                virtual_id,
+
+            "entry_stage":
+                position["entry_stage"],
+
+            "action":
+                stage,
+
+            "quantity":
+                str(executable),
+
+            "result":
+                result,
+        },
+
+        flush=True,
+    )
+
+    return result
+
+
+# ============================================================
+# 13.55 INDEPENDENT BREAK-EVEN PRICE
+#
+# PRESERVE REMAINING POSITION CAPITAL
+# INCLUDE ESTIMATED ROUND-TRIP TAKER FEES
+# FEE INPUT IS PERCENTAGE PER SIDE
+# ============================================================
+
+def unit_13_virtual_break_even_price(
+    entry,
+    side,
+    price_step,
+    taker_fee,
+):
+
+    D = unit_13_virtual_decimal
+
+    entry = D(entry)
+
+    step = D(price_step)
+
+    fee = D(taker_fee) / D("100")
+
+    side = str(side).upper()
+
+    if entry <= 0 or step <= 0:
+
+        raise ValueError(
+            "INVALID BREAK EVEN INPUT"
+        )
+
+    if fee < 0 or fee >= 1:
+
+        raise ValueError(
+            "INVALID BREAK EVEN FEE"
+        )
+
+    if side == "LONG":
+
+        raw = (
+
+            entry
+
+            * (D("1") + fee)
+
+            / (D("1") - fee)
+        )
+
+        result = (
+
+            raw / step
+
+        ).to_integral_value(
+
+            rounding=ROUND_UP
+
+        ) * step
+
+    elif side == "SHORT":
+
+        raw = (
+
+            entry
+
+            * (D("1") - fee)
+
+            / (D("1") + fee)
+        )
+
+        result = (
+
+            raw / step
+
+        ).to_integral_value(
+
+            rounding=ROUND_DOWN
+
+        ) * step
+
+    else:
+
+        raise ValueError(
+            "INVALID BREAK EVEN SIDE"
+        )
+
+    return result
+
+
+# ============================================================
+# 13.56 INDEPENDENT BREAK-EVEN ARMING
+# AFTER CONFIRMED TP1
+# UNIT 14 EXECUTION HANDOVER
+# ============================================================
+
+def unit_13_virtual_arm_break_even(
+    virtual_id,
+    config,
+):
+
+    position = unit_13_virtual_position(
+        virtual_id
+    )
+
+    if position is None:
+
+        return None
+
+    tp1 = unit_13_virtual_stage_status(
+
+        virtual_id,
+
+        "TP1",
+    )
+
+    if not tp1["completed"]:
+
+        return None
+
+    if position["remaining_quantity"] <= 0:
+
+        return None
+
+    previous = unit_13_virtual_state_get(
+
+        virtual_id,
+
+        "BREAK_EVEN_STATE",
+    )
+
+    if previous is not None:
+
+        return previous
+
+    price = unit_13_virtual_break_even_price(
+
+        position["entry_price"],
+
+        position["position_side"],
+
+        config["price_step"],
+
+        config["taker_fee"],
+    )
+
+    state = {
+
+        "virtual_id":
+            virtual_id,
+
+        "entry_stage":
+            position["entry_stage"],
+
+        "armed":
+            True,
+
+        "triggered":
+            False,
+
+        "completed":
+            False,
+
+        "break_even_price":
+            str(price),
+
+        "armed_at":
+            unit_13_virtual_now(),
+    }
+
+    unit_13_virtual_state_set(
+
+        virtual_id,
+
+        "BREAK_EVEN_STATE",
+
+        state,
+    )
+
+    return state
+
+
+# ============================================================
+# 13.57 INDEPENDENT TP3 ARMING
+# AFTER CONFIRMED TP1 AND TP2
+# UNIT 14 DYNAMIC TRAILING EXECUTION
+# ============================================================
+
+def unit_13_virtual_arm_tp3(
+    virtual_id,
+    mark,
+    config,
+):
+
+    D = unit_13_virtual_decimal
+
+    position = unit_13_virtual_position(
+        virtual_id
+    )
+
+    if position is None:
+
+        return None
+
+    if position["remaining_quantity"] <= 0:
+
+        return None
+
+    tp1 = unit_13_virtual_stage_status(
+
+        virtual_id,
+
+        "TP1",
+    )
+
+    tp2 = unit_13_virtual_stage_status(
+
+        virtual_id,
+
+        "TP2",
+    )
+
+    tp3 = unit_13_virtual_stage_status(
+
+        virtual_id,
+
+        "TP3",
+    )
+
+    if not tp1["completed"]:
+
+        return None
+
+    if not tp2["completed"]:
+
+        return None
+
+    if not tp3["applicable"]:
+
+        return None
+
+    if tp3["completed"]:
+
+        return None
+
+    previous = unit_13_virtual_state_get(
+
+        virtual_id,
+
+        "TP3_STATE",
+    )
+
+    if previous is not None:
+
+        return previous
+
+    mark = D(mark)
+
+    if mark <= 0:
+
+        raise ValueError(
+            "INVALID TP3 ARMING PRICE"
+        )
+
+    # TP3 target is activated for the
+    # Unit 14 trailing executor.
+    # Activation alone does not submit
+    # an immediate market close.
+
+    unit_13_virtual_activate_target(
+
+        virtual_id,
+
+        "TP3",
+    )
+
+    state = {
+
+        "virtual_id":
+            virtual_id,
+
+        "entry_stage":
+            position["entry_stage"],
+
+        "armed":
+            True,
+
+        "triggered":
+            False,
+
+        "completed":
+            False,
+
+        "entry_price":
+            str(position["entry_price"]),
+
+        "initial_mark":
+            str(mark),
+
+        "favorable_peak":
+            str(mark),
+
+        "armed_quantity":
+
+            str(
+
+                min(
+
+                    position["remaining_quantity"],
+
+                    tp3["outstanding_quantity"],
+                )
+            ),
+
+        "armed_at":
+            unit_13_virtual_now(),
+
+        "execution_owner":
+            "UNIT14_V7",
+
+        "mode":
+            "DYNAMIC_TRAILING_PROFIT",
+    }
+
+    unit_13_virtual_state_set(
+
+        virtual_id,
+
+        "TP3_STATE",
+
+        state,
+    )
+
+    return state
+
+
+# ============================================================
+# 13.58 INDEPENDENT PROFIT MANAGEMENT HANDOVER
+#
+# ONE HANDOVER PER VIRTUAL POSITION
+# NO AGGREGATE SIDE-ONLY HANDOVER
+# ============================================================
+
+def unit_13_virtual_profit_handover(
+    virtual_id,
+):
+
+    position = unit_13_virtual_position(
+        virtual_id
+    )
+
+    if position is None:
+
+        return None
+
+    tp1 = unit_13_virtual_stage_status(
+
+        virtual_id,
+
+        "TP1",
+    )
+
+    tp2 = unit_13_virtual_stage_status(
+
+        virtual_id,
+
+        "TP2",
+    )
+
+    tp3 = unit_13_virtual_stage_status(
+
+        virtual_id,
+
+        "TP3",
+    )
+
+    be_state = unit_13_virtual_state_get(
+
+        virtual_id,
+
+        "BREAK_EVEN_STATE",
+
+        {},
+    )
+
+    tp3_state = unit_13_virtual_state_get(
+
+        virtual_id,
+
+        "TP3_STATE",
+
+        {},
+    )
+
+    remaining = position[
+        "remaining_quantity"
+    ]
+
+    return {
+
+        "virtual_id":
+            virtual_id,
+
+        "cycle_id":
+            virtual_id,
+
+        "parent_cycle_id":
+            position["parent_cycle_id"],
+
+        "entry_stage":
+            position["entry_stage"],
+
+        "symbol":
+            position["symbol"],
+
+        "position_side":
+            position["position_side"],
+
+        "entry_price":
+            position["entry_price"],
+
+        "original_quantity":
+            position["confirmed_opened"],
+
+        "remaining_quantity":
+            remaining,
+
+        "available_close_quantity":
+            position["available_close_quantity"],
+
+        "unresolved_quantity":
+            position["unresolved_quantity"],
+
+        "opening_complete":
+            bool(position["opening_complete"]),
+
+        "accounting_valid":
+            position["accounting_valid"],
+
+        "tp1":
+            tp1,
+
+        "tp2":
+            tp2,
+
+        "tp3":
+            tp3,
+
+        "tp1_completed":
+            tp1["completed"],
+
+        "tp2_completed":
+            tp2["completed"],
+
+        "break_even_armed":
+
+            bool(
+
+                be_state.get("armed")
+
+                and not be_state.get("completed")
+
+                and remaining > 0
+            ),
+
+        "break_even_price":
+            be_state.get("break_even_price"),
+
+        "break_even_state":
+            be_state,
+
+        "tp3_armed":
+
+            bool(
+
+                tp3_state.get("armed")
+
+                and not tp3_state.get("completed")
+
+                and remaining > 0
+            ),
+
+        "tp3_state":
+            tp3_state,
+
+        "status":
+            position["status"],
+    }
+
+
+# ============================================================
+# 13.59 INDEPENDENT PROFIT POSITION MANAGER
+#
+# TP1 -> BREAK EVEN
+# TP2 -> DYNAMIC TP3
+#
+# EACH E0 / B1 / B2 / B3 / B4 / B5
+# HAS ITS OWN LIFECYCLE
+# ============================================================
+
+def unit_13_virtual_manage_position(
+    virtual_id,
+    mark,
+    config,
+):
+
+    position = unit_13_virtual_position(
+        virtual_id
+    )
+
+    if position is None:
+
+        return {
+
+            "virtual_id":
+                virtual_id,
+
+            "status":
+                "POSITION_NOT_FOUND",
+        }
+
+    if not position["accounting_valid"]:
+
+        return {
+
+            "virtual_id":
+                virtual_id,
+
+            "status":
+                "ACCOUNTING_ERROR",
+        }
+
+    if position["remaining_quantity"] <= 0:
+
+        unit_13_virtual_finalize(
+            virtual_id
+        )
+
+        return unit_13_virtual_profit_handover(
+            virtual_id
+        )
+
+    prepared = unit_13_virtual_prepare_targets(
+
+        virtual_id,
+
+        config,
+    )
+
+    if prepared["status"] not in (
+
+        "TARGETS_READY",
+
+        "TARGETS_PRESERVED",
+
+    ):
+
+        return prepared
+
+    # Capture both reached targets.
+    # TP2 remains activated even when
+    # TP1 reconciliation is incomplete.
+
+    unit_13_virtual_check_activation(
+
+        virtual_id,
+
+        "TP1",
+
+        mark,
+    )
+
+    unit_13_virtual_check_activation(
+
+        virtual_id,
+
+        "TP2",
+
+        mark,
+    )
+
+    tp1_result = (
+
+        unit_13_virtual_execute_tp_stage(
+
+            virtual_id,
+
+            "TP1",
+
+            mark,
+
+            config,
+        )
+    )
+
+    unit_13_virtual_arm_break_even(
+
+        virtual_id,
+
+        config,
+    )
+
+    tp2_result = (
+
+        unit_13_virtual_execute_tp_stage(
+
+            virtual_id,
+
+            "TP2",
+
+            mark,
+
+            config,
+        )
+    )
+
+    unit_13_virtual_arm_tp3(
+
+        virtual_id,
+
+        mark,
+
+        config,
+    )
+
+    unit_13_virtual_finalize(
+        virtual_id
+    )
+
+    result = unit_13_virtual_profit_handover(
+        virtual_id
+    )
+
+    result.update({
+
+        "mark":
+            unit_13_virtual_decimal(mark),
+
+        "tp1_execution":
+            tp1_result,
+
+        "tp2_execution":
+            tp2_result,
+    })
+
+    return result
+
+
+# ============================================================
+# 13.60 INDEPENDENT ACTIVE POSITION MANAGEMENT
+# EACH POSITION SELECTED BY VIRTUAL ID
+# ============================================================
+
+def unit_13_virtual_manage_all(
+    symbol,
+    mark,
+    config,
+):
+
+    symbol = str(symbol).upper()
+
+    reconciliation = (
+
+        unit_13_virtual_reconcile_pending(
+
+            symbol=symbol,
+        )
+    )
+
+    positions = (
+
+        unit_13_virtual_active_positions(
+
+            symbol=symbol,
+        )
+    )
+
+    results = []
+
+    for position in positions:
+
+        virtual_id = position["virtual_id"]
+
+        try:
+
+            result = (
+
+                unit_13_virtual_manage_position(
+
+                    virtual_id,
+
+                    mark,
+
+                    config,
+                )
+            )
+
+            results.append(result)
+
+        except Exception as exc:
+
+            results.append({
+
+                "virtual_id":
+                    virtual_id,
+
+                "entry_stage":
+                    position["entry_stage"],
+
+                "symbol":
+                    position["symbol"],
+
+                "position_side":
+                    position["position_side"],
+
+                "status":
+                    "POSITION_MANAGEMENT_ERROR",
+
+                "error":
+                    str(exc),
+            })
+
+            print(
+
+                "UNIT 13 V10 POSITION ERROR =",
+
+                virtual_id,
+
+                str(exc),
+
+                flush=True,
+            )
+
+    return {
+
+        "version":
+            "V10",
+
+        "symbol":
+            symbol,
+
+        "position_accounting":
+            "INDEPENDENT_VIRTUAL",
+
+        "active_position_count":
+            len(positions),
+
+        "reconciliation":
+            reconciliation,
+
+        "positions":
+            results,
+    }
+
+
+# ============================================================
+# 13.61 ALL INDEPENDENT PROFIT HANDOVERS
+# UNIT 14 V7 CONSUMER INTERFACE
+# ============================================================
+
+def unit_13_virtual_all_handovers(
+    symbol=None,
+    side=None,
+):
+
+    positions = (
+
+        unit_13_virtual_active_positions(
+
+            symbol=symbol,
+
+            side=side,
+        )
+    )
+
+    handovers = []
+
+    for position in positions:
+
+        result = (
+
+            unit_13_virtual_profit_handover(
+
+                position["virtual_id"]
+            )
+        )
+
+        if result is not None:
+
+            handovers.append(result)
+
+    return handovers
+
+
+# ============================================================
+# 13.62 INDEPENDENT PROFIT MANAGEMENT REPORT
+# ============================================================
+
+def unit_13_virtual_print_result(
+    result,
+):
+
+    print(
+
+        "UNIT 13 VERSION = V10",
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 13 POSITION ACCOUNTING = "
+        "INDEPENDENT_VIRTUAL",
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 13 ACTIVE VIRTUAL POSITIONS =",
+
+        result.get("active_position_count", 0),
+
+        flush=True,
+    )
+
+    for position in result.get(
+        "positions",
+        [],
+    ):
+
+        print(
+
+            "UNIT 13 VIRTUAL POSITION =",
+
+            position.get("virtual_id"),
+
+            flush=True,
+        )
+
+        fields = (
+
+            "entry_stage",
+
+            "symbol",
+
+            "position_side",
+
+            "entry_price",
+
+            "original_quantity",
+
+            "remaining_quantity",
+
+            "available_close_quantity",
+
+            "unresolved_quantity",
+
+            "tp1_completed",
+
+            "tp2_completed",
+
+            "break_even_armed",
+
+            "break_even_price",
+
+            "tp3_armed",
+
+            "status",
+        )
+
+        for field in fields:
+
+            print(
+
+                "UNIT 13",
+
+                field.upper(),
+
+                "=",
+
+                position.get(field),
+
+                flush=True,
+            )
+
+        for stage in ("tp1", "tp2", "tp3"):
+
+            details = position.get(
+                stage,
+                {},
+            )
+
+            print(
+
+                "UNIT 13",
+
+                stage.upper(),
+
+                "DETAILS =",
+
+                details,
+
+                flush=True,
+            )
+
+    return result
+
+
+# ============================================================
+# END COMPLETE UNIT 13 V10
+# PART 4 OF 5
+# NEXT: MAIN EXECUTION / INTEGRATION / VALIDATION
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# COMPLETE UNIT 13 V10
 # PART 5 OF 5
 # MAIN EXECUTION CONTROLLER
 # COMPATIBILITY / INTEGRATION / VALIDATION
