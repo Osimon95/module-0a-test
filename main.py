@@ -17786,6 +17786,2163 @@ def unit_13_virtual_confirmed_transactions(
 
 # ============================================================
 # COMPLETE UNIT 13 V10
+# PART 5 OF 5
+# MAIN EXECUTION CONTROLLER
+# COMPATIBILITY / INTEGRATION / VALIDATION
+# ZERO INDENTATION
+# ============================================================
+
+import threading
+import tempfile
+
+
+# ============================================================
+# 13.63 SHARED EXECUTION COORDINATION
+# ============================================================
+
+UNIT13_V10_EXECUTION_LOCK = threading.RLock()
+
+UNIT13_V10_VALIDATION_PASSED = False
+
+UNIT13_V10_INTEGRATION_READY = False
+
+
+# ============================================================
+# 13.64 ORIGINAL EXCHANGE CYCLE IDENTITY
+# PRESERVED FOR UNIT 14 COMPATIBILITY
+# NOT USED FOR INDIVIDUAL BACKUP TP ALLOCATION
+# ============================================================
+
+def unit_13_cycle_id(position):
+
+    symbol = str(
+        position.get("symbol") or ""
+    ).upper()
+
+    side = str(
+        position.get("side") or ""
+    ).upper()
+
+    position_id = str(
+        position.get("id") or ""
+    )
+
+    opened_at = str(
+
+        position.get("createdTime")
+
+        or position.get("openTime")
+
+        or ""
+
+    )
+
+    identity = (
+
+        symbol
+
+        + ":"
+
+        + side
+
+        + ":"
+
+        + position_id
+
+        + ":"
+
+        + opened_at
+
+    )
+
+    return hashlib.sha256(
+
+        identity.encode("utf-8")
+
+    ).hexdigest()[:32]
+
+
+# ============================================================
+# 13.65 ORIGINAL CONFIGURATION HANDOVER
+# NO NEW RENDER VARIABLES
+# ============================================================
+
+def unit_13_virtual_resolve_config(
+    config,
+    exchange_position,
+):
+
+    strategy = config.get(
+        "strategy",
+        {},
+    )
+
+    precision = config.get(
+        "market_precision",
+        {},
+    )
+
+    resolved = unit_13_virtual_tp_config(
+
+        leverage=exchange_position["leverage"],
+
+        quantity_step=precision["quantity_step"],
+
+        minimum_quantity=precision["minimum_quantity"],
+
+        price_step=precision["price_step"],
+
+        tp1_floor=strategy.get(
+            "tp1_net_roi_floor_percent",
+            20,
+        ),
+
+        tp2_floor=strategy.get(
+            "tp2_net_roi_floor_percent",
+            40,
+        ),
+
+        taker_fee=strategy.get(
+            "futures_taker_fee_percent",
+            "0.08",
+        ),
+
+    )
+
+    resolved.update({
+
+        "trail_ref":
+
+            unit_13_virtual_decimal(
+
+                strategy.get(
+                    "tp3_trailing_reference_percent",
+                    "0.20",
+                )
+
+            ),
+
+        "trail_min":
+
+            unit_13_virtual_decimal(
+
+                strategy.get(
+                    "tp3_trailing_min_percent",
+                    "0.10",
+                )
+
+            ),
+
+        "trail_max":
+
+            unit_13_virtual_decimal(
+
+                strategy.get(
+                    "tp3_trailing_max_percent",
+                    "0.40",
+                )
+
+            ),
+
+    })
+
+    return resolved
+
+
+# ============================================================
+# 13.66 ORIGINAL DATABASE HISTORY PRESERVATION
+# READ ONLY
+# ============================================================
+
+UNIT13_LEGACY_EXECUTION_DB_PATH = (
+    "/var/data/unit13_execution_v8.sqlite3"
+)
+
+
+def unit_13_virtual_legacy_history():
+
+    path = UNIT13_LEGACY_EXECUTION_DB_PATH
+
+    if not os.path.isfile(path):
+
+        return []
+
+    db = sqlite3.connect(
+
+        "file:" + path + "?mode=ro",
+
+        uri=True,
+
+        timeout=30,
+
+    )
+
+    db.row_factory = sqlite3.Row
+
+    try:
+
+        table = db.execute("""
+
+            SELECT name
+
+            FROM sqlite_master
+
+            WHERE type = 'table'
+
+            AND name = 'unit13_tp_orders'
+
+        """).fetchone()
+
+        if table is None:
+
+            return []
+
+        rows = db.execute("""
+
+            SELECT *
+
+            FROM unit13_tp_orders
+
+        """).fetchall()
+
+        return [
+
+            dict(row)
+
+            for row in rows
+
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 13.67 INDEPENDENT OPENING HANDOVER
+# E0 / B1 / B2 / B3 / B4 / B5
+# ============================================================
+
+def unit_13_virtual_accept_opening(
+    parent_cycle_id,
+    symbol,
+    side,
+    entry_stage,
+    exchange_response,
+    opening_complete=False,
+):
+
+    with UNIT13_V10_EXECUTION_LOCK:
+
+        result = (
+
+            unit_13_virtual_register_open_response(
+
+                parent_cycle_id,
+
+                symbol,
+
+                side,
+
+                entry_stage,
+
+                exchange_response,
+
+            )
+
+        )
+
+        virtual_id = result.get(
+            "virtual_id"
+        )
+
+        if not virtual_id:
+
+            return result
+
+        if opening_complete:
+
+            terminal = result.get(
+                "exchange_status"
+            )
+
+            if terminal not in (
+
+                "FILLED",
+
+                "PARTIAL_TERMINAL",
+
+            ):
+
+                result["opening_complete"] = False
+
+                return result
+
+            unit_13_virtual_complete_opening(
+
+                virtual_id
+
+            )
+
+        position = unit_13_virtual_position(
+
+            virtual_id
+
+        )
+
+        result.update({
+
+            "opening_complete":
+
+                bool(
+                    position["opening_complete"]
+                ),
+
+            "entry_stage":
+
+                position["entry_stage"],
+
+            "entry_price":
+
+                position["entry_price"],
+
+            "confirmed_opened":
+
+                position["confirmed_opened"],
+
+            "remaining_quantity":
+
+                position["remaining_quantity"],
+
+        })
+
+        return result
+
+
+# ============================================================
+# 13.68 RECOVER UNSUBMITTED RESERVATIONS
+#
+# RESERVED = EXCHANGE SUBMISSION NOT CLAIMED
+# SUBMITTING = POSSIBLE EXCHANGE SUBMISSION
+#
+# NEVER AUTOMATICALLY RESUBMIT UNCERTAIN ORDERS
+# ============================================================
+
+def unit_13_virtual_recover_reservations(
+    symbol=None,
+):
+
+    results = []
+
+    with UNIT13_V10_EXECUTION_LOCK:
+
+        orders = unit_13_virtual_pending_orders(
+
+            symbol=symbol,
+
+        )
+
+        for order in orders:
+
+            if order["status"] != "RESERVED":
+
+                continue
+
+            db = unit_13_virtual_db()
+
+            try:
+
+                db.execute("BEGIN IMMEDIATE")
+
+                cursor = db.execute("""
+
+                    UPDATE virtual_closing_transactions
+
+                    SET status = 'TERMINAL_UNFILLED',
+
+                        updated_at = ?
+
+                    WHERE client_id = ?
+
+                    AND status = 'RESERVED'
+
+                """, (
+
+                    unit_13_virtual_now(),
+
+                    order["client_id"],
+
+                ))
+
+                recovered = cursor.rowcount == 1
+
+                db.execute("COMMIT")
+
+                if recovered:
+
+                    results.append({
+
+                        "client_id":
+                            order["client_id"],
+
+                        "virtual_id":
+                            order["virtual_id"],
+
+                        "status":
+                            "UNSUBMITTED_RESERVATION_RELEASED",
+
+                    })
+
+            except Exception:
+
+                if db.in_transaction:
+
+                    db.execute("ROLLBACK")
+
+                raise
+
+            finally:
+
+                db.close()
+
+    return results
+
+
+# ============================================================
+# 13.69 VERIFY INDEPENDENT POSITION OWNERSHIP
+# NO AUTOMATIC AGGREGATE POSITION CONVERSION
+# ============================================================
+
+def unit_13_virtual_verify_ownership(
+    symbol,
+    side,
+    exchange_position,
+):
+
+    D = unit_13_virtual_decimal
+
+    positions = unit_13_virtual_active_positions(
+
+        symbol=symbol,
+
+        side=side,
+
+    )
+
+    exchange_size = (
+
+        D(exchange_position.get("size") or 0)
+
+        if exchange_position is not None
+
+        else D("0")
+
+    )
+
+    virtual_size = sum(
+
+        (
+
+            position["remaining_quantity"]
+
+            for position in positions
+
+        ),
+
+        D("0"),
+
+    )
+
+    valid = all(
+
+        position["accounting_valid"]
+
+        for position in positions
+
+    )
+
+    if not valid:
+
+        status = "VIRTUAL_ACCOUNTING_ERROR"
+
+    elif exchange_size != virtual_size:
+
+        status = "POSITION_OWNERSHIP_UNRECONCILED"
+
+    else:
+
+        status = "POSITION_OWNERSHIP_VERIFIED"
+
+    return {
+
+        "symbol":
+            symbol,
+
+        "position_side":
+            side,
+
+        "exchange_size":
+            exchange_size,
+
+        "virtual_size":
+            virtual_size,
+
+        "difference":
+            exchange_size - virtual_size,
+
+        "positions":
+            positions,
+
+        "status":
+            status,
+
+    }
+
+
+# ============================================================
+# 13.70 INDEPENDENT PROFIT FLOOR RECHECK
+#
+# ACTIVATION REMAINS PERSISTENT
+# EXECUTION STILL REQUIRES A VALID TARGET PRICE
+#
+# MARKET ORDER SLIPPAGE REMAINS POSSIBLE
+# ============================================================
+
+def unit_13_virtual_tp_price_valid(
+    virtual_id,
+    stage,
+    mark,
+):
+
+    position = unit_13_virtual_position(
+
+        virtual_id
+
+    )
+
+    target = unit_13_virtual_target_get(
+
+        virtual_id,
+
+        stage,
+
+    )
+
+    if position is None or target is None:
+
+        return False
+
+    if target["target_price"] is None:
+
+        return False
+
+    return unit_13_target_reached(
+
+        position["position_side"],
+
+        mark,
+
+        target["target_price"],
+
+    )
+
+
+# ============================================================
+# 13.71 COORDINATED INDEPENDENT CLOSE EXECUTOR
+#
+# REPLACES PART 3 CONTROLLER AT RUNTIME
+# SERIALIZES CAPACITY CHECK AND SUBMISSION
+# ============================================================
+
+def unit_13_virtual_execute_close(
+    virtual_id,
+    action,
+    requested_quantity,
+    quantity_step,
+    minimum_quantity,
+):
+
+    with UNIT13_V10_EXECUTION_LOCK:
+
+        if not UNIT13_V10_INTEGRATION_READY:
+
+            return {
+
+                "virtual_id":
+                    virtual_id,
+
+                "status":
+                    "V10_INTEGRATION_PENDING",
+
+            }
+
+        position = unit_13_virtual_position(
+
+            virtual_id
+
+        )
+
+        if position is None:
+
+            return {
+
+                "status":
+                    "VIRTUAL_POSITION_NOT_FOUND",
+
+            }
+
+        symbol = position["symbol"]
+
+        side = position["position_side"]
+
+        _, active_symbol = (
+
+            unit_13_14_active_symbols()
+
+        )
+
+        if symbol != active_symbol:
+
+            return {
+
+                "status":
+                    "ACTIVE_SYMBOL_MISMATCH",
+
+                "virtual_id":
+                    virtual_id,
+
+            }
+
+        unit_13_virtual_reconcile_pending(
+
+            symbol=symbol,
+
+        )
+
+        current = unit_13_current_position(
+
+            side
+
+        )
+
+        ownership = (
+
+            unit_13_virtual_verify_ownership(
+
+                symbol,
+
+                side,
+
+                current,
+
+            )
+
+        )
+
+        if ownership["status"] != (
+
+            "POSITION_OWNERSHIP_VERIFIED"
+
+        ):
+
+            return ownership
+
+        if action in ("TP1", "TP2"):
+
+            mark = unit_13_v4_mark_price()
+
+            if not unit_13_virtual_tp_price_valid(
+
+                virtual_id,
+
+                action,
+
+                mark,
+
+            ):
+
+                return {
+
+                    "virtual_id":
+                        virtual_id,
+
+                    "action":
+                        action,
+
+                    "status":
+                        "AWAITING_VALID_PROFIT_PRICE",
+
+                }
+
+        reservation = (
+
+            unit_13_virtual_reserve_close(
+
+                virtual_id,
+
+                action,
+
+                requested_quantity,
+
+                ownership["exchange_size"],
+
+                quantity_step,
+
+                minimum_quantity,
+
+            )
+
+        )
+
+        if reservation is None:
+
+            return {
+
+                "virtual_id":
+                    virtual_id,
+
+                "action":
+                    action,
+
+                "status":
+                    "NO_EXECUTABLE_CLOSE_QUANTITY",
+
+            }
+
+        return unit_13_virtual_submit_reserved(
+
+            reservation["client_id"]
+
+        )
+
+
+# ============================================================
+# 13.72 ORIGINAL RESULT INTERFACE COMPATIBILITY
+# ============================================================
+
+def unit_13_virtual_compatible_result(
+    unit_12_result,
+    virtual_id,
+    management_result,
+):
+
+    handover = unit_13_virtual_profit_handover(
+
+        virtual_id
+
+    )
+
+    if handover is None:
+
+        return unit_13_v4_base_result(
+
+            unit_12_result,
+
+            "ERROR",
+
+            "VIRTUAL_POSITION_NOT_FOUND",
+
+        )
+
+    result = unit_13_v4_base_result(
+
+        unit_12_result,
+
+        management_result.get(
+
+            "status",
+
+            "MONITORING",
+
+        ),
+
+        "INDEPENDENT_VIRTUAL_MANAGEMENT",
+
+    )
+
+    result.update(handover)
+
+    remaining = handover["remaining_quantity"]
+
+    tp1 = handover["tp1"]
+
+    tp2 = handover["tp2"]
+
+    tp3 = handover["tp3"]
+
+    executions = []
+
+    for key in (
+
+        "tp1_execution",
+
+        "tp2_execution",
+
+    ):
+
+        execution = management_result.get(key)
+
+        if (
+
+            isinstance(execution, dict)
+
+            and execution.get("client_id")
+
+        ):
+
+            executions.append(execution)
+
+    transactions = (
+
+        unit_13_virtual_confirmed_transactions(
+
+            virtual_id=virtual_id,
+
+        )
+
+    )
+
+    confirmed_execution = any(
+
+        unit_13_virtual_decimal(
+
+            execution.get(
+                "confirmed_quantity",
+                0,
+            )
+
+        ) > 0
+
+        for execution in executions
+
+    )
+
+    result.update({
+
+        "version":
+            "V10",
+
+        "active_position_exists":
+            remaining > 0,
+
+        "position_exists":
+            remaining > 0,
+
+        "position_size":
+            float(remaining),
+
+        "tp_management_required":
+            remaining > 0,
+
+        "tp1_price":
+            tp1.get("target_price"),
+
+        "tp2_price":
+            tp2.get("target_price"),
+
+        "tp1_quantity":
+            tp1.get("planned_quantity", 0),
+
+        "tp2_quantity":
+            tp2.get("planned_quantity", 0),
+
+        "tp3_quantity":
+            tp3.get("planned_quantity", 0),
+
+        "tp1_verified_filled_quantity":
+
+            str(
+
+                tp1.get(
+                    "confirmed_quantity",
+                    0,
+                )
+
+            ),
+
+        "tp2_verified_filled_quantity":
+
+            str(
+
+                tp2.get(
+                    "confirmed_quantity",
+                    0,
+                )
+
+            ),
+
+        "tp1_pending":
+
+            tp1.get(
+                "unresolved_quantity",
+                0,
+            ) > 0,
+
+        "tp2_pending":
+
+            tp2.get(
+                "unresolved_quantity",
+                0,
+            ) > 0,
+
+        "tp_execution_attempted":
+            bool(executions),
+
+        "tp_execution_completed":
+            confirmed_execution,
+
+        "tp_execution_results":
+            executions,
+
+        "tp_confirmed_transactions":
+            transactions,
+
+        "demo_order_executed":
+            confirmed_execution,
+
+        "exchange_write":
+            bool(executions),
+
+        "mark_price":
+            management_result.get("mark"),
+
+        "position_accounting":
+            "INDEPENDENT_VIRTUAL",
+
+    })
+
+    return result
+
+
+# ============================================================
+# 13.73 COMPLETE UNIT 13 V10 MAIN CONTROLLER
+# ============================================================
+
+def fresh_reconstruction_unit_13(
+    config,
+    unit_12_result,
+):
+
+    with UNIT13_V10_EXECUTION_LOCK:
+
+        print(
+
+            "=" * 80,
+
+            flush=True,
+
+        )
+
+        print(
+
+            "UNIT 13 V10 DIRECT EXECUTION START",
+
+            flush=True,
+
+        )
+
+        _, symbol = unit_13_14_active_symbols()
+
+        if not UNIT13_V10_VALIDATION_PASSED:
+
+            return unit_13_v4_base_result(
+
+                unit_12_result,
+
+                "VALIDATION_PENDING",
+
+                "V10_LOCAL_VALIDATION_REQUIRED",
+
+            )
+
+        if not UNIT13_V10_INTEGRATION_READY:
+
+            result = unit_13_v4_base_result(
+
+                unit_12_result,
+
+                "INTEGRATION_PENDING",
+
+                "UNIT14_V7_HANDOVER_REQUIRED",
+
+            )
+
+            result["symbol"] = symbol
+
+            result["read_only"] = True
+
+            result["position_results"] = (
+
+                unit_13_virtual_all_handovers(
+
+                    symbol=symbol,
+
+                )
+
+            )
+
+            return result
+
+        unit_13_virtual_recover_reservations(
+
+            symbol=symbol,
+
+        )
+
+        reconciliation = (
+
+            unit_13_virtual_reconcile_pending(
+
+                symbol=symbol,
+
+            )
+
+        )
+
+        exchange_positions = (
+
+            unit_13_v4_positions()
+
+        )
+
+        exchange_by_side = {}
+
+        for position in exchange_positions:
+
+            side = str(
+
+                position.get("side") or ""
+
+            ).upper()
+
+            if side not in ("LONG", "SHORT"):
+
+                continue
+
+            if side in exchange_by_side:
+
+                raise RuntimeError(
+
+                    "MULTIPLE EXCHANGE POSITIONS "
+
+                    "FOR SAME SYMBOL AND SIDE"
+
+                )
+
+            exchange_by_side[side] = position
+
+        virtual_positions = (
+
+            unit_13_virtual_active_positions(
+
+                symbol=symbol,
+
+            )
+
+        )
+
+        if not exchange_positions and not virtual_positions:
+
+            return unit_13_v4_base_result(
+
+                unit_12_result,
+
+                "IDLE_NO_POSITION",
+
+                "NO_ACTIVE_DEMO_POSITION",
+
+            )
+
+        mark = (
+
+            unit_13_v4_mark_price()
+
+            if exchange_positions
+
+            else None
+
+        )
+
+        results = []
+
+        ownership_results = []
+
+        for side in ("LONG", "SHORT"):
+
+            exchange_position = (
+
+                exchange_by_side.get(side)
+
+            )
+
+            ownership = (
+
+                unit_13_virtual_verify_ownership(
+
+                    symbol,
+
+                    side,
+
+                    exchange_position,
+
+                )
+
+            )
+
+            ownership_results.append(ownership)
+
+            if ownership["status"] != (
+
+                "POSITION_OWNERSHIP_VERIFIED"
+
+            ):
+
+                error = unit_13_v4_base_result(
+
+                    unit_12_result,
+
+                    ownership["status"],
+
+                    "INDEPENDENT_OWNERSHIP_RECONCILIATION_REQUIRED",
+
+                )
+
+                error.update({
+
+                    "symbol":
+                        symbol,
+
+                    "position_side":
+                        side,
+
+                    "active_position_exists":
+
+                        ownership["exchange_size"] > 0,
+
+                    "ownership":
+                        ownership,
+
+                })
+
+                results.append(error)
+
+                continue
+
+            if exchange_position is None:
+
+                continue
+
+            resolved_config = (
+
+                unit_13_virtual_resolve_config(
+
+                    config,
+
+                    exchange_position,
+
+                )
+
+            )
+
+            for position in ownership["positions"]:
+
+                virtual_id = position["virtual_id"]
+
+                try:
+
+                    managed = (
+
+                        unit_13_virtual_manage_position(
+
+                            virtual_id,
+
+                            mark,
+
+                            resolved_config,
+
+                        )
+
+                    )
+
+                    result = (
+
+                        unit_13_virtual_compatible_result(
+
+                            unit_12_result,
+
+                            virtual_id,
+
+                            managed,
+
+                        )
+
+                    )
+
+                except Exception as exc:
+
+                    result = unit_13_v4_base_result(
+
+                        unit_12_result,
+
+                        "POSITION_MANAGEMENT_ERROR",
+
+                        str(exc),
+
+                    )
+
+                    result.update({
+
+                        "virtual_id":
+                            virtual_id,
+
+                        "symbol":
+                            symbol,
+
+                        "entry_stage":
+                            position["entry_stage"],
+
+                        "position_side":
+                            side,
+
+                        "active_position_exists":
+                            True,
+
+                    })
+
+                results.append(result)
+
+        primary = next(
+
+            (
+
+                item
+
+                for item in results
+
+                if item.get("active_position_exists")
+
+            ),
+
+            results[0] if results else None,
+
+        )
+
+        if primary is None:
+
+            primary = unit_13_v4_base_result(
+
+                unit_12_result,
+
+                "MONITORING",
+
+                "NO_EXECUTABLE_VIRTUAL_POSITION",
+
+            )
+
+        output = dict(primary)
+
+        output.update({
+
+            "version":
+                "V10",
+
+            "symbol":
+                symbol,
+
+            "position_results":
+                results,
+
+            "ownership_results":
+                ownership_results,
+
+            "reconciliation":
+                reconciliation,
+
+            "active_position_count":
+
+                len(
+
+                    unit_13_virtual_active_positions(
+
+                        symbol=symbol,
+
+                    )
+
+                ),
+
+            "exchange_position_count":
+
+                len(exchange_positions),
+
+            "exchange_write":
+
+                any(
+
+                    item.get("exchange_write", False)
+
+                    for item in results
+
+                ),
+
+            "tp_execution_attempted":
+
+                any(
+
+                    item.get(
+                        "tp_execution_attempted",
+                        False,
+                    )
+
+                    for item in results
+
+                ),
+
+            "tp_execution_completed":
+
+                any(
+
+                    item.get(
+                        "tp_execution_completed",
+                        False,
+                    )
+
+                    for item in results
+
+                ),
+
+            "demo_order_executed":
+
+                any(
+
+                    item.get(
+                        "demo_order_executed",
+                        False,
+                    )
+
+                    for item in results
+
+                ),
+
+            "tp_execution_results": [
+
+                execution
+
+                for item in results
+
+                for execution in item.get(
+
+                    "tp_execution_results",
+
+                    [],
+
+                )
+
+            ],
+
+            "tp_confirmed_transactions": [
+
+                transaction
+
+                for item in results
+
+                for transaction in item.get(
+
+                    "tp_confirmed_transactions",
+
+                    [],
+
+                )
+
+            ],
+
+        })
+
+        output["active_position_exists"] = bool(
+
+            exchange_positions
+
+            or output["active_position_count"]
+
+        )
+
+        output["position_exists"] = (
+
+            output["active_position_exists"]
+
+        )
+
+        output["tp_execution_count"] = len(
+
+            output["tp_execution_results"]
+
+        )
+
+        unit_13_virtual_print_result({
+
+            "active_position_count":
+
+                output["active_position_count"],
+
+            "positions":
+                results,
+
+        })
+
+        return output
+
+
+# ============================================================
+# 13.74 ORIGINAL HYBRID ADAPTER
+# CONTINUOUS SCAN INTERFACE PRESERVED
+# ============================================================
+
+def fresh_unit_13_hybrid_adapter(
+    config,
+    unit_12_result,
+):
+
+    try:
+
+        return fresh_reconstruction_unit_13(
+
+            config,
+
+            unit_12_result,
+
+        )
+
+    except Exception as exc:
+
+        print(
+
+            "UNIT 13 V10 EXECUTION ERROR =",
+
+            str(exc),
+
+            flush=True,
+
+        )
+
+        result = unit_13_v4_base_result(
+
+            unit_12_result,
+
+            "ERROR",
+
+            str(exc),
+
+        )
+
+        result["execution_error"] = str(exc)
+
+        return result
+
+
+# ============================================================
+# 13.75 LOCAL INDEPENDENT POSITION VALIDATION
+#
+# TEMPORARY SQLITE DATABASE
+# NO EXCHANGE WRITES
+# NO PRODUCTION DATABASE DELETION
+# ============================================================
+
+def unit_13_validation_v10():
+
+    global UNIT13_VIRTUAL_DB_PATH
+
+    global UNIT13_V10_VALIDATION_PASSED
+
+    D = Decimal
+
+    tests = {}
+
+    original_path = UNIT13_VIRTUAL_DB_PATH
+
+    with UNIT13_V10_EXECUTION_LOCK:
+
+        with tempfile.TemporaryDirectory() as directory:
+
+            UNIT13_VIRTUAL_DB_PATH = os.path.join(
+
+                directory,
+
+                "unit13_validation.sqlite3",
+
+            )
+
+            try:
+
+                unit_13_virtual_initialize()
+
+                symbol = "VALIDATION_SYMBOL"
+
+                identities = {}
+
+                quantities = {
+
+                    "E0": D("100"),
+
+                    "B1": D("50"),
+
+                    "B2": D("80"),
+
+                    "B3": D("120"),
+
+                    "B4": D("150"),
+
+                    "B5": D("200"),
+
+                }
+
+                for index, stage in enumerate(
+
+                    UNIT13_VIRTUAL_ENTRY_STAGES
+
+                ):
+
+                    virtual_id = (
+
+                        unit_13_virtual_register_opening(
+
+                            "VALIDATION_CYCLE",
+
+                            symbol,
+
+                            "LONG",
+
+                            stage,
+
+                            "TEST-OPEN-" + stage,
+
+                            quantities[stage],
+
+                            D("3") + D(index) / D("10"),
+
+                        )
+
+                    )
+
+                    unit_13_virtual_complete_opening(
+
+                        virtual_id
+
+                    )
+
+                    identities[stage] = virtual_id
+
+                tests["SIX_INDEPENDENT_IDENTITIES"] = (
+
+                    len(set(identities.values())) == 6
+
+                )
+
+                tests["SIX_ACTIVE_POSITIONS"] = (
+
+                    len(
+
+                        unit_13_virtual_active_positions(
+
+                            symbol=symbol,
+
+                        )
+
+                    ) == 6
+
+                )
+
+                b1 = identities["B1"]
+
+                b2 = identities["B2"]
+
+                config = unit_13_virtual_tp_config(
+
+                    leverage=20,
+
+                    quantity_step=1,
+
+                    minimum_quantity=1,
+
+                    price_step="0.001",
+
+                    tp1_floor=20,
+
+                    tp2_floor=40,
+
+                    taker_fee="0.08",
+
+                )
+
+                for stage, virtual_id in identities.items():
+
+                    prepared = (
+
+                        unit_13_virtual_prepare_targets(
+
+                            virtual_id,
+
+                            config,
+
+                        )
+
+                    )
+
+                    targets = prepared["targets"]
+
+                    allocated = sum(
+
+                        (
+
+                            D(row["target_quantity"])
+
+                            for row in targets.values()
+
+                        ),
+
+                        D("0"),
+
+                    )
+
+                    tests["ALLOCATION_" + stage] = (
+
+                        allocated == quantities[stage]
+
+                    )
+
+                b1_targets = unit_13_virtual_targets(b1)
+
+                b2_targets = unit_13_virtual_targets(b2)
+
+                tests["B1_INDEPENDENT_TP1"] = (
+
+                    D(
+
+                        b1_targets["TP1"]["target_quantity"]
+
+                    ) == D("5")
+
+                )
+
+                tests["B2_INDEPENDENT_TP1"] = (
+
+                    D(
+
+                        b2_targets["TP1"]["target_quantity"]
+
+                    ) == D("8")
+
+                )
+
+                unit_13_virtual_activate_target(
+
+                    b1,
+
+                    "TP1",
+
+                )
+
+                first = unit_13_virtual_reserve_close(
+
+                    b1,
+
+                    "TP1",
+
+                    5,
+
+                    700,
+
+                    1,
+
+                    1,
+
+                )
+
+                tests["B1_RESERVATION"] = (
+
+                    first is not None
+
+                )
+
+                if first is None:
+
+                    raise RuntimeError(
+
+                        "B1 VALIDATION RESERVATION FAILED"
+
+                    )
+
+                duplicate = unit_13_virtual_reserve_close(
+
+                    b1,
+
+                    "TP1",
+
+                    5,
+
+                    700,
+
+                    1,
+
+                    1,
+
+                )
+
+                tests["DUPLICATE_RESERVATION_PREVENTED"] = (
+
+                    duplicate is None
+
+                )
+
+                unit_13_virtual_claim_submission(
+
+                    first["client_id"]
+
+                )
+
+                unit_13_virtual_update_close(
+
+                    first["client_id"],
+
+                    {
+
+                        "orderId":
+                            "TEST-B1-TP1",
+
+                        "clientOrderId":
+                            first["client_id"],
+
+                        "status":
+                            "PARTIALLY_FILLED",
+
+                        "executedQty":
+                            "2",
+
+                        "avgPrice":
+                            "3.2",
+
+                    },
+
+                )
+
+                b1_position = unit_13_virtual_position(b1)
+
+                b2_position = unit_13_virtual_position(b2)
+
+                tests["B1_PARTIAL_FILL"] = (
+
+                    b1_position["confirmed_closed"] == D("2")
+
+                    and b1_position["remaining_quantity"] == D("48")
+
+                    and b1_position["unresolved_quantity"] == D("3")
+
+                )
+
+                tests["B2_UNAFFECTED_BY_B1"] = (
+
+                    b2_position["remaining_quantity"] == D("80")
+
+                    and b2_position["confirmed_closed"] == D("0")
+
+                )
+
+                unit_13_virtual_activate_target(
+
+                    b2,
+
+                    "TP1",
+
+                )
+
+                second = unit_13_virtual_reserve_close(
+
+                    b2,
+
+                    "TP1",
+
+                    8,
+
+                    698,
+
+                    1,
+
+                    1,
+
+                )
+
+                tests["B2_INDEPENDENT_RESERVATION"] = (
+
+                    second is not None
+
+                    and second["quantity"] == D("8")
+
+                )
+
+                unit_13_virtual_update_close(
+
+                    first["client_id"],
+
+                    {
+
+                        "orderId":
+                            "TEST-B1-TP1",
+
+                        "clientOrderId":
+                            first["client_id"],
+
+                        "status":
+                            "FILLED",
+
+                        "executedQty":
+                            "5",
+
+                        "avgPrice":
+                            "3.2",
+
+                    },
+
+                )
+
+                unit_13_virtual_complete_target(
+
+                    b1,
+
+                    "TP1",
+
+                )
+
+                tests["B1_TP1_COMPLETED"] = (
+
+                    unit_13_virtual_stage_status(
+
+                        b1,
+
+                        "TP1",
+
+                    )["completed"]
+
+                )
+
+                tests["B2_TP1_NOT_COMPLETED"] = (
+
+                    not unit_13_virtual_stage_status(
+
+                        b2,
+
+                        "TP1",
+
+                    )["completed"]
+
+                )
+
+                unit_13_virtual_update_close(
+
+                    first["client_id"],
+
+                    {
+
+                        "orderId":
+                            "TEST-B1-TP1",
+
+                        "clientOrderId":
+                            first["client_id"],
+
+                        "status":
+                            "FILLED",
+
+                        "executedQty":
+                            "5",
+
+                        "avgPrice":
+                            "3.2",
+
+                    },
+
+                )
+
+                tests["REPEATED_FILL_NOT_DOUBLE_COUNTED"] = (
+
+                    unit_13_virtual_position(
+
+                        b1
+
+                    )["confirmed_closed"] == D("5")
+
+                )
+
+                unit_13_virtual_arm_break_even(
+
+                    b1,
+
+                    config,
+
+                )
+
+                tests["B1_BREAK_EVEN_ARMED"] = bool(
+
+                    unit_13_virtual_state_get(
+
+                        b1,
+
+                        "BREAK_EVEN_STATE",
+
+                        {},
+
+                    ).get("armed")
+
+                )
+
+                tests["B2_BREAK_EVEN_NOT_ARMED"] = (
+
+                    unit_13_virtual_state_get(
+
+                        b2,
+
+                        "BREAK_EVEN_STATE",
+
+                    ) is None
+
+                )
+
+                tests["B1_TP3_NOT_PREMATURELY_ARMED"] = (
+
+                    unit_13_virtual_arm_tp3(
+
+                        b1,
+
+                        "3.3",
+
+                        config,
+
+                    ) is None
+
+                )
+
+                unit_13_virtual_recover_reservations(
+
+                    symbol=symbol,
+
+                )
+
+                tests["UNSUBMITTED_RESERVATION_RECOVERY"] = (
+
+                    unit_13_virtual_position(
+
+                        b2
+
+                    )["unresolved_quantity"] == D("0")
+
+                )
+
+                tests["PERSISTENT_POSITION_STATE"] = (
+
+                    unit_13_virtual_position(
+
+                        b1
+
+                    )["remaining_quantity"] == D("45")
+
+                )
+
+            except Exception as exc:
+
+                tests["VALIDATION_EXCEPTION"] = False
+
+                print(
+
+                    "UNIT 13 V10 VALIDATION ERROR =",
+
+                    str(exc),
+
+                    flush=True,
+
+                )
+
+            finally:
+
+                UNIT13_VIRTUAL_DB_PATH = original_path
+
+    UNIT13_V10_VALIDATION_PASSED = (
+
+        bool(tests)
+
+        and all(tests.values())
+
+    )
+
+    for name, passed in tests.items():
+
+        print(
+
+            "UNIT 13 V10 TEST:",
+
+            name,
+
+            "=",
+
+            "PASS" if passed else "FAIL",
+
+            flush=True,
+
+        )
+
+    print(
+
+        "UNIT 13 V10 VALIDATION =",
+
+        "PASS"
+
+        if UNIT13_V10_VALIDATION_PASSED
+
+        else "FAIL",
+
+        flush=True,
+
+    )
+
+    return UNIT13_V10_VALIDATION_PASSED
+
+
+# ============================================================
+# 13.76 UNIT 14 V7 INTEGRATION INTERFACE
+# ============================================================
+
+def unit_13_virtual_enable_integration():
+
+    global UNIT13_V10_INTEGRATION_READY
+
+    required = (
+
+        "unit_14_v7_register_opening",
+
+        "unit_14_v7_reconcile_virtual_positions",
+
+        "unit_14_v7_manage_virtual_profit",
+
+    )
+
+    missing = [
+
+        name
+
+        for name in required
+
+        if not callable(globals().get(name))
+
+    ]
+
+    if missing:
+
+        UNIT13_V10_INTEGRATION_READY = False
+
+        print(
+
+            "UNIT 13 V10 INTEGRATION MISSING =",
+
+            missing,
+
+            flush=True,
+
+        )
+
+        return False
+
+    if not UNIT13_V10_VALIDATION_PASSED:
+
+        UNIT13_V10_INTEGRATION_READY = False
+
+        return False
+
+    UNIT13_V10_INTEGRATION_READY = True
+
+    return True
+
+
+# ============================================================
+# 13.77 ORIGINAL VALIDATION INTERFACE
+# ============================================================
+
+def unit_13_validation_v5():
+
+    return unit_13_validation_v10()
+
+
+# ============================================================
+# 13.78 UNIT 13 V10 STARTUP
+# ============================================================
+
+def unit_13_v10_startup():
+
+    unit_13_virtual_initialize()
+
+    validated = unit_13_validation_v10()
+
+    print(
+
+        "UNIT 13 VERSION = V10",
+
+        flush=True,
+
+    )
+
+    print(
+
+        "UNIT 13 ACCOUNTING = INDEPENDENT_VIRTUAL",
+
+        flush=True,
+
+    )
+
+    print(
+
+        "UNIT 13 INDEPENDENT BACKUPS = B1-B5",
+
+        flush=True,
+
+    )
+
+    print(
+
+        "UNIT 13 LEGACY HISTORY PRESERVED = TRUE",
+
+        flush=True,
+
+    )
+
+    print(
+
+        "UNIT 13 LOCAL VALIDATION =",
+
+        validated,
+
+        flush=True,
+
+    )
+
+    print(
+
+        "UNIT 13 INTEGRATION READY =",
+
+        UNIT13_V10_INTEGRATION_READY,
+
+        flush=True,
+
+    )
+
+    return validated
+
+
+# ============================================================
+# END COMPLETE UNIT 13 V10
+# END PART 5 OF 5
+# INDEPENDENT E0 / B1 / B2 / B3 / B4 / B5
+# ZERO INDENTATION
+# ============================================================
+
+
+
+
+# ============================================================
+# COMPLETE UNIT 13 V10
 # PART 3 OF 5
 # INDEPENDENT TRANSACTION EXECUTION AND RECONCILIATION
 # ZERO INDENTATION
