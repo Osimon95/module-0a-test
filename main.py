@@ -36247,7 +36247,31 @@ def scan_one_cycle():
                 "ok": False,
                 "status": "ACCOUNT_MANAGEMENT_UNRESOLVED",
             }
+                final_status, execution_errors = (
+            scan_completion_status(result)
+        )
 
+        result["status"] = final_status
+
+        result["execution_errors"] = (
+            execution_errors
+        )
+
+        result["execution_error_count"] = (
+            len(execution_errors)
+        )
+
+        for item in execution_errors:
+
+            log(
+                "SCAN EXECUTION ERROR LOCATION = "
+                f"{item['location']}"
+            )
+
+            log(
+                "SCAN EXECUTION ERROR DETAILS = "
+                f"{item['error']}"
+            )
         # ----------------------------------------------------
         # FINAL SCAN STATUS
         # ----------------------------------------------------
