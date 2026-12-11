@@ -15754,7 +15754,2038 @@ def unit_13_virtual_initialize():
 # ============================================================
 
     
+# ============================================================
+# COMPLETE UNIT 13 V10
+# PART 3 OF 5
+# INDEPENDENT TRANSACTION EXECUTION AND RECONCILIATION
+# ZERO INDENTATION
+# ============================================================
 
+import uuid
+
+
+# ============================================================
+# 13.31 INDEPENDENT TRANSACTION IDENTITY
+# ============================================================
+
+def unit_13_virtual_client_id(
+    virtual_id,
+    action,
+):
+
+    identity = (
+        str(virtual_id)
+        + "|"
+        + str(action)
+        + "|"
+        + uuid.uuid4().hex
+    )
+
+    digest = hashlib.sha256(
+        identity.encode("utf-8")
+    ).hexdigest()[:24]
+
+    return "U13V-" + digest
+
+
+# ============================================================
+# 13.32 READ INDEPENDENT CLOSING TRANSACTION
+# ============================================================
+
+def unit_13_virtual_close_order(
+    client_id,
+):
+
+    db = unit_13_virtual_db()
+
+    try:
+
+        row = db.execute("""
+
+            SELECT *
+
+            FROM virtual_closing_transactions
+
+            WHERE client_id = ?
+
+        """, (
+
+            str(client_id),
+
+        )).fetchone()
+
+        return (
+            dict(row)
+            if row is not None
+            else None
+        )
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 13.33 READ UNRESOLVED CLOSING TRANSACTIONS
+# INDIVIDUAL ORDER RECONCILIATION
+# ============================================================
+
+def unit_13_virtual_pending_orders(
+    symbol=None,
+    virtual_id=None,
+):
+
+    db = unit_13_virtual_db()
+
+    try:
+
+        placeholders = ",".join(
+
+            "?"
+
+            for _ in UNIT13_VIRTUAL_TERMINAL_STATES
+        )
+
+        query = f"""
+
+            SELECT *
+
+            FROM virtual_closing_transactions
+
+            WHERE status NOT IN (
+                {placeholders}
+            )
+
+        """
+
+        params = list(
+            UNIT13_VIRTUAL_TERMINAL_STATES
+        )
+
+        if symbol is not None:
+
+            query += " AND symbol = ?"
+
+            params.append(
+                str(symbol).upper()
+            )
+
+        if virtual_id is not None:
+
+            query += " AND virtual_id = ?"
+
+            params.append(
+                str(virtual_id)
+            )
+
+        query += " ORDER BY created_at"
+
+        rows = db.execute(
+            query,
+            params,
+        ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 13.34 ACTUAL EXCHANGE CLOSING CAPACITY
+# RECONCILIATION REFERENCE ONLY
+# NOT VIRTUAL POSITION SIZING
+# ============================================================
+
+def unit_13_virtual_exchange_capacity(
+    symbol,
+    side,
+):
+
+    D = unit_13_virtual_decimal
+
+    symbol = str(symbol).upper()
+
+    side = str(side).upper()
+
+    positions = unit_13_v4_positions()
+
+    if isinstance(positions, dict):
+
+        positions = list(
+            positions.values()
+        )
+
+    quantity = D("0")
+
+    for position in positions:
+
+        current_symbol = str(
+
+            position.get("symbol")
+            or ""
+
+        ).upper()
+
+        current_side = str(
+
+            position.get("side")
+            or position.get("positionSide")
+            or ""
+
+        ).upper()
+
+        if current_symbol != symbol:
+
+            continue
+
+        if current_side != side:
+
+            continue
+
+        size = D(
+            position.get("size") or 0
+        )
+
+        quantity += max(
+            D("0"),
+            size,
+        )
+
+    return quantity
+
+
+# ============================================================
+# 13.35 TOTAL UNRESOLVED EXCHANGE CLOSE RESERVATIONS
+# SHARED EXECUTION CAPACITY ACCOUNTING
+# NO SHARED TP ALLOCATION
+# ============================================================
+
+def unit_13_virtual_side_reserved(
+    db,
+    symbol,
+    side,
+):
+
+    D = unit_13_virtual_decimal
+
+    rows = db.execute("""
+
+        SELECT *
+
+        FROM virtual_closing_transactions
+
+        WHERE symbol = ?
+
+        AND position_side = ?
+
+    """, (
+
+        str(symbol).upper(),
+
+        str(side).upper(),
+
+    )).fetchall()
+
+    reserved = D("0")
+
+    for row in rows:
+
+        if row["status"] in (
+            UNIT13_VIRTUAL_TERMINAL_STATES
+        ):
+
+            continue
+
+        requested = D(
+            row["requested_quantity"]
+        )
+
+        confirmed = D(
+            row["confirmed_quantity"]
+        )
+
+        reserved += max(
+
+            D("0"),
+
+            requested - confirmed,
+        )
+
+    return reserved
+
+
+# ============================================================
+# 13.36 INDEPENDENT ATOMIC CLOSE RESERVATION
+#
+# INDIVIDUAL REMAINING QUANTITY
+# INDIVIDUAL TP OUTSTANDING QUANTITY
+# INDIVIDUAL UNRESOLVED QUANTITY
+# ACTUAL EXCHANGE CLOSING CAPACITY
+#
+# NO AVAILABLE BALANCE CONDITION
+# NO BOT_MODE CONDITION
+# ============================================================
+
+def unit_13_virtual_reserve_close(
+    virtual_id,
+    action,
+    requested_quantity,
+    exchange_capacity,
+    quantity_step,
+    minimum_quantity,
+):
+
+    D = unit_13_virtual_decimal
+
+    action = str(action).upper()
+
+    requested = D(requested_quantity)
+
+    capacity = D(exchange_capacity)
+
+    step = D(quantity_step)
+
+    minimum = D(minimum_quantity)
+
+    if action not in (
+        UNIT13_VIRTUAL_CLOSE_ACTIONS
+    ):
+
+        raise ValueError(
+            "INVALID VIRTUAL CLOSE ACTION"
+        )
+
+    if step <= 0 or minimum <= 0:
+
+        raise ValueError(
+            "INVALID CONTRACT QUANTITY SPECIFICATION"
+        )
+
+    if requested <= 0:
+
+        return None
+
+    db = unit_13_virtual_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        position = unit_13_virtual_read_from_db(
+
+            db,
+
+            virtual_id,
+        )
+
+        if position is None:
+
+            raise RuntimeError(
+                "VIRTUAL POSITION NOT FOUND"
+            )
+
+        if not position["accounting_valid"]:
+
+            raise RuntimeError(
+                "INVALID VIRTUAL POSITION ACCOUNTING"
+            )
+
+        if position["status"] != "ACTIVE":
+
+            db.execute("COMMIT")
+
+            return None
+
+        symbol = position["symbol"]
+
+        side = position["position_side"]
+
+        individual_available = position[
+            "available_close_quantity"
+        ]
+
+        side_reserved = (
+            unit_13_virtual_side_reserved(
+
+                db,
+
+                symbol,
+
+                side,
+            )
+        )
+
+        exchange_available = max(
+
+            D("0"),
+
+            capacity - side_reserved,
+        )
+
+        executable = min(
+
+            requested,
+
+            individual_available,
+
+            exchange_available,
+        )
+
+        if action in (
+
+            "TP1",
+
+            "TP2",
+
+            "TP3",
+        ):
+
+            target = db.execute("""
+
+                SELECT *
+
+                FROM virtual_tp_targets
+
+                WHERE virtual_id = ?
+
+                AND stage = ?
+
+            """, (
+
+                virtual_id,
+
+                action,
+
+            )).fetchone()
+
+            if target is None:
+
+                db.execute("COMMIT")
+
+                return None
+
+            if (
+
+                not target["activated"]
+
+                or target["completed"]
+            ):
+
+                db.execute("COMMIT")
+
+                return None
+
+            planned = D(
+                target["target_quantity"]
+            )
+
+            confirmed = position[
+                "confirmed_by_action"
+            ].get(
+
+                action,
+
+                D("0"),
+            )
+
+            unresolved = position[
+                "unresolved_by_action"
+            ].get(
+
+                action,
+
+                D("0"),
+            )
+
+            stage_outstanding = max(
+
+                D("0"),
+
+                planned
+                - confirmed
+                - unresolved,
+            )
+
+            executable = min(
+
+                executable,
+
+                stage_outstanding,
+            )
+
+        executable = unit_13_floor(
+
+            executable,
+
+            step,
+        )
+
+        if executable < minimum:
+
+            db.execute("COMMIT")
+
+            return None
+
+        client_id = unit_13_virtual_client_id(
+
+            virtual_id,
+
+            action,
+        )
+
+        now = unit_13_virtual_now()
+
+        db.execute("""
+
+            INSERT INTO
+            virtual_closing_transactions (
+
+                client_id,
+
+                virtual_id,
+
+                symbol,
+
+                position_side,
+
+                action,
+
+                requested_quantity,
+
+                confirmed_quantity,
+
+                confirmed_value,
+
+                status,
+
+                created_at,
+
+                updated_at
+            )
+
+            VALUES (
+
+                ?, ?, ?, ?, ?, ?,
+
+                '0',
+
+                '0',
+
+                'RESERVED',
+
+                ?, ?
+            )
+
+        """, (
+
+            client_id,
+
+            virtual_id,
+
+            symbol,
+
+            side,
+
+            action,
+
+            unit_13_virtual_amount(
+                executable
+            ),
+
+            now,
+
+            now,
+
+        ))
+
+        db.execute("COMMIT")
+
+        return {
+
+            "client_id":
+                client_id,
+
+            "virtual_id":
+                virtual_id,
+
+            "symbol":
+                symbol,
+
+            "position_side":
+                side,
+
+            "action":
+                action,
+
+            "quantity":
+                executable,
+
+            "status":
+                "RESERVED",
+        }
+
+    except Exception:
+
+        if db.in_transaction:
+
+            db.execute("ROLLBACK")
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 13.37 PERSISTENT SUBMISSION STATE
+# ATOMIC CLAIM BEFORE EXCHANGE WRITE
+# ============================================================
+
+def unit_13_virtual_claim_submission(
+    client_id,
+):
+
+    db = unit_13_virtual_db()
+
+    try:
+
+        cursor = db.execute("""
+
+            UPDATE virtual_closing_transactions
+
+            SET status = 'SUBMITTING',
+
+                updated_at = ?
+
+            WHERE client_id = ?
+
+            AND status = 'RESERVED'
+
+        """, (
+
+            unit_13_virtual_now(),
+
+            str(client_id),
+
+        ))
+
+        return cursor.rowcount == 1
+
+    finally:
+
+        db.close()
+
+
+def unit_13_virtual_mark_uncertain(
+    client_id,
+    error,
+):
+
+    db = unit_13_virtual_db()
+
+    try:
+
+        db.execute("""
+
+            UPDATE virtual_closing_transactions
+
+            SET status = 'SUBMISSION_UNCERTAIN',
+
+                response = ?,
+
+                updated_at = ?
+
+            WHERE client_id = ?
+
+            AND status = 'SUBMITTING'
+
+        """, (
+
+            json.dumps({
+
+                "error": str(error),
+
+            }),
+
+            unit_13_virtual_now(),
+
+            str(client_id),
+
+        ))
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 13.38 CONFIRMED EXCHANGE EXECUTION PRICE
+# NO MARK PRICE SUBSTITUTION
+# NO AGGREGATE ENTRY PRICE SUBSTITUTION
+# ============================================================
+
+def unit_13_virtual_exchange_record(
+    response,
+):
+
+    if not isinstance(response, dict):
+
+        return {}
+
+    record = dict(response)
+
+    nested = response.get("data")
+
+    if isinstance(nested, dict):
+
+        record.update(nested)
+
+    return record
+
+
+def unit_13_virtual_fill_price(
+    response,
+):
+
+    D = unit_13_virtual_decimal
+
+    record = unit_13_virtual_exchange_record(
+        response
+    )
+
+    for field in (
+
+        "avgPrice",
+
+        "averagePrice",
+
+        "avgFillPrice",
+
+        "averageFillPrice",
+
+        "executedAvgPrice",
+
+        "fillAvgPrice",
+
+        "avgExecutedPrice",
+    ):
+
+        raw = record.get(field)
+
+        if raw is None or raw == "":
+
+            continue
+
+        try:
+
+            price = D(raw)
+
+        except Exception:
+
+            continue
+
+        if price > 0:
+
+            return price
+
+    return None
+
+
+# ============================================================
+# 13.39 EXCHANGE RESPONSE NORMALIZATION
+# NO ASSUMED FILLS
+# ============================================================
+
+def unit_13_virtual_response_details(
+    response,
+):
+
+    D = unit_13_virtual_decimal
+
+    record = unit_13_virtual_exchange_record(
+        response
+    )
+
+    exchange_id = (
+
+        record.get("orderId")
+
+        or record.get("order_id")
+    )
+
+    client_id = (
+
+        record.get("clientOrderId")
+
+        or record.get("newClientOrderId")
+
+        or record.get("clientOid")
+    )
+
+    raw_status = str(
+
+        record.get("status")
+
+        or record.get("orderStatus")
+
+        or record.get("state")
+
+        or ""
+
+    ).upper()
+
+    raw_filled = record.get(
+        "executedQty"
+    )
+
+    if raw_filled is None:
+
+        raw_filled = record.get(
+            "filledQty"
+        )
+
+    quantity_reported = (
+        raw_filled is not None
+        and raw_filled != ""
+    )
+
+    filled = (
+
+        D(raw_filled)
+
+        if quantity_reported
+
+        else D("0")
+    )
+
+    if filled < 0:
+
+        raise RuntimeError(
+            "NEGATIVE EXCHANGE FILLED QUANTITY"
+        )
+
+    price = unit_13_virtual_fill_price(
+        record
+    )
+
+    if raw_status == "FILLED":
+
+        status = (
+
+            "FILLED"
+
+            if filled > 0
+
+            else "FILL_QUANTITY_UNREPORTED"
+        )
+
+    elif raw_status in (
+
+        "REJECTED",
+
+        "CANCELED",
+
+        "CANCELLED",
+
+        "EXPIRED",
+    ):
+
+        if not quantity_reported:
+
+            status = (
+                "TERMINAL_QUANTITY_UNREPORTED"
+            )
+
+        else:
+
+            status = (
+
+                "PARTIAL_TERMINAL"
+
+                if filled > 0
+
+                else raw_status
+            )
+
+    elif filled > 0:
+
+        status = "PARTIALLY_FILLED"
+
+    elif exchange_id:
+
+        status = "ACKNOWLEDGED"
+
+    else:
+
+        status = "SUBMISSION_UNCERTAIN"
+
+    return {
+
+        "exchange_order_id":
+
+            str(exchange_id)
+
+            if exchange_id is not None
+
+            else None,
+
+        "client_id":
+
+            str(client_id)
+
+            if client_id is not None
+
+            else None,
+
+        "status":
+            status,
+
+        "exchange_status":
+            raw_status,
+
+        "confirmed_quantity":
+            filled,
+
+        "quantity_reported":
+            quantity_reported,
+
+        "confirmed_average_price":
+            price,
+
+        "response":
+            response,
+    }
+
+
+# ============================================================
+# 13.40 PERSIST CONFIRMED CLOSING TRANSACTION
+#
+# CUMULATIVE FILL UPDATE PER ORDER ONLY
+# NEVER CUMULATIVE POSITION ALLOCATION
+# ============================================================
+
+def unit_13_virtual_update_close(
+    client_id,
+    response,
+):
+
+    D = unit_13_virtual_decimal
+
+    details = unit_13_virtual_response_details(
+        response
+    )
+
+    db = unit_13_virtual_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        previous = db.execute("""
+
+            SELECT *
+
+            FROM virtual_closing_transactions
+
+            WHERE client_id = ?
+
+        """, (
+
+            str(client_id),
+
+        )).fetchone()
+
+        if previous is None:
+
+            raise RuntimeError(
+                "UNKNOWN VIRTUAL CLOSE TRANSACTION"
+            )
+
+        reported_client = details[
+            "client_id"
+        ]
+
+        if (
+
+            reported_client is not None
+
+            and reported_client != str(client_id)
+        ):
+
+            raise RuntimeError(
+                "CLOSING CLIENT ID CONFLICT"
+            )
+
+        old_exchange_id = previous[
+            "exchange_order_id"
+        ]
+
+        new_exchange_id = details[
+            "exchange_order_id"
+        ]
+
+        if (
+
+            old_exchange_id
+
+            and new_exchange_id
+
+            and old_exchange_id != new_exchange_id
+        ):
+
+            raise RuntimeError(
+                "CLOSING EXCHANGE ORDER ID CONFLICT"
+            )
+
+        exchange_id = (
+
+            old_exchange_id
+
+            or new_exchange_id
+        )
+
+        old_filled = D(
+            previous["confirmed_quantity"]
+        )
+
+        requested = D(
+            previous["requested_quantity"]
+        )
+
+        new_filled = details[
+            "confirmed_quantity"
+        ]
+
+        if not details["quantity_reported"]:
+
+            new_filled = old_filled
+
+        if new_filled < old_filled:
+
+            db.execute("COMMIT")
+
+            return dict(previous)
+
+        if new_filled > requested:
+
+            raise RuntimeError(
+                "EXCHANGE FILL EXCEEDS "
+                "RESERVED CLOSE QUANTITY"
+            )
+
+        position = unit_13_virtual_read_from_db(
+
+            db,
+
+            previous["virtual_id"],
+        )
+
+        additional = (
+
+            new_filled - old_filled
+        )
+
+        if additional > position[
+            "remaining_quantity"
+        ]:
+
+            raise RuntimeError(
+                "CLOSE FILL EXCEEDS "
+                "VIRTUAL REMAINING QUANTITY"
+            )
+
+        status = details["status"]
+
+        if status == "FILLED":
+
+            if new_filled != requested:
+
+                status = (
+                    "FILL_QUANTITY_MISMATCH"
+                )
+
+        if previous["status"] in (
+            UNIT13_VIRTUAL_TERMINAL_STATES
+        ):
+
+            if status not in (
+                UNIT13_VIRTUAL_TERMINAL_STATES
+            ):
+
+                status = previous["status"]
+
+        price = details[
+            "confirmed_average_price"
+        ]
+
+        old_value = D(
+            previous["confirmed_value"]
+        )
+
+        if price is not None:
+
+            confirmed_value = (
+                new_filled * price
+            )
+
+        else:
+
+            confirmed_value = old_value
+
+        db.execute("""
+
+            UPDATE virtual_closing_transactions
+
+            SET confirmed_quantity = ?,
+
+                confirmed_value = ?,
+
+                exchange_order_id = ?,
+
+                status = ?,
+
+                response = ?,
+
+                updated_at = ?
+
+            WHERE client_id = ?
+
+        """, (
+
+            unit_13_virtual_amount(
+                new_filled
+            ),
+
+            unit_13_virtual_amount(
+                confirmed_value
+            ),
+
+            exchange_id,
+
+            status,
+
+            json.dumps(
+
+                response,
+
+                default=str,
+            ),
+
+            unit_13_virtual_now(),
+
+            str(client_id),
+
+        ))
+
+        db.execute("COMMIT")
+
+    except Exception:
+
+        if db.in_transaction:
+
+            db.execute("ROLLBACK")
+
+        raise
+
+    finally:
+
+        db.close()
+
+    return unit_13_virtual_close_order(
+        client_id
+    )
+
+
+# ============================================================
+# 13.41 MATCH INDEPENDENT EXCHANGE HISTORY ORDER
+# CLIENT ID OR VERIFIED EXCHANGE ORDER ID
+# NEVER MATCH BY SIDE AND QUANTITY ALONE
+# ============================================================
+
+def unit_13_virtual_history_match(
+    transaction,
+    history,
+):
+
+    client_id = str(
+        transaction["client_id"]
+    )
+
+    exchange_id = transaction.get(
+        "exchange_order_id"
+    )
+
+    symbol = str(
+        transaction["symbol"]
+    ).upper()
+
+    side = str(
+        transaction["position_side"]
+    ).upper()
+
+    expected_order_side = (
+
+        "SELL"
+
+        if side == "LONG"
+
+        else "BUY"
+    )
+
+    matches = []
+
+    for order in history:
+
+        if not isinstance(order, dict):
+
+            continue
+
+        current_symbol = str(
+
+            order.get("symbol")
+
+            or ""
+
+        ).upper()
+
+        if current_symbol != symbol:
+
+            continue
+
+        position_side = str(
+
+            order.get("positionSide")
+
+            or ""
+
+        ).upper()
+
+        if position_side and position_side != side:
+
+            continue
+
+        order_side = str(
+
+            order.get("side")
+
+            or ""
+
+        ).upper()
+
+        if order_side and order_side != expected_order_side:
+
+            continue
+
+        current_client = (
+
+            order.get("clientOrderId")
+
+            or order.get("newClientOrderId")
+
+            or order.get("clientOid")
+        )
+
+        current_exchange = (
+
+            order.get("orderId")
+
+            or order.get("order_id")
+        )
+
+        client_match = (
+
+            current_client is not None
+
+            and str(current_client) == client_id
+        )
+
+        exchange_match = (
+
+            exchange_id is not None
+
+            and current_exchange is not None
+
+            and str(current_exchange)
+                == str(exchange_id)
+        )
+
+        if not (
+            client_match or exchange_match
+        ):
+
+            continue
+
+        if (
+
+            current_client is not None
+
+            and str(current_client) != client_id
+        ):
+
+            continue
+
+        if (
+
+            exchange_id is not None
+
+            and current_exchange is not None
+
+            and str(current_exchange)
+                != str(exchange_id)
+        ):
+
+            continue
+
+        matches.append(order)
+
+    if not matches:
+
+        return None
+
+    def ranking(order):
+
+        details = (
+            unit_13_virtual_response_details(
+                order
+            )
+        )
+
+        return (
+
+            details["confirmed_quantity"],
+
+            details["status"] in (
+                UNIT13_VIRTUAL_TERMINAL_STATES
+            ),
+        )
+
+    return max(
+
+        matches,
+
+        key=ranking,
+    )
+
+
+# ============================================================
+# 13.42 INDEPENDENT ORDER RECONCILIATION
+# ============================================================
+
+def unit_13_virtual_reconcile_order(
+    client_id,
+    history=None,
+):
+
+    transaction = unit_13_virtual_close_order(
+        client_id
+    )
+
+    if transaction is None:
+
+        return None
+
+    if transaction["status"] == "RESERVED":
+
+        return transaction
+
+    if history is None:
+
+        history = unit_13_v4_history(
+
+            transaction["symbol"]
+        )
+
+    matched = unit_13_virtual_history_match(
+
+        transaction,
+
+        history,
+    )
+
+    if matched is None:
+
+        return transaction
+
+    updated = unit_13_virtual_update_close(
+
+        client_id,
+
+        matched,
+    )
+
+    action = updated["action"]
+
+    if action in (
+
+        "TP1",
+
+        "TP2",
+
+        "TP3",
+    ):
+
+        unit_13_virtual_complete_target(
+
+            updated["virtual_id"],
+
+            action,
+        )
+
+    unit_13_virtual_finalize(
+
+        updated["virtual_id"]
+    )
+
+    return updated
+
+
+# ============================================================
+# 13.43 RECONCILE ALL INDEPENDENT PENDING ORDERS
+# NO GLOBAL PENDING ORDER BLOCKER
+# ============================================================
+
+def unit_13_virtual_reconcile_pending(
+    symbol=None,
+):
+
+    orders = unit_13_virtual_pending_orders(
+
+        symbol=symbol,
+    )
+
+    history_cache = {}
+
+    results = []
+
+    for order in orders:
+
+        if order["status"] == "RESERVED":
+
+            results.append(order)
+
+            continue
+
+        current_symbol = order["symbol"]
+
+        try:
+
+            if current_symbol not in history_cache:
+
+                history_cache[current_symbol] = (
+
+                    unit_13_v4_history(
+                        current_symbol
+                    )
+                )
+
+            result = (
+                unit_13_virtual_reconcile_order(
+
+                    order["client_id"],
+
+                    history_cache[current_symbol],
+                )
+            )
+
+            results.append(result)
+
+        except Exception as exc:
+
+            results.append({
+
+                "client_id":
+                    order["client_id"],
+
+                "virtual_id":
+                    order["virtual_id"],
+
+                "status":
+                    "RECONCILIATION_ERROR",
+
+                "error":
+                    str(exc),
+            })
+
+    return results
+
+
+# ============================================================
+# 13.44 DIRECT INDEPENDENT CLOSE EXECUTION
+# SHARED WITH UNIT 14 V7
+# ============================================================
+
+def unit_13_virtual_submit_reserved(
+    client_id,
+):
+
+    transaction = unit_13_virtual_close_order(
+        client_id
+    )
+
+    if transaction is None:
+
+        raise RuntimeError(
+            "RESERVED TRANSACTION NOT FOUND"
+        )
+
+    if not unit_13_virtual_claim_submission(
+        client_id
+    ):
+
+        return unit_13_virtual_close_order(
+            client_id
+        )
+
+    try:
+
+        response = unit_13_submit_close(
+
+            transaction["symbol"],
+
+            transaction["position_side"],
+
+            transaction["requested_quantity"],
+
+            client_id,
+        )
+
+        updated = unit_13_virtual_update_close(
+
+            client_id,
+
+            response,
+        )
+
+    except Exception as exc:
+
+        unit_13_virtual_mark_uncertain(
+
+            client_id,
+
+            exc,
+        )
+
+        return unit_13_virtual_close_order(
+            client_id
+        )
+
+    action = updated["action"]
+
+    if action in (
+
+        "TP1",
+
+        "TP2",
+
+        "TP3",
+    ):
+
+        unit_13_virtual_complete_target(
+
+            updated["virtual_id"],
+
+            action,
+        )
+
+    unit_13_virtual_finalize(
+
+        updated["virtual_id"]
+    )
+
+    return updated
+
+
+# ============================================================
+# 13.45 INDEPENDENT DIRECT CLOSE CONTROLLER
+# TP1 / TP2 / TP3 / BREAK EVEN
+# ============================================================
+
+def unit_13_virtual_execute_close(
+    virtual_id,
+    action,
+    requested_quantity,
+    quantity_step,
+    minimum_quantity,
+):
+
+    position = unit_13_virtual_position(
+        virtual_id
+    )
+
+    if position is None:
+
+        return {
+
+            "status":
+                "VIRTUAL_POSITION_NOT_FOUND",
+
+            "virtual_id":
+                virtual_id,
+        }
+
+    capacity = unit_13_virtual_exchange_capacity(
+
+        position["symbol"],
+
+        position["position_side"],
+    )
+
+    reservation = unit_13_virtual_reserve_close(
+
+        virtual_id,
+
+        action,
+
+        requested_quantity,
+
+        capacity,
+
+        quantity_step,
+
+        minimum_quantity,
+    )
+
+    if reservation is None:
+
+        return {
+
+            "status":
+                "NO_EXECUTABLE_CLOSE_QUANTITY",
+
+            "virtual_id":
+                virtual_id,
+
+            "action":
+                action,
+        }
+
+    return unit_13_virtual_submit_reserved(
+
+        reservation["client_id"]
+    )
+
+
+# ============================================================
+# 13.46 REGISTER CONFIRMED BACKUP OPENING RESPONSE
+# UNIT 14 V7 HANDOVER INTERFACE
+# ============================================================
+
+def unit_13_virtual_register_open_response(
+    parent_cycle_id,
+    symbol,
+    side,
+    entry_stage,
+    response,
+):
+
+    details = unit_13_virtual_response_details(
+        response
+    )
+
+    quantity = details[
+        "confirmed_quantity"
+    ]
+
+    price = details[
+        "confirmed_average_price"
+    ]
+
+    exchange_id = details[
+        "exchange_order_id"
+    ]
+
+    if quantity <= 0:
+
+        return {
+
+            "status":
+                "OPENING_FILL_UNCONFIRMED",
+
+            "virtual_id":
+                None,
+        }
+
+    if not exchange_id:
+
+        return {
+
+            "status":
+                "OPENING_ORDER_ID_UNCONFIRMED",
+
+            "virtual_id":
+                None,
+        }
+
+    if price is None:
+
+        return {
+
+            "status":
+                "OPENING_FILL_PRICE_UNCONFIRMED",
+
+            "virtual_id":
+                None,
+
+            "exchange_order_id":
+                exchange_id,
+
+            "confirmed_quantity":
+                quantity,
+        }
+
+    record = unit_13_virtual_exchange_record(
+        response
+    )
+
+    reported_symbol = str(
+
+        record.get("symbol")
+
+        or ""
+
+    ).upper()
+
+    reported_side = str(
+
+        record.get("positionSide")
+
+        or ""
+
+    ).upper()
+
+    reported_order_side = str(
+
+        record.get("side")
+
+        or ""
+
+    ).upper()
+
+    expected_order_side = (
+
+        "BUY"
+
+        if str(side).upper() == "LONG"
+
+        else "SELL"
+    )
+
+    if (
+
+        reported_symbol
+
+        and reported_symbol != str(symbol).upper()
+    ):
+
+        raise RuntimeError(
+            "OPENING SYMBOL CONFLICT"
+        )
+
+    if (
+
+        reported_side
+
+        and reported_side != str(side).upper()
+    ):
+
+        raise RuntimeError(
+            "OPENING POSITION SIDE CONFLICT"
+        )
+
+    if (
+
+        reported_order_side
+
+        and reported_order_side != expected_order_side
+    ):
+
+        raise RuntimeError(
+            "OPENING ORDER SIDE CONFLICT"
+        )
+
+    virtual_id = unit_13_virtual_register_opening(
+
+        parent_cycle_id,
+
+        symbol,
+
+        side,
+
+        entry_stage,
+
+        exchange_id,
+
+        quantity,
+
+        price,
+    )
+
+    return {
+
+        "status":
+            "OPENING_FILL_REGISTERED",
+
+        "virtual_id":
+            virtual_id,
+
+        "exchange_order_id":
+            exchange_id,
+
+        "confirmed_quantity":
+            quantity,
+
+        "confirmed_average_price":
+            price,
+
+        "exchange_status":
+            details["status"],
+    }
+
+
+# ============================================================
+# 13.47 INDEPENDENT POSITION RECONCILIATION SUMMARY
+# EXCHANGE QUANTITY IS A VERIFICATION REFERENCE
+# ============================================================
+
+def unit_13_virtual_reconciliation_summary(
+    symbol,
+    side,
+):
+
+    D = unit_13_virtual_decimal
+
+    positions = unit_13_virtual_active_positions(
+
+        symbol=symbol,
+
+        side=side,
+    )
+
+    virtual_remaining = sum(
+
+        (
+            position["remaining_quantity"]
+
+            for position in positions
+        ),
+
+        D("0"),
+    )
+
+    unresolved = sum(
+
+        (
+            position["unresolved_quantity"]
+
+            for position in positions
+        ),
+
+        D("0"),
+    )
+
+    exchange_quantity = (
+        unit_13_virtual_exchange_capacity(
+
+            symbol,
+
+            side,
+        )
+    )
+
+    difference = (
+
+        exchange_quantity
+
+        - virtual_remaining
+    )
+
+    if difference == 0:
+
+        status = "RECONCILED"
+
+    elif difference > 0:
+
+        status = "UNREGISTERED_EXCHANGE_QUANTITY"
+
+    else:
+
+        status = "VIRTUAL_QUANTITY_EXCEEDS_EXCHANGE"
+
+    return {
+
+        "symbol":
+            str(symbol).upper(),
+
+        "position_side":
+            str(side).upper(),
+
+        "virtual_position_count":
+            len(positions),
+
+        "virtual_remaining_quantity":
+            virtual_remaining,
+
+        "exchange_position_quantity":
+            exchange_quantity,
+
+        "unresolved_close_quantity":
+            unresolved,
+
+        "quantity_difference":
+            difference,
+
+        "status":
+            status,
+
+        "positions":
+            positions,
+    }
+
+
+# ============================================================
+# 13.48 INDEPENDENT CONFIRMED TRANSACTION HANDOVER
+# UNIT 14 / UNIT 15 COMPATIBILITY FOUNDATION
+# ============================================================
+
+def unit_13_virtual_confirmed_transactions(
+    virtual_id=None,
+    symbol=None,
+):
+
+    D = unit_13_virtual_decimal
+
+    db = unit_13_virtual_db()
+
+    try:
+
+        query = """
+
+            SELECT
+
+                c.*,
+
+                p.parent_cycle_id,
+
+                p.entry_stage
+
+            FROM virtual_closing_transactions c
+
+            JOIN virtual_positions p
+
+                ON p.virtual_id = c.virtual_id
+
+            WHERE 1 = 1
+
+        """
+
+        params = []
+
+        if virtual_id is not None:
+
+            query += " AND c.virtual_id = ?"
+
+            params.append(
+                str(virtual_id)
+            )
+
+        if symbol is not None:
+
+            query += " AND c.symbol = ?"
+
+            params.append(
+                str(symbol).upper()
+            )
+
+        query += " ORDER BY c.created_at"
+
+        rows = db.execute(
+
+            query,
+
+            params,
+        ).fetchall()
+
+        results = []
+
+        for row in rows:
+
+            quantity = D(
+                row["confirmed_quantity"]
+            )
+
+            if quantity <= 0:
+
+                continue
+
+            if not row["exchange_order_id"]:
+
+                continue
+
+            results.append({
+
+                "virtual_id":
+                    row["virtual_id"],
+
+                "cycle_id":
+                    row["virtual_id"],
+
+                "parent_cycle_id":
+                    row["parent_cycle_id"],
+
+                "entry_stage":
+                    row["entry_stage"],
+
+                "symbol":
+                    row["symbol"],
+
+                "position_side":
+                    row["position_side"],
+
+                "action":
+                    row["action"],
+
+                "client_id":
+                    row["client_id"],
+
+                "exchange_order_id":
+                    row["exchange_order_id"],
+
+                "confirmed_filled":
+
+                    unit_13_virtual_amount(
+                        quantity
+                    ),
+
+                "confirmed_value":
+                    row["confirmed_value"],
+
+                "status":
+                    row["status"],
+            })
+
+        return results
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# END COMPLETE UNIT 13 V10
+# PART 3 OF 5
+# NEXT: INDEPENDENT TP1 / TP2 / TP3 HANDOVER
+# ZERO INDENTATION
+# ============================================================
+
+
+
+    
 # ============================================================
 # COMPLETE UNIT 13 V9
 # PART 1 OF 3
