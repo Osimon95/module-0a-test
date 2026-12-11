@@ -13934,7 +13934,1826 @@ print(
 # ZERO INDENTATION
 # ============================================================
 
+# ============================================================
+# COMPLETE UNIT 13 V10
+# PART 2 OF 5
+# PERSISTENT INDEPENDENT VIRTUAL POSITION ACCOUNTING
+# ZERO INDENTATION
+# ============================================================
 
+import os
+import time
+import json
+import hashlib
+import sqlite3
+
+from decimal import Decimal
+
+
+# ============================================================
+# 13.15 INDEPENDENT VIRTUAL POSITION CONFIGURATION
+# ============================================================
+
+UNIT13_VIRTUAL_DB_PATH = (
+    "/var/data/unit13_virtual_positions_v10.sqlite3"
+)
+
+UNIT13_VIRTUAL_ENTRY_STAGES = (
+    "E0",
+    "B1",
+    "B2",
+    "B3",
+    "B4",
+    "B5",
+)
+
+UNIT13_VIRTUAL_CLOSE_ACTIONS = (
+    "TP1",
+    "TP2",
+    "TP3",
+    "BE-C",
+    "H1-C",
+    "H2-C",
+    "R1-C",
+    "R2-C",
+    "EXTERNAL-C",
+)
+
+UNIT13_VIRTUAL_TERMINAL_STATES = (
+    "FILLED",
+    "REJECTED",
+    "CANCELED",
+    "CANCELLED",
+    "EXPIRED",
+    "PARTIAL_TERMINAL",
+    "TERMINAL_UNFILLED",
+)
+
+
+# ============================================================
+# 13.16 DECIMAL AND TIMESTAMP UTILITIES
+# ============================================================
+
+def unit_13_virtual_decimal(value):
+
+    result = Decimal(str(value))
+
+    if not result.is_finite():
+
+        raise ValueError(
+            "NONFINITE VIRTUAL POSITION VALUE"
+        )
+
+    return result
+
+
+def unit_13_virtual_amount(value):
+
+    return format(
+        unit_13_virtual_decimal(value),
+        "f",
+    )
+
+
+def unit_13_virtual_now():
+
+    return int(time.time() * 1000)
+
+
+# ============================================================
+# 13.17 PERSISTENT VIRTUAL POSITION DATABASE
+# NO HISTORY DELETION
+# ============================================================
+
+def unit_13_virtual_db():
+
+    directory = os.path.dirname(
+        UNIT13_VIRTUAL_DB_PATH
+    )
+
+    if directory:
+
+        os.makedirs(
+            directory,
+            exist_ok=True,
+        )
+
+    db = sqlite3.connect(
+        UNIT13_VIRTUAL_DB_PATH,
+        timeout=30,
+        isolation_level=None,
+    )
+
+    db.row_factory = sqlite3.Row
+
+    db.execute(
+        "PRAGMA journal_mode=WAL"
+    )
+
+    db.execute(
+        "PRAGMA foreign_keys=ON"
+    )
+
+    db.execute(
+        "PRAGMA busy_timeout=30000"
+    )
+
+    db.executescript("""
+
+        CREATE TABLE IF NOT EXISTS
+        virtual_positions (
+
+            virtual_id TEXT PRIMARY KEY,
+
+            parent_cycle_id TEXT NOT NULL,
+
+            symbol TEXT NOT NULL,
+
+            position_side TEXT NOT NULL,
+
+            entry_stage TEXT NOT NULL,
+
+            opening_complete INTEGER NOT NULL
+                DEFAULT 0,
+
+            status TEXT NOT NULL
+                DEFAULT 'ACTIVE',
+
+            created_at INTEGER NOT NULL,
+
+            updated_at INTEGER NOT NULL,
+
+            UNIQUE (
+
+                parent_cycle_id,
+
+                symbol,
+
+                position_side,
+
+                entry_stage
+            )
+        );
+
+
+        CREATE TABLE IF NOT EXISTS
+        virtual_opening_transactions (
+
+            symbol TEXT NOT NULL,
+
+            exchange_order_id TEXT NOT NULL,
+
+            virtual_id TEXT NOT NULL,
+
+            confirmed_quantity TEXT NOT NULL,
+
+            confirmed_value TEXT NOT NULL,
+
+            updated_at INTEGER NOT NULL,
+
+            PRIMARY KEY (
+
+                symbol,
+
+                exchange_order_id
+            ),
+
+            FOREIGN KEY (virtual_id)
+
+                REFERENCES virtual_positions(
+                    virtual_id
+                )
+        );
+
+
+        CREATE TABLE IF NOT EXISTS
+        virtual_closing_transactions (
+
+            client_id TEXT PRIMARY KEY,
+
+            virtual_id TEXT NOT NULL,
+
+            symbol TEXT NOT NULL,
+
+            position_side TEXT NOT NULL,
+
+            action TEXT NOT NULL,
+
+            requested_quantity TEXT NOT NULL,
+
+            confirmed_quantity TEXT NOT NULL
+                DEFAULT '0',
+
+            confirmed_value TEXT NOT NULL
+                DEFAULT '0',
+
+            exchange_order_id TEXT,
+
+            status TEXT NOT NULL,
+
+            response TEXT,
+
+            created_at INTEGER NOT NULL,
+
+            updated_at INTEGER NOT NULL,
+
+            FOREIGN KEY (virtual_id)
+
+                REFERENCES virtual_positions(
+                    virtual_id
+                )
+        );
+
+
+        CREATE TABLE IF NOT EXISTS
+        virtual_tp_targets (
+
+            virtual_id TEXT NOT NULL,
+
+            stage TEXT NOT NULL,
+
+            target_quantity TEXT NOT NULL,
+
+            target_price TEXT,
+
+            activated INTEGER NOT NULL
+                DEFAULT 0,
+
+            completed INTEGER NOT NULL
+                DEFAULT 0,
+
+            updated_at INTEGER NOT NULL,
+
+            PRIMARY KEY (
+
+                virtual_id,
+
+                stage
+            ),
+
+            FOREIGN KEY (virtual_id)
+
+                REFERENCES virtual_positions(
+                    virtual_id
+                )
+        );
+
+
+        CREATE TABLE IF NOT EXISTS
+        virtual_runtime_state (
+
+            virtual_id TEXT NOT NULL,
+
+            state_key TEXT NOT NULL,
+
+            state_value TEXT,
+
+            updated_at INTEGER NOT NULL,
+
+            PRIMARY KEY (
+
+                virtual_id,
+
+                state_key
+            ),
+
+            FOREIGN KEY (virtual_id)
+
+                REFERENCES virtual_positions(
+                    virtual_id
+                )
+        );
+
+
+        CREATE INDEX IF NOT EXISTS
+        virtual_active_position_index
+
+        ON virtual_positions (
+
+            symbol,
+
+            position_side,
+
+            status
+        );
+
+
+        CREATE INDEX IF NOT EXISTS
+        virtual_parent_cycle_index
+
+        ON virtual_positions (
+
+            parent_cycle_id,
+
+            entry_stage
+        );
+
+
+        CREATE INDEX IF NOT EXISTS
+        virtual_opening_index
+
+        ON virtual_opening_transactions (
+
+            virtual_id
+        );
+
+
+        CREATE INDEX IF NOT EXISTS
+        virtual_closing_index
+
+        ON virtual_closing_transactions (
+
+            virtual_id,
+
+            action,
+
+            status
+        );
+
+
+        CREATE UNIQUE INDEX IF NOT EXISTS
+        virtual_exchange_close_identity
+
+        ON virtual_closing_transactions (
+
+            symbol,
+
+            exchange_order_id
+        )
+
+        WHERE exchange_order_id IS NOT NULL;
+
+    """)
+
+    return db
+
+
+# ============================================================
+# 13.18 INDEPENDENT VIRTUAL POSITION IDENTITY
+# ============================================================
+
+def unit_13_virtual_id(
+    parent_cycle_id,
+    symbol,
+    side,
+    entry_stage,
+):
+
+    symbol = str(symbol).strip().upper()
+
+    side = str(side).strip().upper()
+
+    stage = str(entry_stage).strip().upper()
+
+    if not parent_cycle_id or not symbol:
+
+        raise ValueError(
+            "MISSING VIRTUAL POSITION IDENTITY"
+        )
+
+    if side not in ("LONG", "SHORT"):
+
+        raise ValueError(
+            "INVALID VIRTUAL POSITION SIDE"
+        )
+
+    if stage not in UNIT13_VIRTUAL_ENTRY_STAGES:
+
+        raise ValueError(
+            "INVALID VIRTUAL ENTRY STAGE"
+        )
+
+    identity = json.dumps(
+
+        [
+            str(parent_cycle_id),
+            symbol,
+            side,
+            stage,
+        ],
+
+        separators=(",", ":"),
+
+    )
+
+    digest = hashlib.sha256(
+
+        identity.encode("utf-8")
+
+    ).hexdigest()[:24]
+
+    return (
+        "VP-"
+        + stage
+        + "-"
+        + digest
+    )
+
+
+# ============================================================
+# 13.19 REGISTER CONFIRMED OPENING TRANSACTION
+# INDIVIDUAL ENTRY ACCOUNTING
+# PROGRESSIVE FILL SUPPORT
+# ============================================================
+
+def unit_13_virtual_register_opening(
+    parent_cycle_id,
+    symbol,
+    side,
+    entry_stage,
+    exchange_order_id,
+    confirmed_quantity,
+    confirmed_average_price,
+):
+
+    D = unit_13_virtual_decimal
+
+    symbol = str(symbol).upper()
+
+    side = str(side).upper()
+
+    stage = str(entry_stage).upper()
+
+    quantity = D(confirmed_quantity)
+
+    price = D(confirmed_average_price)
+
+    if quantity <= 0 or price <= 0:
+
+        raise ValueError(
+            "INVALID CONFIRMED OPENING FILL"
+        )
+
+    if not exchange_order_id:
+
+        raise ValueError(
+            "MISSING OPENING EXCHANGE ORDER ID"
+        )
+
+    exchange_order_id = str(
+        exchange_order_id
+    )
+
+    confirmed_value = quantity * price
+
+    virtual_id = unit_13_virtual_id(
+
+        parent_cycle_id,
+
+        symbol,
+
+        side,
+
+        stage,
+    )
+
+    now = unit_13_virtual_now()
+
+    db = unit_13_virtual_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        db.execute("""
+
+            INSERT OR IGNORE INTO
+            virtual_positions (
+
+                virtual_id,
+
+                parent_cycle_id,
+
+                symbol,
+
+                position_side,
+
+                entry_stage,
+
+                created_at,
+
+                updated_at
+            )
+
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+
+        """, (
+
+            virtual_id,
+
+            str(parent_cycle_id),
+
+            symbol,
+
+            side,
+
+            stage,
+
+            now,
+
+            now,
+        ))
+
+        previous = db.execute("""
+
+            SELECT *
+
+            FROM virtual_opening_transactions
+
+            WHERE symbol = ?
+
+            AND exchange_order_id = ?
+
+        """, (
+
+            symbol,
+
+            exchange_order_id,
+
+        )).fetchone()
+
+        if previous is not None:
+
+            if previous["virtual_id"] != virtual_id:
+
+                raise RuntimeError(
+                    "OPENING ORDER OWNERSHIP CONFLICT"
+                )
+
+            old_quantity = D(
+                previous["confirmed_quantity"]
+            )
+
+            if quantity < old_quantity:
+
+                db.execute("COMMIT")
+
+                return virtual_id
+
+        position = db.execute("""
+
+            SELECT *
+
+            FROM virtual_positions
+
+            WHERE virtual_id = ?
+
+        """, (
+
+            virtual_id,
+
+        )).fetchone()
+
+        if position["opening_complete"]:
+
+            new_quantity = (
+
+                previous is None
+
+                or quantity > D(
+                    previous["confirmed_quantity"]
+                )
+            )
+
+            if new_quantity:
+
+                raise RuntimeError(
+                    "LATE OPENING FILL REQUIRES "
+                    "EXPLICIT RECONCILIATION"
+                )
+
+        db.execute("""
+
+            INSERT INTO
+            virtual_opening_transactions (
+
+                symbol,
+
+                exchange_order_id,
+
+                virtual_id,
+
+                confirmed_quantity,
+
+                confirmed_value,
+
+                updated_at
+            )
+
+            VALUES (?, ?, ?, ?, ?, ?)
+
+            ON CONFLICT (
+
+                symbol,
+
+                exchange_order_id
+            )
+
+            DO UPDATE SET
+
+                confirmed_quantity =
+                    excluded.confirmed_quantity,
+
+                confirmed_value =
+                    excluded.confirmed_value,
+
+                updated_at =
+                    excluded.updated_at
+
+        """, (
+
+            symbol,
+
+            exchange_order_id,
+
+            virtual_id,
+
+            unit_13_virtual_amount(
+                quantity
+            ),
+
+            unit_13_virtual_amount(
+                confirmed_value
+            ),
+
+            now,
+        ))
+
+        db.execute("""
+
+            UPDATE virtual_positions
+
+            SET updated_at = ?
+
+            WHERE virtual_id = ?
+
+        """, (
+
+            now,
+
+            virtual_id,
+        ))
+
+        db.execute("COMMIT")
+
+        return virtual_id
+
+    except Exception:
+
+        if db.in_transaction:
+
+            db.execute("ROLLBACK")
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 13.20 READ INDIVIDUAL POSITION ACCOUNTING
+# INTERNAL DATABASE SNAPSHOT
+# ============================================================
+
+def unit_13_virtual_read_from_db(
+    db,
+    virtual_id,
+):
+
+    D = unit_13_virtual_decimal
+
+    position = db.execute("""
+
+        SELECT *
+
+        FROM virtual_positions
+
+        WHERE virtual_id = ?
+
+    """, (
+
+        virtual_id,
+
+    )).fetchone()
+
+    if position is None:
+
+        return None
+
+    opening_rows = db.execute("""
+
+        SELECT *
+
+        FROM virtual_opening_transactions
+
+        WHERE virtual_id = ?
+
+        ORDER BY rowid
+
+    """, (
+
+        virtual_id,
+
+    )).fetchall()
+
+    closing_rows = db.execute("""
+
+        SELECT *
+
+        FROM virtual_closing_transactions
+
+        WHERE virtual_id = ?
+
+        ORDER BY rowid
+
+    """, (
+
+        virtual_id,
+
+    )).fetchall()
+
+    opened = sum(
+
+        (
+            D(row["confirmed_quantity"])
+
+            for row in opening_rows
+        ),
+
+        D("0"),
+    )
+
+    opening_value = sum(
+
+        (
+            D(row["confirmed_value"])
+
+            for row in opening_rows
+        ),
+
+        D("0"),
+    )
+
+    closed = sum(
+
+        (
+            D(row["confirmed_quantity"])
+
+            for row in closing_rows
+        ),
+
+        D("0"),
+    )
+
+    closing_value = sum(
+
+        (
+            D(row["confirmed_value"])
+
+            for row in closing_rows
+        ),
+
+        D("0"),
+    )
+
+    unresolved = D("0")
+
+    confirmed_by_action = {}
+
+    unresolved_by_action = {}
+
+    for row in closing_rows:
+
+        action = row["action"]
+
+        confirmed = D(
+            row["confirmed_quantity"]
+        )
+
+        requested = D(
+            row["requested_quantity"]
+        )
+
+        confirmed_by_action[action] = (
+
+            confirmed_by_action.get(
+                action,
+                D("0"),
+            )
+
+            + confirmed
+        )
+
+        if row["status"] not in (
+            UNIT13_VIRTUAL_TERMINAL_STATES
+        ):
+
+            outstanding = max(
+
+                D("0"),
+
+                requested - confirmed,
+            )
+
+            unresolved += outstanding
+
+            unresolved_by_action[action] = (
+
+                unresolved_by_action.get(
+                    action,
+                    D("0"),
+                )
+
+                + outstanding
+            )
+
+    remaining = opened - closed
+
+    available = max(
+
+        D("0"),
+
+        remaining - unresolved,
+    )
+
+    entry_price = (
+
+        opening_value / opened
+
+        if opened > 0
+
+        else None
+    )
+
+    result = dict(position)
+
+    result.update({
+
+        "entry_price":
+            entry_price,
+
+        "confirmed_opened":
+            opened,
+
+        "confirmed_opening_value":
+            opening_value,
+
+        "confirmed_closed":
+            closed,
+
+        "confirmed_closing_value":
+            closing_value,
+
+        "remaining_quantity":
+            remaining,
+
+        "unresolved_quantity":
+            unresolved,
+
+        "available_close_quantity":
+            available,
+
+        "confirmed_by_action":
+            confirmed_by_action,
+
+        "unresolved_by_action":
+            unresolved_by_action,
+
+        "accounting_valid": (
+
+            opened >= closed >= 0
+
+            and unresolved <= remaining
+        ),
+
+        "opening_transactions": [
+
+            dict(row)
+
+            for row in opening_rows
+        ],
+
+        "closing_transactions": [
+
+            dict(row)
+
+            for row in closing_rows
+        ],
+
+    })
+
+    return result
+
+
+# ============================================================
+# 13.21 READ INDEPENDENT VIRTUAL POSITION
+# ============================================================
+
+def unit_13_virtual_position(
+    virtual_id,
+):
+
+    db = unit_13_virtual_db()
+
+    try:
+
+        db.execute("BEGIN")
+
+        result = unit_13_virtual_read_from_db(
+
+            db,
+
+            virtual_id,
+        )
+
+        db.execute("COMMIT")
+
+        return result
+
+    finally:
+
+        if db.in_transaction:
+
+            db.execute("ROLLBACK")
+
+        db.close()
+
+
+# ============================================================
+# 13.22 INDEPENDENT ACTIVE POSITION SELECTION
+# NO SIDE-ONLY POSITION SELECTION
+# ============================================================
+
+def unit_13_virtual_active_positions(
+    symbol=None,
+    side=None,
+    parent_cycle_id=None,
+):
+
+    db = unit_13_virtual_db()
+
+    try:
+
+        db.execute("BEGIN")
+
+        query = """
+
+            SELECT virtual_id
+
+            FROM virtual_positions
+
+            WHERE status = 'ACTIVE'
+
+        """
+
+        params = []
+
+        if symbol is not None:
+
+            query += " AND symbol = ?"
+
+            params.append(
+                str(symbol).upper()
+            )
+
+        if side is not None:
+
+            query += " AND position_side = ?"
+
+            params.append(
+                str(side).upper()
+            )
+
+        if parent_cycle_id is not None:
+
+            query += " AND parent_cycle_id = ?"
+
+            params.append(
+                str(parent_cycle_id)
+            )
+
+        query += """
+
+            ORDER BY
+
+                created_at,
+
+                virtual_id
+
+        """
+
+        rows = db.execute(
+
+            query,
+
+            params,
+
+        ).fetchall()
+
+        results = []
+
+        for row in rows:
+
+            position = unit_13_virtual_read_from_db(
+
+                db,
+
+                row["virtual_id"],
+            )
+
+            if position is None:
+
+                continue
+
+            if (
+
+                position["remaining_quantity"] > 0
+
+                or position["unresolved_quantity"] > 0
+
+                or not position["opening_complete"]
+
+                or not position["accounting_valid"]
+            ):
+
+                results.append(
+                    position
+                )
+
+        db.execute("COMMIT")
+
+        return results
+
+    finally:
+
+        if db.in_transaction:
+
+            db.execute("ROLLBACK")
+
+        db.close()
+
+
+# ============================================================
+# 13.23 SELECT SPECIFIC E0 OR BACKUP POSITION
+# ============================================================
+
+def unit_13_virtual_select(
+    parent_cycle_id,
+    symbol,
+    side,
+    entry_stage,
+):
+
+    virtual_id = unit_13_virtual_id(
+
+        parent_cycle_id,
+
+        symbol,
+
+        side,
+
+        entry_stage,
+    )
+
+    return unit_13_virtual_position(
+        virtual_id
+    )
+
+
+# ============================================================
+# 13.24 CONFIRM OPENING COMPLETION
+# ONLY AFTER ALL OPENING ORDERS ARE RECONCILED
+# ============================================================
+
+def unit_13_virtual_complete_opening(
+    virtual_id,
+):
+
+    db = unit_13_virtual_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        position = unit_13_virtual_read_from_db(
+
+            db,
+
+            virtual_id,
+        )
+
+        if position is None:
+
+            raise RuntimeError(
+                "VIRTUAL POSITION NOT FOUND"
+            )
+
+        if position["confirmed_opened"] <= 0:
+
+            raise RuntimeError(
+                "NO CONFIRMED OPENING QUANTITY"
+            )
+
+        db.execute("""
+
+            UPDATE virtual_positions
+
+            SET opening_complete = 1,
+
+                updated_at = ?
+
+            WHERE virtual_id = ?
+
+        """, (
+
+            unit_13_virtual_now(),
+
+            virtual_id,
+        ))
+
+        db.execute("COMMIT")
+
+        return True
+
+    except Exception:
+
+        if db.in_transaction:
+
+            db.execute("ROLLBACK")
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 13.25 INDEPENDENT PERSISTENT RUNTIME STATE
+# TP1 / TP2 / TP3 / BREAK EVEN / TRAILING
+# ============================================================
+
+def unit_13_virtual_state_get(
+    virtual_id,
+    key,
+    default=None,
+):
+
+    db = unit_13_virtual_db()
+
+    try:
+
+        row = db.execute("""
+
+            SELECT state_value
+
+            FROM virtual_runtime_state
+
+            WHERE virtual_id = ?
+
+            AND state_key = ?
+
+        """, (
+
+            virtual_id,
+
+            str(key),
+
+        )).fetchone()
+
+        if row is None:
+
+            return default
+
+        return json.loads(
+            row["state_value"]
+        )
+
+    finally:
+
+        db.close()
+
+
+def unit_13_virtual_state_set(
+    virtual_id,
+    key,
+    value,
+):
+
+    db = unit_13_virtual_db()
+
+    try:
+
+        db.execute("""
+
+            INSERT INTO
+            virtual_runtime_state (
+
+                virtual_id,
+
+                state_key,
+
+                state_value,
+
+                updated_at
+            )
+
+            VALUES (?, ?, ?, ?)
+
+            ON CONFLICT (
+
+                virtual_id,
+
+                state_key
+            )
+
+            DO UPDATE SET
+
+                state_value =
+                    excluded.state_value,
+
+                updated_at =
+                    excluded.updated_at
+
+        """, (
+
+            virtual_id,
+
+            str(key),
+
+            json.dumps(
+
+                value,
+
+                default=str,
+            ),
+
+            unit_13_virtual_now(),
+
+        ))
+
+        return value
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 13.26 INDEPENDENT TP TARGET RECORDS
+# ============================================================
+
+def unit_13_virtual_target_get(
+    virtual_id,
+    stage,
+):
+
+    db = unit_13_virtual_db()
+
+    try:
+
+        row = db.execute("""
+
+            SELECT *
+
+            FROM virtual_tp_targets
+
+            WHERE virtual_id = ?
+
+            AND stage = ?
+
+        """, (
+
+            virtual_id,
+
+            str(stage).upper(),
+
+        )).fetchone()
+
+        if row is None:
+
+            return None
+
+        return dict(row)
+
+    finally:
+
+        db.close()
+
+
+def unit_13_virtual_target_set(
+    virtual_id,
+    stage,
+    quantity,
+    price=None,
+):
+
+    D = unit_13_virtual_decimal
+
+    stage = str(stage).upper()
+
+    quantity = D(quantity)
+
+    if stage not in (
+
+        "TP1",
+
+        "TP2",
+
+        "TP3",
+    ):
+
+        raise ValueError(
+            "INVALID VIRTUAL TP STAGE"
+        )
+
+    if quantity < 0:
+
+        raise ValueError(
+            "NEGATIVE VIRTUAL TP QUANTITY"
+        )
+
+    if price is not None:
+
+        price = D(price)
+
+        if price <= 0:
+
+            raise ValueError(
+                "INVALID VIRTUAL TP PRICE"
+            )
+
+    db = unit_13_virtual_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        position = unit_13_virtual_read_from_db(
+
+            db,
+
+            virtual_id,
+        )
+
+        if position is None:
+
+            raise RuntimeError(
+                "VIRTUAL POSITION NOT FOUND"
+            )
+
+        previous = db.execute("""
+
+            SELECT *
+
+            FROM virtual_tp_targets
+
+            WHERE virtual_id = ?
+
+            AND stage = ?
+
+        """, (
+
+            virtual_id,
+
+            stage,
+
+        )).fetchone()
+
+        if previous is not None:
+
+            if (
+
+                previous["activated"]
+
+                or previous["completed"]
+            ):
+
+                db.execute("COMMIT")
+
+                return dict(previous)
+
+        other_targets = db.execute("""
+
+            SELECT target_quantity
+
+            FROM virtual_tp_targets
+
+            WHERE virtual_id = ?
+
+            AND stage != ?
+
+        """, (
+
+            virtual_id,
+
+            stage,
+
+        )).fetchall()
+
+        allocated = sum(
+
+            (
+                D(row["target_quantity"])
+
+                for row in other_targets
+            ),
+
+            D("0"),
+        )
+
+        if (
+
+            allocated + quantity
+
+            > position["confirmed_opened"]
+        ):
+
+            raise RuntimeError(
+                "VIRTUAL TP ALLOCATION EXCEEDS "
+                "CONFIRMED OPENING QUANTITY"
+            )
+
+        db.execute("""
+
+            INSERT INTO virtual_tp_targets (
+
+                virtual_id,
+
+                stage,
+
+                target_quantity,
+
+                target_price,
+
+                updated_at
+            )
+
+            VALUES (?, ?, ?, ?, ?)
+
+            ON CONFLICT (
+
+                virtual_id,
+
+                stage
+            )
+
+            DO UPDATE SET
+
+                target_quantity =
+                    excluded.target_quantity,
+
+                target_price =
+                    excluded.target_price,
+
+                updated_at =
+                    excluded.updated_at
+
+        """, (
+
+            virtual_id,
+
+            stage,
+
+            unit_13_virtual_amount(
+                quantity
+            ),
+
+            (
+                unit_13_virtual_amount(price)
+
+                if price is not None
+
+                else None
+            ),
+
+            unit_13_virtual_now(),
+
+        ))
+
+        db.execute("COMMIT")
+
+    except Exception:
+
+        if db.in_transaction:
+
+            db.execute("ROLLBACK")
+
+        raise
+
+    finally:
+
+        db.close()
+
+    return unit_13_virtual_target_get(
+
+        virtual_id,
+
+        stage,
+    )
+
+
+# ============================================================
+# 13.27 INDEPENDENT TP ACTIVATION
+# PERSISTENT AFTER PRICE TARGET IS REACHED
+# ============================================================
+
+def unit_13_virtual_activate_target(
+    virtual_id,
+    stage,
+):
+
+    db = unit_13_virtual_db()
+
+    try:
+
+        cursor = db.execute("""
+
+            UPDATE virtual_tp_targets
+
+            SET activated = 1,
+
+                updated_at = ?
+
+            WHERE virtual_id = ?
+
+            AND stage = ?
+
+            AND completed = 0
+
+        """, (
+
+            unit_13_virtual_now(),
+
+            virtual_id,
+
+            str(stage).upper(),
+        ))
+
+        return cursor.rowcount > 0
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 13.28 CONFIRM INDIVIDUAL TP COMPLETION
+# ACTUAL CONFIRMED FILLS ONLY
+# ============================================================
+
+def unit_13_virtual_complete_target(
+    virtual_id,
+    stage,
+):
+
+    D = unit_13_virtual_decimal
+
+    stage = str(stage).upper()
+
+    db = unit_13_virtual_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        target = db.execute("""
+
+            SELECT *
+
+            FROM virtual_tp_targets
+
+            WHERE virtual_id = ?
+
+            AND stage = ?
+
+        """, (
+
+            virtual_id,
+
+            stage,
+
+        )).fetchone()
+
+        if target is None:
+
+            db.execute("COMMIT")
+
+            return False
+
+        position = unit_13_virtual_read_from_db(
+
+            db,
+
+            virtual_id,
+        )
+
+        planned = D(
+            target["target_quantity"]
+        )
+
+        confirmed = position[
+            "confirmed_by_action"
+        ].get(
+
+            stage,
+
+            D("0"),
+        )
+
+        unresolved = position[
+            "unresolved_by_action"
+        ].get(
+
+            stage,
+
+            D("0"),
+        )
+
+        completed = (
+
+            planned > 0
+
+            and confirmed >= planned
+
+            and unresolved == 0
+        )
+
+        if completed:
+
+            db.execute("""
+
+                UPDATE virtual_tp_targets
+
+                SET completed = 1,
+
+                    updated_at = ?
+
+                WHERE virtual_id = ?
+
+                AND stage = ?
+
+            """, (
+
+                unit_13_virtual_now(),
+
+                virtual_id,
+
+                stage,
+            ))
+
+        db.execute("COMMIT")
+
+        return completed
+
+    except Exception:
+
+        if db.in_transaction:
+
+            db.execute("ROLLBACK")
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 13.29 INDIVIDUAL VIRTUAL POSITION FINALIZATION
+# NO GLOBAL POSITION CLOSURE
+# ============================================================
+
+def unit_13_virtual_finalize(
+    virtual_id,
+):
+
+    db = unit_13_virtual_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        position = unit_13_virtual_read_from_db(
+
+            db,
+
+            virtual_id,
+        )
+
+        if position is None:
+
+            db.execute("COMMIT")
+
+            return False
+
+        completed = (
+
+            position["opening_complete"]
+
+            and position["confirmed_opened"] > 0
+
+            and position["remaining_quantity"] == 0
+
+            and position["unresolved_quantity"] == 0
+
+            and position["accounting_valid"]
+        )
+
+        if completed:
+
+            db.execute("""
+
+                UPDATE virtual_positions
+
+                SET status = 'CLOSED',
+
+                    updated_at = ?
+
+                WHERE virtual_id = ?
+
+            """, (
+
+                unit_13_virtual_now(),
+
+                virtual_id,
+            ))
+
+        db.execute("COMMIT")
+
+        return bool(completed)
+
+    except Exception:
+
+        if db.in_transaction:
+
+            db.execute("ROLLBACK")
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 13.30 VIRTUAL DATABASE INITIALIZATION
+# ============================================================
+
+def unit_13_virtual_initialize():
+
+    db = unit_13_virtual_db()
+
+    db.close()
+
+    print(
+
+        "UNIT 13 V10 VIRTUAL DATABASE =",
+
+        UNIT13_VIRTUAL_DB_PATH,
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 13 V10 POSITION ACCOUNTING =",
+
+        "INDEPENDENT_VIRTUAL",
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 13 V10 ENTRY STAGES =",
+
+        UNIT13_VIRTUAL_ENTRY_STAGES,
+
+        flush=True,
+    )
+
+    print(
+
+        "UNIT 13 V10 CUMULATIVE TP ALLOCATION =",
+
+        False,
+
+        flush=True,
+    )
+
+    return True
+
+
+# ============================================================
+# END COMPLETE UNIT 13 V10
+# PART 2 OF 5
+# NEXT: INDEPENDENT TRANSACTION RECONCILIATION
+# ZERO INDENTATION
+# ============================================================
+
+    
 
 # ============================================================
 # COMPLETE UNIT 13 V9
