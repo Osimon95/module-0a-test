@@ -35563,9 +35563,7 @@ def scan_new_entry(
         "unit_12": None,
     }
 
-    market, analysis = (
-        scan_entry_market_analysis()
-    )
+    market, analysis = scan_entry_market_analysis(config)
 
     if market is None or analysis is None:
 
