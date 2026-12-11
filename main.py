@@ -1081,3 +1081,816 @@ FRESH_UNIT_3_OPTIMIZATION_READY = True
 # UNIT 4 FOLLOWS
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# WEEX BOT - COMPLETE LEAN UNIT 4
+# UNIVERSAL MARKET ANALYSIS
+# EMA19 / EMA50 / EMA100 / EMA200 / DYNAMIC ATR14
+# ADJUSTABLE BREAKOUT / STRUCTURE / SCALP
+# DEMO AND LIVE CASH COMPATIBLE
+# ZERO INDENTATION
+# ============================================================
+
+
+UNIT_4_V5_TUNING = {
+    "common": {
+        "direction_votes_required": 2,
+        "market_age_seconds_max": 120.0,
+        "candle_age_seconds_max": 120.0,
+    },
+
+    "breakout": {
+        "enabled": True,
+        "developing_candidate_enabled": True,
+        "lookback_candles": 20,
+        "proximity_atr": 0.50,
+        "confirmation_atr": 0.10,
+        "maximum_extension_atr": 3.0,
+        "minimum_atr_percent": 0.0,
+        "direction_votes_required": 2,
+        "fast_momentum_minutes": 5,
+        "slow_momentum_minutes": 15,
+        "require_fast_momentum": True,
+        "require_slow_momentum": False,
+    },
+
+    "structure": {
+        "enabled": True,
+        "ema_alignment_mode": "EARLY",
+        "direction_votes_required": 2,
+        "minimum_ema_separation_percent": 0.0,
+        "pullback_tolerance_atr": 0.75,
+        "allow_continuation_entry": True,
+        "maximum_extension_atr": 2.0,
+        "fast_momentum_minutes": 5,
+        "slow_momentum_minutes": 15,
+        "require_fast_momentum": True,
+        "require_slow_momentum": True,
+    },
+
+    "scalp": {
+        "enabled": True,
+        "require_sideways_market": True,
+        "range_lookback_candles": 20,
+        "ema_compression_atr_max": 0.70,
+        "range_atr_max": 8.0,
+        "momentum_atr_max": 1.50,
+        "preliminary_ema_separation_percent": 0.03,
+        "preliminary_move_5m_percent": 0.03,
+        "quality_threshold": 70.0,
+        "minimum_fee_coverage_multiplier": 2.0,
+    },
+}
+
+
+# ============================================================
+# 4.1 SHARED NUMERICAL FUNCTIONS
+# ============================================================
+
+def unit_4_v5_number(value, name):
+
+    if isinstance(value, bool):
+        raise ValueError("UNIT 4 INVALID " + name)
+
+    result = float(value)
+
+    if not math.isfinite(result):
+        raise ValueError("UNIT 4 NONFINITE " + name)
+
+    return result
+
+
+def unit_4_v5_positive(value, name, allow_zero=True):
+
+    result = unit_4_v5_number(value, name)
+
+    if result < 0 or (result == 0 and not allow_zero):
+        raise ValueError("UNIT 4 INVALID RANGE " + name)
+
+    return result
+
+
+def unit_4_v5_integer(value, name, minimum, maximum):
+
+    result = unit_4_v5_number(value, name)
+
+    if not result.is_integer() or not minimum <= result <= maximum:
+        raise ValueError("UNIT 4 INVALID INTEGER " + name)
+
+    return int(result)
+
+
+def unit_4_v5_ema(prices, period):
+
+    if len(prices) < period:
+        raise ValueError("UNIT 4 INSUFFICIENT EMA HISTORY")
+
+    ema = sum(prices[:period]) / period
+    alpha = 2.0 / (period + 1.0)
+
+    for price in prices[period:]:
+        ema += alpha * (price - ema)
+
+    return ema
+
+
+def unit_4_v5_same_direction(move, direction):
+
+    return (
+        (direction == "LONG" and move > 0)
+        or
+        (direction == "SHORT" and move < 0)
+    )
+
+
+def unit_4_direction(value):
+
+    return (
+        "LONG" if value > 0
+        else "SHORT" if value < 0
+        else "NONE"
+    )
+
+
+# ============================================================
+# 4.2 UNIVERSAL CLOSED CANDLE ACQUISITION
+# ============================================================
+
+def unit_4_v5_normalize_candles(rows, market_time_ms):
+
+    if not isinstance(rows, list):
+        raise ValueError("UNIT 4 INVALID KLINE RESPONSE")
+
+    candles = []
+
+    for row in rows:
+
+        if not isinstance(row, (list, tuple)) or len(row) < 7:
+            raise ValueError("UNIT 4 INVALID KLINE ROW")
+
+        candle = {
+            "open_time_ms": int(row[0]),
+            "open": unit_4_v5_number(row[1], "OPEN"),
+            "high": unit_4_v5_number(row[2], "HIGH"),
+            "low": unit_4_v5_number(row[3], "LOW"),
+            "close": unit_4_v5_number(row[4], "CLOSE"),
+            "volume": unit_4_v5_number(row[5], "VOLUME"),
+            "close_time_ms": int(row[6]),
+        }
+
+        if not (
+            0 < candle["low"]
+            <= min(candle["open"], candle["close"])
+            <= max(candle["open"], candle["close"])
+            <= candle["high"]
+        ):
+            raise ValueError("UNIT 4 INVALID OHLC")
+
+        if (
+            candle["volume"] < 0
+            or candle["close_time_ms"] <= candle["open_time_ms"]
+        ):
+            raise ValueError("UNIT 4 INVALID CANDLE")
+
+        candles.append(candle)
+
+    candles.sort(key=lambda c: c["open_time_ms"])
+
+    closed = [
+        c for c in candles
+        if c["close_time_ms"] <= market_time_ms
+    ]
+
+    if len(closed) < 200:
+        raise ValueError("UNIT 4 INSUFFICIENT CLOSED CANDLES")
+
+    for previous, current in zip(closed, closed[1:]):
+
+        if current["open_time_ms"] - previous["open_time_ms"] != 60000:
+            raise ValueError("UNIT 4 CANDLE GAP OR DUPLICATE")
+
+    return candles, closed
+
+
+def weex_mark_candles(symbol=None, limit=300):
+
+    return weex_public_request(
+        "/capi/v3/market/markPriceKlines",
+        {
+            "symbol": symbol or active_market_symbol(),
+            "interval": "1m",
+            "limit": limit,
+        }
+    )
+
+
+# ============================================================
+# 4.3 DYNAMIC ATR
+# ============================================================
+
+def unit_4_dynamic_atr(candles, period=14):
+
+    if len(candles) < period + 1:
+        raise ValueError("UNIT 4 INSUFFICIENT ATR HISTORY")
+
+    ranges = [
+        max(
+            current["high"] - current["low"],
+            abs(current["high"] - previous["close"]),
+            abs(current["low"] - previous["close"])
+        )
+        for previous, current in zip(
+            candles[-period - 1:-1],
+            candles[-period:]
+        )
+    ]
+
+    return sum(ranges) / period
+
+
+# ============================================================
+# 4.4 CENTRAL STRATEGY PARAMETER HANDOVER
+# ============================================================
+
+def unit_4_publish_tuning(config):
+
+    q = config["qualification"]
+    t = UNIT_4_V5_TUNING
+
+    b = t["breakout"]
+    s = t["structure"]
+    p = t["scalp"]
+
+    q["common"].update(t["common"])
+
+    q["breakout"].update(b)
+    q["breakout"].update({
+        "support_resistance_lookback": b["lookback_candles"],
+        "developing_proximity_atr": b["proximity_atr"],
+        "confirmation_distance_atr": b["confirmation_atr"],
+        "max_price_extension_atr": b["maximum_extension_atr"],
+    })
+
+    q["structure"].update(s)
+    q["structure"].update({
+        "max_price_extension_atr": s["maximum_extension_atr"],
+    })
+
+    q["scalp"].update(p)
+    q["scalp"].update({
+        "range20_atr_max": p["range_atr_max"],
+        "momentum15_atr_multiplier_max": p["momentum_atr_max"],
+    })
+
+
+# ============================================================
+# 4.5 COMPLETE MARKET ANALYSIS
+# ============================================================
+
+def fresh_reconstruction_unit_4():
+
+    config = FRESH_RECONSTRUCTION_CONFIG
+    market = FRESH_RECONSTRUCTION_MARKET_SNAPSHOT
+
+    t = UNIT_4_V5_TUNING
+
+    b = t["breakout"]
+    s = t["structure"]
+    p = t["scalp"]
+    c = t["common"]
+
+    symbol = active_market_symbol()
+
+    if market["symbol"] != symbol:
+        raise ValueError("UNIT 4 MARKET SYMBOL MISMATCH")
+
+    market_time_ms = int(market["exchange_time_ms"])
+    live_mark = float(market["price"])
+
+    age_ms = int(time.time() * 1000) - market_time_ms
+
+    if not -15000 <= age_ms <= c["market_age_seconds_max"] * 1000:
+        raise ValueError("UNIT 4 STALE MARK PRICE")
+
+    rows = weex_mark_candles(symbol)
+
+    candles, closed = unit_4_v5_normalize_candles(
+        rows,
+        market_time_ms
+    )
+
+    latest = closed[-1]
+    previous = closed[-2]
+
+    candle_age = (
+        market_time_ms - latest["close_time_ms"]
+    ) / 1000.0
+
+    if not 0 <= candle_age <= c["candle_age_seconds_max"]:
+        raise ValueError("UNIT 4 STALE CLOSED CANDLE")
+
+    prices = [item["close"] for item in closed]
+
+    latest_close = latest["close"]
+    previous_close = previous["close"]
+
+    # --------------------------------------------------------
+    # EMA19 / EMA50 / EMA100 / EMA200
+    # --------------------------------------------------------
+
+    ema19, ema50, ema100, ema200 = (
+        unit_4_v5_ema(prices, period)
+        for period in (19, 50, 100, 200)
+    )
+
+    separation = abs(ema19 - ema50) / ema50 * 100.0
+
+    ema_structure = (
+        "BULLISH" if ema19 > ema50 > ema200
+        else "BEARISH" if ema19 < ema50 < ema200
+        else "MIXED"
+    )
+
+    # --------------------------------------------------------
+    # MOMENTUM
+    # --------------------------------------------------------
+
+    moves = {
+        period: (
+            latest_close - prices[-period - 1]
+        ) / prices[-period - 1] * 100.0
+
+        for period in (1, 5, 15, 30, 60, 120)
+    }
+
+    def momentum(period):
+
+        period = unit_4_v5_integer(
+            period, "MOMENTUM PERIOD", 1, 120
+        )
+
+        return (
+            latest_close - prices[-period - 1]
+        ) / prices[-period - 1] * 100.0
+
+    # --------------------------------------------------------
+    # DYNAMIC ATR14
+    # --------------------------------------------------------
+
+    atr14 = unit_4_dynamic_atr(closed)
+
+    if atr14 <= 0:
+        raise ValueError("UNIT 4 INVALID ATR14")
+
+    atr_percent = atr14 / latest_close * 100.0
+
+    # --------------------------------------------------------
+    # THREE DIRECTIONAL VOTES
+    # --------------------------------------------------------
+
+    votes = (
+        unit_4_direction(ema19 - ema50),
+        unit_4_direction(moves[5] + moves[15]),
+        unit_4_direction(latest_close - ema19),
+    )
+
+    long_votes = votes.count("LONG")
+    short_votes = votes.count("SHORT")
+
+    required = unit_4_v5_integer(
+        c["direction_votes_required"],
+        "DIRECTION VOTES",
+        1, 3
+    )
+
+    direction = (
+        "LONG"
+        if long_votes >= required and long_votes > short_votes
+        else "SHORT"
+        if short_votes >= required and short_votes > long_votes
+        else "NONE"
+    )
+
+    def votes_sufficient(side, minimum):
+
+        minimum = unit_4_v5_integer(
+            minimum, "STRATEGY VOTES", 1, 3
+        )
+
+        return votes.count(side) >= minimum
+
+    def momentum_confirmed(settings, side):
+
+        return (
+            (
+                not settings["require_fast_momentum"]
+                or unit_4_v5_same_direction(
+                    momentum(settings["fast_momentum_minutes"]),
+                    side
+                )
+            )
+            and
+            (
+                not settings["require_slow_momentum"]
+                or unit_4_v5_same_direction(
+                    momentum(settings["slow_momentum_minutes"]),
+                    side
+                )
+            )
+        )
+
+    # --------------------------------------------------------
+    # BREAKOUT SUPPORT AND RESISTANCE
+    # --------------------------------------------------------
+
+    breakout_lookback = unit_4_v5_integer(
+        b["lookback_candles"], "BREAKOUT LOOKBACK", 2, 45
+    )
+
+    reference = closed[-breakout_lookback - 1:-1]
+
+    support = min(item["low"] for item in reference)
+    resistance = max(item["high"] for item in reference)
+
+    proximity = b["proximity_atr"]
+    confirmation = b["confirmation_atr"]
+
+    breakout_max_extension = b["maximum_extension_atr"]
+
+    def breakout_eligible(side):
+
+        return bool(
+            b["enabled"]
+            and direction == side
+            and votes_sufficient(
+                side, b["direction_votes_required"]
+            )
+            and momentum_confirmed(b, side)
+            and atr_percent >= b["minimum_atr_percent"]
+        )
+
+    breakout_long_distance = (
+        latest_close - resistance
+    ) / atr14
+
+    breakout_short_distance = (
+        support - latest_close
+    ) / atr14
+
+    def breakout_confirmed(side, distance):
+
+        return bool(
+            breakout_eligible(side)
+            and confirmation < distance <= breakout_max_extension
+        )
+
+    def breakout_developing(side, distance):
+
+        return bool(
+            b["developing_candidate_enabled"]
+            and breakout_eligible(side)
+            and -proximity <= distance <= confirmation
+        )
+
+    breakout_confirmed_long = breakout_confirmed(
+        "LONG", breakout_long_distance
+    )
+
+    breakout_confirmed_short = breakout_confirmed(
+        "SHORT", breakout_short_distance
+    )
+
+    breakout_developing_long = breakout_developing(
+        "LONG", breakout_long_distance
+    )
+
+    breakout_developing_short = breakout_developing(
+        "SHORT", breakout_short_distance
+    )
+
+    # --------------------------------------------------------
+    # STRUCTURE: EARLY OR STRICT
+    # --------------------------------------------------------
+
+    alignment = s["ema_alignment_mode"].upper()
+
+    if alignment == "STRICT":
+
+        structure_side = (
+            "LONG" if ema19 > ema50 > ema200
+            else "SHORT" if ema19 < ema50 < ema200
+            else "NONE"
+        )
+
+    elif alignment == "EARLY":
+
+        structure_side = unit_4_direction(ema19 - ema50)
+
+    else:
+        raise ValueError("UNIT 4 INVALID STRUCTURE ALIGNMENT")
+
+    structure_pullback = s["pullback_tolerance_atr"]
+    structure_max_extension = s["maximum_extension_atr"]
+
+    def structure_eligible(side):
+
+        signed_distance = (
+            latest_close - ema19
+            if side == "LONG"
+            else ema19 - latest_close
+        ) / atr14
+
+        pullback_ok = (
+            abs(signed_distance) <= structure_pullback
+        )
+
+        continuation_ok = (
+            s["allow_continuation_entry"]
+            and 0 <= signed_distance <= structure_max_extension
+        )
+
+        return bool(
+            s["enabled"]
+            and structure_side == side
+            and direction == side
+            and votes_sufficient(
+                side, s["direction_votes_required"]
+            )
+            and momentum_confirmed(s, side)
+            and separation >= s["minimum_ema_separation_percent"]
+            and abs(signed_distance) <= structure_max_extension
+            and (pullback_ok or continuation_ok)
+        )
+
+    structure_developing_long = structure_eligible("LONG")
+    structure_developing_short = structure_eligible("SHORT")
+
+    structure_fast_confirmed = unit_4_v5_same_direction(
+        momentum(s["fast_momentum_minutes"]),
+        structure_side
+    )
+
+    structure_slow_confirmed = unit_4_v5_same_direction(
+        momentum(s["slow_momentum_minutes"]),
+        structure_side
+    )
+
+    # --------------------------------------------------------
+    # SCALP AND SIDEWAYS MARKET
+    # --------------------------------------------------------
+
+    scalp_lookback = unit_4_v5_integer(
+        p["range_lookback_candles"], "SCALP LOOKBACK", 2, 45
+    )
+
+    scalp_history = closed[-scalp_lookback - 1:-1]
+
+    scalp_high = max(item["high"] for item in scalp_history)
+    scalp_low = min(item["low"] for item in scalp_history)
+
+    emas = (ema19, ema50, ema100, ema200)
+
+    ema_cluster = max(emas) - min(emas)
+
+    compression_atr = ema_cluster / atr14
+
+    scalp_range_atr = (
+        scalp_high - scalp_low
+    ) / atr14
+
+    momentum15_atr = abs(
+        latest_close - prices[-16]
+    ) / atr14
+
+    higher_mode_developing = any((
+        breakout_confirmed_long,
+        breakout_confirmed_short,
+        breakout_developing_long,
+        breakout_developing_short,
+        structure_developing_long,
+        structure_developing_short,
+    ))
+
+    sideways_candidate = bool(
+        p["enabled"]
+        and compression_atr <= p["ema_compression_atr_max"]
+        and scalp_range_atr <= p["range_atr_max"]
+        and momentum15_atr <= p["momentum_atr_max"]
+        and not higher_mode_developing
+    )
+
+    price_extension_atr = abs(
+        latest_close - ema19
+    ) / atr14
+
+    price_overextended = (
+        price_extension_atr > structure_max_extension
+    )
+
+    # --------------------------------------------------------
+    # PUBLISH PARAMETERS TO UNITS 5 AND 6
+    # --------------------------------------------------------
+
+    unit_4_publish_tuning(config)
+
+    # --------------------------------------------------------
+    # COMPLETE DOWNSTREAM ANALYSIS SNAPSHOT
+    # --------------------------------------------------------
+
+    snapshot = {
+        "exchange": "WEEX",
+        "api_version": "V3",
+        "symbol": symbol,
+        "interval": "1m",
+        "price_type": "MARK",
+
+        "live_mark_price": live_mark,
+        "previous_close": previous_close,
+        "latest_close": latest_close,
+
+        "latest_open_time_ms": latest["open_time_ms"],
+        "latest_close_time_ms": latest["close_time_ms"],
+        "exchange_time_ms": market_time_ms,
+
+        "ema19": ema19,
+        "ema50": ema50,
+        "ema100": ema100,
+        "ema200": ema200,
+
+        "ema19_50_separation_pct": separation,
+        "ema_structure": ema_structure,
+
+        "short_term_move_pct": moves[1],
+
+        "recent_closed_klines": [
+            dict(item) for item in closed[-60:]
+        ],
+
+        "candle_count": len(candles),
+        "closed_candle_count": len(closed),
+
+        "newest_returned_candle_closed": (
+            candles[-1]["close_time_ms"] <= market_time_ms
+        ),
+
+        "source": "WEEX_V3_PUBLIC_MARK_PRICE_KLINES",
+
+        "atr14": atr14,
+        "atr_percent": atr_percent,
+
+        "support20": support,
+        "resistance20": resistance,
+
+        "range20_atr_ratio": (
+            resistance - support
+        ) / atr14,
+
+        "near_resistance": (
+            latest_close >= resistance - proximity * atr14
+        ),
+
+        "near_support": (
+            latest_close <= support + proximity * atr14
+        ),
+
+        "breakout_confirmed_long": breakout_confirmed_long,
+        "breakout_confirmed_short": breakout_confirmed_short,
+        "breakout_developing_long": breakout_developing_long,
+        "breakout_developing_short": breakout_developing_short,
+
+        "structure_developing_long": structure_developing_long,
+        "structure_developing_short": structure_developing_short,
+
+        "structure_trend_direction": structure_side,
+        "structure_ema_alignment_mode": alignment,
+
+        "structure_momentum_fast_confirmed": structure_fast_confirmed,
+        "structure_momentum_slow_confirmed": structure_slow_confirmed,
+
+        "sideways_candidate": sideways_candidate,
+
+        "direction_long_votes": long_votes,
+        "direction_short_votes": short_votes,
+        "direction_evidence": direction,
+
+        "ema_cluster_height": ema_cluster,
+        "ema_compression_atr": compression_atr,
+
+        "scalp_range_atr": scalp_range_atr,
+        "scalp_momentum_atr": momentum15_atr,
+
+        "scalp_preliminary_ema_min_pct":
+            p["preliminary_ema_separation_percent"],
+
+        "scalp_preliminary_move_min_pct":
+            p["preliminary_move_5m_percent"],
+
+        "price_extension_cluster": price_extension_atr,
+        "price_overextended": price_overextended,
+
+        "strategy_evidence_version": "U4_HYBRID_V2",
+
+        "qualification_tuning_revision":
+            "UNIT4_V5_FULLY_INTEGRATED",
+
+        "qualification_settings": {
+            "breakout_lookback": breakout_lookback,
+            "breakout_proximity_atr": proximity,
+            "breakout_confirmation_atr": confirmation,
+
+            "structure_pullback_atr": structure_pullback,
+            "structure_max_extension_atr": structure_max_extension,
+            "structure_ema_alignment_mode": alignment,
+
+            "scalp_compression_atr": p["ema_compression_atr_max"],
+            "scalp_range_atr": p["range_atr_max"],
+            "scalp_momentum_atr": p["momentum_atr_max"],
+        },
+
+        "read_only": True,
+        "trade_authorized": False,
+        "order_payload_created": False,
+    }
+
+    snapshot.update({
+        "move_" + str(period) + "m_pct": value
+        for period, value in moves.items()
+    })
+
+    # --------------------------------------------------------
+    # CONCISE MARKET ANALYSIS REPORT
+    # --------------------------------------------------------
+
+    report = {
+        "MARKET SYMBOL": symbol,
+        "LIVE MARK PRICE": live_mark,
+        "CLOSED CANDLES": len(closed),
+        "CANDLE AGE SECONDS": candle_age,
+
+        "EMA19": ema19,
+        "EMA50": ema50,
+        "EMA100": ema100,
+        "EMA200": ema200,
+
+        "EMA STRUCTURE": ema_structure,
+        "EMA SEPARATION PERCENT": separation,
+
+        "DYNAMIC ATR14": atr14,
+        "ATR PERCENT": atr_percent,
+
+        "MOMENTUM 1M": moves[1],
+        "MOMENTUM 5M": moves[5],
+        "MOMENTUM 15M": moves[15],
+
+        "SUPPORT": support,
+        "RESISTANCE": resistance,
+
+        "LONG VOTES": long_votes,
+        "SHORT VOTES": short_votes,
+        "DIRECTION": direction,
+
+        "BREAKOUT CONFIRMED LONG": breakout_confirmed_long,
+        "BREAKOUT CONFIRMED SHORT": breakout_confirmed_short,
+
+        "BREAKOUT DEVELOPING LONG": breakout_developing_long,
+        "BREAKOUT DEVELOPING SHORT": breakout_developing_short,
+
+        "STRUCTURE ALIGNMENT": alignment,
+        "STRUCTURE DEVELOPING LONG": structure_developing_long,
+        "STRUCTURE DEVELOPING SHORT": structure_developing_short,
+
+        "SCALP EMA COMPRESSION ATR": compression_atr,
+        "SCALP RANGE ATR": scalp_range_atr,
+        "SCALP MOMENTUM ATR": momentum15_atr,
+
+        "SIDEWAYS CANDIDATE": sideways_candidate,
+        "PRICE OVEREXTENDED": price_overextended,
+
+        "STATUS": "READY",
+    }
+
+    for key, value in report.items():
+        log("UNIT 4 " + key + " = " + str(value))
+
+    return snapshot
+
+
+# ============================================================
+# 4.6 SINGLE STARTUP EXECUTION
+# ============================================================
+
+FRESH_UNIT_4_OPTIMIZATION_READY = False
+
+FRESH_RECONSTRUCTION_ANALYSIS_SNAPSHOT = (
+    fresh_reconstruction_unit_4()
+)
+
+FRESH_UNIT_4_OPTIMIZATION_READY = True
+
+
+# ============================================================
+# END COMPLETE LEAN UNIT 4
+# UNIT 5 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
