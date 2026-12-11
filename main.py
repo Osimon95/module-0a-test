@@ -16979,3 +16979,1866 @@ except Exception as exc:
 # UNIT 14 FOLLOWS
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# WEEX BOT - COMPLETE RECONSTRUCTED UNIT 14
+# VERSION V8 LEAN INDEPENDENT EXECUTION
+# PART 1 OF 4
+# PERSISTENT HEDGE AND BACKUP FOUNDATION
+# ZERO INDENTATION
+# ============================================================
+
+UNIT14_VERSION = "V8_LEAN_INDEPENDENT"
+
+UNIT14_DB_PATH = "/var/data/unit14_execution_v8.sqlite3"
+
+UNIT14_LOCK = UNIT13_LOCK
+
+UNIT14_ZERO = Decimal("0")
+
+UNIT14_ONE = Decimal("1")
+
+UNIT14_PENDING = (
+    "SUBMITTING",
+    "ACK_UNKNOWN",
+    "ACKNOWLEDGED",
+    "PARTIALLY_FILLED",
+)
+
+UNIT14_TERMINAL = (
+    "FILLED",
+    "CANCELED",
+    "REJECTED",
+)
+
+UNIT14_HEDGE_STAGES = (
+    "H1",
+    "H2",
+    "R1",
+    "R2",
+)
+
+UNIT14_BACKUP_STAGES = (
+    "B1",
+    "B2",
+    "B3",
+    "B4",
+    "B5",
+)
+
+
+# ============================================================
+# 14.1 DECIMAL FOUNDATION
+# ============================================================
+
+def unit_14_D(value):
+
+    return unit_13_D(value)
+
+
+def unit_14_positive(value):
+
+    return unit_13_positive(value)
+
+
+def unit_14_floor(value, step):
+
+    return unit_13_floor(value, step)
+
+
+def unit_14_ceil(value, step):
+
+    return unit_13_ceil(value, step)
+
+
+def unit_14_amount(value):
+
+    return format(unit_14_D(value), "f")
+
+
+def unit_14_opposite(direction):
+
+    if direction == "LONG":
+        return "SHORT"
+
+    if direction == "SHORT":
+        return "LONG"
+
+    raise ValueError(
+        "UNIT 14 INVALID DIRECTION"
+    )
+
+
+# ============================================================
+# 14.2 PERSISTENT DATABASE CONNECTION
+# ============================================================
+
+@contextmanager
+def unit_14_db():
+
+    os.makedirs(
+        os.path.dirname(UNIT14_DB_PATH),
+        exist_ok=True
+    )
+
+    db = sqlite3.connect(
+        UNIT14_DB_PATH,
+        timeout=30
+    )
+
+    db.row_factory = sqlite3.Row
+
+    db.execute(
+        "PRAGMA busy_timeout=30000"
+    )
+
+    db.execute(
+        "PRAGMA foreign_keys=ON"
+    )
+
+    try:
+
+        yield db
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 14.3 DATABASE INITIALIZATION
+# ============================================================
+
+def unit_14_initialize_database():
+
+    with unit_14_db() as db:
+
+        db.executescript("""
+
+        CREATE TABLE IF NOT EXISTS hedge_cycles (
+
+            cycle_id TEXT PRIMARY KEY,
+
+            lot_id TEXT NOT NULL UNIQUE,
+
+            account_id TEXT NOT NULL,
+
+            environment TEXT NOT NULL,
+
+            market_symbol TEXT NOT NULL,
+
+            order_symbol TEXT NOT NULL,
+
+            direction TEXT NOT NULL,
+
+            original_entry TEXT NOT NULL,
+
+            original_quantity TEXT NOT NULL,
+
+            quantity_step TEXT NOT NULL,
+
+            minimum_quantity TEXT NOT NULL,
+
+            contract_multiplier TEXT NOT NULL,
+
+            leverage TEXT NOT NULL,
+
+            adverse_peak TEXT NOT NULL,
+
+            h1_quantity TEXT NOT NULL,
+
+            h2_quantity TEXT NOT NULL,
+
+            hedge_target TEXT NOT NULL DEFAULT '0',
+
+            recovery_target TEXT NOT NULL DEFAULT '0',
+
+            recovery_started INTEGER NOT NULL DEFAULT 0,
+
+            recovery_completed INTEGER NOT NULL DEFAULT 0,
+
+            phase TEXT NOT NULL DEFAULT 'MONITORING',
+
+            created_at INTEGER NOT NULL,
+
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS hedge_orders (
+
+            client_id TEXT PRIMARY KEY,
+
+            cycle_id TEXT NOT NULL,
+
+            lot_id TEXT NOT NULL,
+
+            account_id TEXT NOT NULL,
+
+            environment TEXT NOT NULL,
+
+            order_symbol TEXT NOT NULL,
+
+            stage TEXT NOT NULL,
+
+            leg TEXT NOT NULL,
+
+            direction TEXT NOT NULL,
+
+            action TEXT NOT NULL,
+
+            requested_qty TEXT NOT NULL,
+
+            filled_qty TEXT NOT NULL DEFAULT '0',
+
+            average_fill_price TEXT,
+
+            exchange_order_id TEXT,
+
+            status TEXT NOT NULL,
+
+            reason TEXT,
+
+            response TEXT,
+
+            created_at INTEGER NOT NULL,
+
+            updated_at INTEGER NOT NULL,
+
+            FOREIGN KEY(cycle_id)
+
+                REFERENCES hedge_cycles(cycle_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS backup_stages (
+
+            cycle_id TEXT NOT NULL,
+
+            stage TEXT NOT NULL,
+
+            requested_margin TEXT,
+
+            requested_quantity TEXT,
+
+            liquidation_reference TEXT,
+
+            trigger_price TEXT,
+
+            status TEXT NOT NULL DEFAULT 'WAITING',
+
+            created_at INTEGER NOT NULL,
+
+            updated_at INTEGER NOT NULL,
+
+            PRIMARY KEY(cycle_id, stage),
+
+            FOREIGN KEY(cycle_id)
+
+                REFERENCES hedge_cycles(cycle_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS backup_orders (
+
+            client_id TEXT PRIMARY KEY,
+
+            cycle_id TEXT NOT NULL,
+
+            lot_id TEXT NOT NULL,
+
+            account_id TEXT NOT NULL,
+
+            environment TEXT NOT NULL,
+
+            order_symbol TEXT NOT NULL,
+
+            direction TEXT NOT NULL,
+
+            stage TEXT NOT NULL,
+
+            requested_qty TEXT NOT NULL,
+
+            filled_qty TEXT NOT NULL DEFAULT '0',
+
+            average_fill_price TEXT,
+
+            exchange_order_id TEXT,
+
+            status TEXT NOT NULL,
+
+            reason TEXT,
+
+            response TEXT,
+
+            registered_lot_id TEXT,
+
+            created_at INTEGER NOT NULL,
+
+            updated_at INTEGER NOT NULL,
+
+            FOREIGN KEY(cycle_id)
+
+                REFERENCES hedge_cycles(cycle_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS
+        unit14_cycle_account_idx
+
+        ON hedge_cycles (
+
+            account_id,
+
+            environment,
+
+            order_symbol,
+
+            direction
+        );
+
+        CREATE INDEX IF NOT EXISTS
+        unit14_hedge_order_idx
+
+        ON hedge_orders (
+
+            cycle_id,
+
+            stage,
+
+            leg,
+
+            status
+        );
+
+        CREATE INDEX IF NOT EXISTS
+        unit14_backup_order_idx
+
+        ON backup_orders (
+
+            cycle_id,
+
+            stage,
+
+            status
+        );
+
+        """)
+
+
+# ============================================================
+# 14.4 EXCHANGE-EXECUTABLE SYMMETRICAL QUANTITIES
+#
+# NO HARDCODED QUANTITY PRECISION
+# ============================================================
+
+def unit_14_symmetrical_quantities(
+
+    quantity,
+
+    quantity_step,
+
+    minimum_quantity
+):
+
+    quantity = unit_14_positive(quantity)
+
+    step = unit_14_positive(quantity_step)
+
+    minimum = unit_14_ceil(
+
+        minimum_quantity,
+
+        step
+    )
+
+    aligned = unit_14_floor(
+
+        quantity,
+
+        step
+    )
+
+    first = unit_14_floor(
+
+        aligned / 2,
+
+        step
+    )
+
+    second = aligned - first
+
+    if first < minimum:
+
+        first = UNIT14_ZERO
+
+        second = aligned
+
+    if second < minimum:
+
+        first = aligned
+
+        second = UNIT14_ZERO
+
+    if aligned < minimum:
+
+        first = UNIT14_ZERO
+
+        second = UNIT14_ZERO
+
+    return {
+
+        "original_quantity":
+            quantity,
+
+        "aligned_quantity":
+            aligned,
+
+        "theoretical_half":
+            quantity / 2,
+
+        "h1_quantity":
+            first,
+
+        "h2_quantity":
+            second,
+
+        "combined_quantity":
+            first + second,
+
+        "quantity_step":
+            step,
+
+        "minimum_quantity":
+            minimum,
+
+        "exact_symmetry":
+            first == second,
+
+        "unallocated_quantity":
+            quantity - first - second,
+
+        "h1_executable":
+            first >= minimum,
+
+        "h2_executable":
+            second >= minimum,
+    }
+
+
+# ============================================================
+# 14.5 DYNAMIC ATR REFERENCES
+#
+# H1 = ADVERSE ATR x 1
+# H2 = ADVERSE ATR x 2
+#
+# R1 = RECOVERY ATR x 1 FROM PEAK
+# R2 = RECOVERY ATR x 2 FROM PEAK
+# ============================================================
+
+def unit_14_atr_references(
+
+    original_entry,
+
+    adverse_peak,
+
+    dynamic_atr,
+
+    direction
+):
+
+    entry = unit_14_positive(
+
+        original_entry
+    )
+
+    peak = unit_14_positive(
+
+        adverse_peak
+    )
+
+    atr = unit_14_positive(
+
+        dynamic_atr
+    )
+
+    if direction == "LONG":
+
+        return {
+
+            "H1": entry - atr,
+
+            "H2": entry - 2 * atr,
+
+            "R1": peak + atr,
+
+            "R2": peak + 2 * atr,
+        }
+
+    if direction == "SHORT":
+
+        return {
+
+            "H1": entry + atr,
+
+            "H2": entry + 2 * atr,
+
+            "R1": peak - atr,
+
+            "R2": peak - 2 * atr,
+        }
+
+    raise ValueError(
+
+        "UNIT 14 INVALID ATR DIRECTION"
+    )
+
+
+# ============================================================
+# 14.6 INCLUSIVE ATR TRIGGER CONDITIONS
+#
+# EXECUTE AT OR BEYOND THE THRESHOLD
+# NO FRESH CROSSING REQUIREMENT
+# ============================================================
+
+def unit_14_trigger_reached(
+
+    stage,
+
+    direction,
+
+    mark_price,
+
+    trigger_price
+):
+
+    mark = unit_14_positive(mark_price)
+
+    trigger = unit_14_D(trigger_price)
+
+    if direction not in ("LONG", "SHORT"):
+
+        raise ValueError(
+
+            "UNIT 14 INVALID TRIGGER DIRECTION"
+        )
+
+    if stage in ("H1", "H2"):
+
+        if direction == "LONG":
+
+            return mark <= trigger
+
+        return mark >= trigger
+
+    if stage in ("R1", "R2"):
+
+        if direction == "LONG":
+
+            return mark >= trigger
+
+        return mark <= trigger
+
+    raise ValueError(
+
+        "UNIT 14 INVALID TRIGGER STAGE"
+    )
+
+
+# ============================================================
+# 14.7 DYNAMIC ADVERSE PEAK
+# ============================================================
+
+def unit_14_update_adverse_peak(
+
+    direction,
+
+    previous_peak,
+
+    mark_price
+):
+
+    previous = unit_14_positive(
+
+        previous_peak
+    )
+
+    mark = unit_14_positive(
+
+        mark_price
+    )
+
+    if direction == "LONG":
+
+        return min(previous, mark)
+
+    if direction == "SHORT":
+
+        return max(previous, mark)
+
+    raise ValueError(
+
+        "UNIT 14 INVALID PEAK DIRECTION"
+    )
+
+
+# ============================================================
+# 14.8 ADVERSE AND RECOVERY ATR INDEX
+# ============================================================
+
+def unit_14_atr_indices(
+
+    original_entry,
+
+    adverse_peak,
+
+    mark_price,
+
+    dynamic_atr,
+
+    direction
+):
+
+    entry = unit_14_positive(
+
+        original_entry
+    )
+
+    peak = unit_14_positive(
+
+        adverse_peak
+    )
+
+    mark = unit_14_positive(
+
+        mark_price
+    )
+
+    atr = unit_14_positive(
+
+        dynamic_atr
+    )
+
+    if direction == "LONG":
+
+        adverse = (
+
+            entry - mark
+
+        ) / atr
+
+        recovery = (
+
+            mark - peak
+
+        ) / atr
+
+    elif direction == "SHORT":
+
+        adverse = (
+
+            mark - entry
+
+        ) / atr
+
+        recovery = (
+
+            peak - mark
+
+        ) / atr
+
+    else:
+
+        raise ValueError(
+
+            "UNIT 14 INVALID ATR INDEX DIRECTION"
+        )
+
+    return {
+
+        "adverse_atr_index":
+            max(UNIT14_ZERO, adverse),
+
+        "recovery_atr_index":
+            max(UNIT14_ZERO, recovery),
+    }
+
+
+# ============================================================
+# 14.9 INDEPENDENT HEDGE CYCLE IDENTITY
+# ============================================================
+
+def unit_14_cycle_id(lot):
+
+    identity = json.dumps([
+
+        lot["account_id"],
+
+        lot["environment"],
+
+        lot["order_symbol"],
+
+        lot["direction"],
+
+        lot["lot_id"],
+
+    ], separators=(",", ":"))
+
+    return (
+
+        "HC"
+
+        + hashlib.sha256(
+
+            identity.encode("utf-8")
+
+        ).hexdigest()[:30]
+    )
+
+
+# ============================================================
+# 14.10 PERSISTENT CYCLE DISCOVERY
+# ============================================================
+
+def unit_14_get_cycle(cycle_id):
+
+    with unit_14_db() as db:
+
+        row = db.execute("""
+
+            SELECT *
+
+            FROM hedge_cycles
+
+            WHERE cycle_id = ?
+
+        """, (cycle_id,)).fetchone()
+
+        return dict(row) if row else None
+
+
+def unit_14_get_lot_cycle(lot_id):
+
+    with unit_14_db() as db:
+
+        row = db.execute("""
+
+            SELECT *
+
+            FROM hedge_cycles
+
+            WHERE lot_id = ?
+
+        """, (lot_id,)).fetchone()
+
+        return dict(row) if row else None
+
+
+def unit_14_account_cycles(context):
+
+    with unit_14_db() as db:
+
+        rows = db.execute("""
+
+            SELECT *
+
+            FROM hedge_cycles
+
+            WHERE account_id = ?
+
+            AND environment = ?
+
+            ORDER BY created_at, cycle_id
+
+        """, (
+
+            context["account_id"],
+
+            context["environment"]
+
+        )).fetchall()
+
+        return [
+
+            dict(row)
+
+            for row in rows
+        ]
+
+
+# ============================================================
+# 14.11 REGISTER INDEPENDENT E0 HEDGE CYCLE
+#
+# BACKUPS RETAIN INDEPENDENT TP MANAGEMENT
+# NO RECURSIVE BACKUP HEDGE LADDER
+# ============================================================
+
+def unit_14_register_cycle(lot):
+
+    lot_id = lot["lot_id"]
+
+    with UNIT14_LOCK:
+
+        existing = unit_14_get_lot_cycle(
+
+            lot_id
+        )
+
+        if existing is not None:
+
+            return existing
+
+        if lot["entry_type"] != "E0":
+
+            return None
+
+        accounting = unit_13_lot_accounting(
+
+            lot_id
+        )
+
+        remaining = accounting[
+
+            "remaining_quantity"
+        ]
+
+        if remaining <= 0:
+
+            return None
+
+        tp1_filled = accounting[
+
+            "stage_fills"
+
+        ].get(
+
+            "TP1",
+
+            UNIT14_ZERO
+        )
+
+        # Do not initiate a new hedge after
+        # confirmed TP1 execution.
+
+        if tp1_filled > 0:
+
+            return None
+
+        if lot.get("exit_stage"):
+
+            return None
+
+        split = unit_14_symmetrical_quantities(
+
+            remaining,
+
+            lot["quantity_step"],
+
+            lot["minimum_quantity"]
+        )
+
+        cycle_id = unit_14_cycle_id(lot)
+
+        now = int(time.time())
+
+        with unit_14_db() as db:
+
+            db.execute("BEGIN IMMEDIATE")
+
+            db.execute("""
+
+                INSERT OR IGNORE INTO hedge_cycles (
+
+                    cycle_id,
+
+                    lot_id,
+
+                    account_id,
+
+                    environment,
+
+                    market_symbol,
+
+                    order_symbol,
+
+                    direction,
+
+                    original_entry,
+
+                    original_quantity,
+
+                    quantity_step,
+
+                    minimum_quantity,
+
+                    contract_multiplier,
+
+                    leverage,
+
+                    adverse_peak,
+
+                    h1_quantity,
+
+                    h2_quantity,
+
+                    phase,
+
+                    created_at,
+
+                    updated_at
+                )
+
+                VALUES (
+
+                    ?, ?, ?, ?, ?, ?,
+
+                    ?, ?, ?, ?, ?, ?,
+
+                    ?, ?, ?, ?, ?, ?,
+
+                    ?
+                )
+
+            """, (
+
+                cycle_id,
+
+                lot_id,
+
+                lot["account_id"],
+
+                lot["environment"],
+
+                lot["market_symbol"],
+
+                lot["order_symbol"],
+
+                lot["direction"],
+
+                lot["entry_price"],
+
+                unit_14_amount(remaining),
+
+                lot["quantity_step"],
+
+                lot["minimum_quantity"],
+
+                lot["contract_multiplier"],
+
+                lot["leverage"],
+
+                lot["entry_price"],
+
+                unit_14_amount(
+
+                    split["h1_quantity"]
+                ),
+
+                unit_14_amount(
+
+                    split["h2_quantity"]
+                ),
+
+                "MONITORING",
+
+                now,
+
+                now
+            ))
+
+            for stage in UNIT14_BACKUP_STAGES:
+
+                db.execute("""
+
+                    INSERT OR IGNORE INTO backup_stages (
+
+                        cycle_id,
+
+                        stage,
+
+                        status,
+
+                        created_at,
+
+                        updated_at
+                    )
+
+                    VALUES (?, ?, ?, ?, ?)
+
+                """, (
+
+                    cycle_id,
+
+                    stage,
+
+                    "WAITING",
+
+                    now,
+
+                    now
+                ))
+
+    log(
+
+        "UNIT 14 REGISTERED CYCLE = "
+
+        + cycle_id
+    )
+
+    log(
+
+        "UNIT 14 ORIGINAL QUANTITY = "
+
+        + str(remaining)
+    )
+
+    log(
+
+        "UNIT 14 H1 QUANTITY = "
+
+        + str(split["h1_quantity"])
+    )
+
+    log(
+
+        "UNIT 14 H2 QUANTITY = "
+
+        + str(split["h2_quantity"])
+    )
+
+    return unit_14_get_cycle(cycle_id)
+
+
+# ============================================================
+# 14.12 PERSISTENT CYCLE STATE UPDATE
+#
+# HEDGE TARGETS NEVER REGRESS
+# RECOVERY TARGETS NEVER REGRESS
+# ============================================================
+
+def unit_14_update_cycle(
+
+    cycle_id,
+
+    phase=None,
+
+    adverse_peak=None,
+
+    hedge_target=None,
+
+    recovery_target=None,
+
+    recovery_started=None,
+
+    recovery_completed=None
+):
+
+    with UNIT14_LOCK:
+
+        with unit_14_db() as db:
+
+            db.execute("BEGIN IMMEDIATE")
+
+            old = db.execute("""
+
+                SELECT *
+
+                FROM hedge_cycles
+
+                WHERE cycle_id = ?
+
+            """, (cycle_id,)).fetchone()
+
+            if old is None:
+
+                raise RuntimeError(
+
+                    "UNIT 14 CYCLE NOT FOUND"
+                )
+
+            previous_hedge = unit_14_D(
+
+                old["hedge_target"]
+            )
+
+            previous_recovery = unit_14_D(
+
+                old["recovery_target"]
+            )
+
+            new_hedge = previous_hedge
+
+            new_recovery = previous_recovery
+
+            if hedge_target is not None:
+
+                new_hedge = max(
+
+                    previous_hedge,
+
+                    unit_14_D(hedge_target)
+                )
+
+            if recovery_target is not None:
+
+                new_recovery = max(
+
+                    previous_recovery,
+
+                    unit_14_D(recovery_target)
+                )
+
+            original = unit_14_D(
+
+                old["original_quantity"]
+            )
+
+            if new_hedge > original:
+
+                raise RuntimeError(
+
+                    "UNIT 14 HEDGE TARGET EXCESS"
+                )
+
+            if new_recovery > new_hedge:
+
+                raise RuntimeError(
+
+                    "UNIT 14 RECOVERY TARGET EXCESS"
+                )
+
+            started = max(
+
+                int(old["recovery_started"]),
+
+                int(bool(recovery_started))
+            )
+
+            completed = max(
+
+                int(old["recovery_completed"]),
+
+                int(bool(recovery_completed))
+            )
+
+            if completed:
+
+                started = 1
+
+            peak = unit_14_D(
+
+                old["adverse_peak"]
+            )
+
+            if adverse_peak is not None:
+
+                peak = unit_14_update_adverse_peak(
+
+                    old["direction"],
+
+                    peak,
+
+                    adverse_peak
+                )
+
+            db.execute("""
+
+                UPDATE hedge_cycles
+
+                SET
+
+                    phase = ?,
+
+                    adverse_peak = ?,
+
+                    hedge_target = ?,
+
+                    recovery_target = ?,
+
+                    recovery_started = ?,
+
+                    recovery_completed = ?,
+
+                    updated_at = ?
+
+                WHERE cycle_id = ?
+
+            """, (
+
+                phase
+
+                if phase is not None
+
+                else old["phase"],
+
+                unit_14_amount(peak),
+
+                unit_14_amount(new_hedge),
+
+                unit_14_amount(new_recovery),
+
+                started,
+
+                completed,
+
+                int(time.time()),
+
+                cycle_id
+            ))
+
+    return unit_14_get_cycle(cycle_id)
+
+
+# ============================================================
+# 14.13 HEDGE ORDER RECORD DISCOVERY
+# ============================================================
+
+def unit_14_get_hedge_order(client_id):
+
+    with unit_14_db() as db:
+
+        row = db.execute("""
+
+            SELECT *
+
+            FROM hedge_orders
+
+            WHERE client_id = ?
+
+        """, (client_id,)).fetchone()
+
+        return dict(row) if row else None
+
+
+def unit_14_cycle_orders(cycle_id):
+
+    with unit_14_db() as db:
+
+        rows = db.execute("""
+
+            SELECT *
+
+            FROM hedge_orders
+
+            WHERE cycle_id = ?
+
+            ORDER BY created_at, client_id
+
+        """, (cycle_id,)).fetchall()
+
+        return [
+
+            dict(row)
+
+            for row in rows
+        ]
+
+
+# ============================================================
+# 14.14 SEPARATE HEDGE AND RECOVERY LEGS
+#
+# HC = ORIGINAL POSITION CLOSE
+# HO = OPPOSITE HEDGE OPEN
+#
+# RC = OPPOSITE HEDGE CLOSE
+# RO = ORIGINAL POSITION RECOVERY OPEN
+# ============================================================
+
+def unit_14_cycle_accounting(cycle_id):
+
+    cycle = unit_14_get_cycle(cycle_id)
+
+    if cycle is None:
+
+        raise RuntimeError(
+
+            "UNIT 14 ACCOUNTING CYCLE NOT FOUND"
+        )
+
+    orders = unit_14_cycle_orders(
+
+        cycle_id
+    )
+
+    totals = {
+
+        "HC": UNIT14_ZERO,
+
+        "HO": UNIT14_ZERO,
+
+        "RC": UNIT14_ZERO,
+
+        "RO": UNIT14_ZERO,
+    }
+
+    stage_totals = {}
+
+    pending = []
+
+    for order in orders:
+
+        leg = order["leg"]
+
+        filled = unit_14_D(
+
+            order["filled_qty"]
+        )
+
+        if leg not in totals:
+
+            raise RuntimeError(
+
+                "UNIT 14 UNKNOWN EXECUTION LEG"
+            )
+
+        totals[leg] += filled
+
+        stage_key = (
+
+            order["stage"],
+
+            leg
+        )
+
+        stage_totals[stage_key] = (
+
+            stage_totals.get(
+
+                stage_key,
+
+                UNIT14_ZERO
+            )
+
+            + filled
+        )
+
+        if order["status"] in UNIT14_PENDING:
+
+            pending.append(order)
+
+    original = unit_14_D(
+
+        cycle["original_quantity"]
+    )
+
+    hedge_target = unit_14_D(
+
+        cycle["hedge_target"]
+    )
+
+    recovery_target = unit_14_D(
+
+        cycle["recovery_target"]
+    )
+
+    original_remaining = (
+
+        original
+
+        - totals["HC"]
+
+        + totals["RO"]
+    )
+
+    opposite_remaining = (
+
+        totals["HO"]
+
+        - totals["RC"]
+    )
+
+    if (
+
+        original_remaining < 0
+
+        or opposite_remaining < 0
+    ):
+
+        raise RuntimeError(
+
+            "UNIT 14 NEGATIVE LEG ACCOUNTING"
+        )
+
+    return {
+
+        "cycle_id":
+            cycle_id,
+
+        "lot_id":
+            cycle["lot_id"],
+
+        "original_quantity":
+            original,
+
+        "hedge_target":
+            hedge_target,
+
+        "recovery_target":
+            recovery_target,
+
+        "hedge_closed":
+            totals["HC"],
+
+        "hedge_opened":
+            totals["HO"],
+
+        "recovery_closed":
+            totals["RC"],
+
+        "recovery_opened":
+            totals["RO"],
+
+        "original_remaining":
+            original_remaining,
+
+        "opposite_remaining":
+            opposite_remaining,
+
+        "hedge_close_outstanding":
+
+            max(
+
+                UNIT14_ZERO,
+
+                hedge_target - totals["HC"]
+            ),
+
+        "hedge_open_outstanding":
+
+            max(
+
+                UNIT14_ZERO,
+
+                hedge_target - totals["HO"]
+            ),
+
+        "recovery_close_outstanding":
+
+            max(
+
+                UNIT14_ZERO,
+
+                recovery_target - totals["RC"]
+            ),
+
+        "recovery_open_outstanding":
+
+            max(
+
+                UNIT14_ZERO,
+
+                recovery_target - totals["RO"]
+            ),
+
+        "hedge_complete":
+
+            hedge_target > 0
+
+            and totals["HC"] >= hedge_target
+
+            and totals["HO"] >= hedge_target,
+
+        "recovery_complete":
+
+            recovery_target > 0
+
+            and totals["RC"] >= recovery_target
+
+            and totals["RO"] >= recovery_target,
+
+        "pending_orders":
+            pending,
+
+        "stage_totals":
+            stage_totals,
+    }
+
+
+# ============================================================
+# 14.15 BACKUP STAGE DISCOVERY
+# ============================================================
+
+def unit_14_get_backup_stage(
+
+    cycle_id,
+
+    stage
+):
+
+    with unit_14_db() as db:
+
+        row = db.execute("""
+
+            SELECT *
+
+            FROM backup_stages
+
+            WHERE cycle_id = ?
+
+            AND stage = ?
+
+        """, (
+
+            cycle_id,
+
+            stage
+
+        )).fetchone()
+
+        return dict(row) if row else None
+
+
+def unit_14_backup_stages(cycle_id):
+
+    with unit_14_db() as db:
+
+        rows = db.execute("""
+
+            SELECT *
+
+            FROM backup_stages
+
+            WHERE cycle_id = ?
+
+            ORDER BY stage
+
+        """, (cycle_id,)).fetchall()
+
+        return [
+
+            dict(row)
+
+            for row in rows
+        ]
+
+
+# ============================================================
+# 14.16 BACKUP ORDER DISCOVERY
+# ============================================================
+
+def unit_14_get_backup_order(client_id):
+
+    with unit_14_db() as db:
+
+        row = db.execute("""
+
+            SELECT *
+
+            FROM backup_orders
+
+            WHERE client_id = ?
+
+        """, (client_id,)).fetchone()
+
+        return dict(row) if row else None
+
+
+def unit_14_backup_orders(
+
+    cycle_id,
+
+    stage=None
+):
+
+    with unit_14_db() as db:
+
+        query = """
+
+            SELECT *
+
+            FROM backup_orders
+
+            WHERE cycle_id = ?
+        """
+
+        parameters = [cycle_id]
+
+        if stage is not None:
+
+            query += """
+
+                AND stage = ?
+            """
+
+            parameters.append(stage)
+
+        query += """
+
+            ORDER BY created_at, client_id
+        """
+
+        rows = db.execute(
+
+            query,
+
+            parameters
+
+        ).fetchall()
+
+        return [
+
+            dict(row)
+
+            for row in rows
+        ]
+
+
+# ============================================================
+# 14.17 BACKUP STAGE ACCOUNTING
+# ============================================================
+
+def unit_14_backup_accounting(
+
+    cycle_id,
+
+    stage
+):
+
+    state = unit_14_get_backup_stage(
+
+        cycle_id,
+
+        stage
+    )
+
+    if state is None:
+
+        raise RuntimeError(
+
+            "UNIT 14 BACKUP STAGE NOT FOUND"
+        )
+
+    orders = unit_14_backup_orders(
+
+        cycle_id,
+
+        stage
+    )
+
+    confirmed = UNIT14_ZERO
+
+    weighted_value = UNIT14_ZERO
+
+    pending = []
+
+    registered = []
+
+    unpriced_quantity = UNIT14_ZERO
+
+    for order in orders:
+
+        filled = unit_14_D(
+
+            order["filled_qty"]
+        )
+
+        confirmed += filled
+
+        price = order.get(
+
+            "average_fill_price"
+        )
+
+        if filled > 0:
+
+            if price is None:
+
+                unpriced_quantity += filled
+
+            else:
+
+                weighted_value += (
+
+                    filled
+
+                    * unit_14_D(price)
+                )
+
+        if order["status"] in UNIT14_PENDING:
+
+            pending.append(order)
+
+        if order.get("registered_lot_id"):
+
+            registered.append(
+
+                order["registered_lot_id"]
+            )
+
+    requested = unit_14_D(
+
+        state.get("requested_quantity")
+
+        or "0"
+    )
+
+    average_price = None
+
+    if (
+
+        confirmed > 0
+
+        and unpriced_quantity == 0
+    ):
+
+        average_price = (
+
+            weighted_value / confirmed
+        )
+
+    return {
+
+        "cycle_id":
+            cycle_id,
+
+        "stage":
+            stage,
+
+        "status":
+            state["status"],
+
+        "requested_quantity":
+            requested,
+
+        "confirmed_quantity":
+            confirmed,
+
+        "average_fill_price":
+            average_price,
+
+        "unpriced_quantity":
+            unpriced_quantity,
+
+        "outstanding_quantity":
+
+            max(
+
+                UNIT14_ZERO,
+
+                requested - confirmed
+            ),
+
+        "pending_orders":
+            pending,
+
+        "registered_lots":
+            registered,
+
+        "quantity_complete":
+
+            requested > 0
+
+            and confirmed >= requested,
+    }
+
+
+# ============================================================
+# 14.18 BACKUP STAGE PERSISTENT UPDATE
+# ============================================================
+
+def unit_14_update_backup_stage(
+
+    cycle_id,
+
+    stage,
+
+    status=None,
+
+    requested_margin=None,
+
+    requested_quantity=None,
+
+    liquidation_reference=None,
+
+    trigger_price=None
+):
+
+    if stage not in UNIT14_BACKUP_STAGES:
+
+        raise ValueError(
+
+            "UNIT 14 INVALID BACKUP STAGE"
+        )
+
+    with unit_14_db() as db:
+
+        db.execute("""
+
+            UPDATE backup_stages
+
+            SET
+
+                status =
+                    COALESCE(?, status),
+
+                requested_margin =
+                    COALESCE(?, requested_margin),
+
+                requested_quantity =
+                    COALESCE(?, requested_quantity),
+
+                liquidation_reference =
+                    COALESCE(?, liquidation_reference),
+
+                trigger_price =
+                    COALESCE(?, trigger_price),
+
+                updated_at = ?
+
+            WHERE cycle_id = ?
+
+            AND stage = ?
+
+        """, (
+
+            status,
+
+            unit_14_amount(requested_margin)
+
+            if requested_margin is not None
+
+            else None,
+
+            unit_14_amount(requested_quantity)
+
+            if requested_quantity is not None
+
+            else None,
+
+            unit_14_amount(liquidation_reference)
+
+            if liquidation_reference is not None
+
+            else None,
+
+            unit_14_amount(trigger_price)
+
+            if trigger_price is not None
+
+            else None,
+
+            int(time.time()),
+
+            cycle_id,
+
+            stage
+        ))
+
+    return unit_14_get_backup_stage(
+
+        cycle_id,
+
+        stage
+    )
+
+
+# ============================================================
+# END UNIT 14 PART 1 OF 4
+# PART 2 FOLLOWS DIRECTLY
+# DO NOT INITIALIZE OR DEPLOY YET
+# ============================================================
