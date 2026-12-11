@@ -35861,6 +35861,252 @@ def scan_existing_positions(
 # SCAN 34 - ONE COMPLETE CONTINUOUS SCAN
 # ============================================================
 
+# ============================================================
+# CONTINUOUS SCAN DIAGNOSTICS
+# UNIT 14 MONITORING AND ERROR PROPAGATION
+# ============================================================
+
+
+def scan_collect_errors(result, path="SCAN"):
+
+    errors = []
+
+    if isinstance(result, dict):
+
+        if result.get("ok") is False:
+
+            errors.append({
+                "location": path,
+                "error": str(
+                    result.get("error")
+                    or "EXECUTION_FAILED"
+                ),
+            })
+
+        for key, value in result.items():
+
+            location = f"{path}.{key}"
+
+            if key == "errors" and value:
+
+                errors.append({
+                    "location": location,
+                    "error": str(value),
+                })
+
+            elif key == "error" and value:
+
+                errors.append({
+                    "location": location,
+                    "error": str(value),
+                })
+
+            elif isinstance(value, (dict, list, tuple)):
+
+                errors.extend(
+                    scan_collect_errors(
+                        value,
+                        location,
+                    )
+                )
+
+    elif isinstance(result, (list, tuple)):
+
+        for index, value in enumerate(result):
+
+            errors.extend(
+                scan_collect_errors(
+                    value,
+                    f"{path}[{index}]",
+                )
+            )
+
+    unique = {}
+
+    for item in errors:
+
+        identity = (
+            item["location"],
+            item["error"],
+        )
+
+        unique[identity] = item
+
+    return list(unique.values())
+
+
+def scan_completion_status(result):
+
+    errors = scan_collect_errors(result)
+
+    if result.get("ok") is False:
+
+        status = "FAILED"
+
+    elif errors:
+
+        status = "COMPLETED_WITH_ERRORS"
+
+    else:
+
+        status = "COMPLETED"
+
+    return status, errors
+
+
+def scan_unit14_monitoring(
+    context,
+    marks=None,
+    atr_values=None,
+):
+
+    cycles = unit_14_account_cycles(context)
+
+    active_cycles = 0
+
+    for cycle in cycles:
+
+        if not unit_14_cycle_requires_management(
+            cycle
+        ):
+            continue
+
+        active_cycles += 1
+
+        cycle_id = cycle["cycle_id"]
+
+        symbol = cycle["market_symbol"]
+
+        direction = cycle["direction"]
+
+        mark = unit_14_current_mark(
+            symbol,
+            marks,
+        )
+
+        atr = unit_14_current_atr(
+            symbol,
+            atr_values,
+        )
+
+        references = unit_14_atr_references(
+            cycle["original_entry"],
+            cycle["adverse_peak"],
+            atr,
+            direction,
+        )
+
+        accounting = unit_14_cycle_accounting(
+            cycle_id
+        )
+
+        log(
+            "UNIT 14 CYCLE ID = "
+            f"{cycle_id}"
+        )
+
+        log(
+            "UNIT 14 MARKET SYMBOL = "
+            f"{symbol}"
+        )
+
+        log(
+            "UNIT 14 DIRECTION = "
+            f"{direction}"
+        )
+
+        log(
+            "UNIT 14 ORIGINAL ENTRY = "
+            f"{cycle['original_entry']}"
+        )
+
+        log(
+            f"UNIT 14 MARK PRICE = {mark}"
+        )
+
+        log(
+            f"UNIT 14 DYNAMIC ATR = {atr}"
+        )
+
+        log(
+            "UNIT 14 ADVERSE PEAK = "
+            f"{cycle['adverse_peak']}"
+        )
+
+        for stage in ("H1", "H2", "R1", "R2"):
+
+            trigger = references.get(stage)
+
+            if trigger is None:
+
+                trigger = references.get(
+                    f"{stage.lower()}_trigger"
+                )
+
+            if trigger is None:
+
+                log(
+                    f"UNIT 14 {stage} "
+                    "TRIGGER = UNAVAILABLE"
+                )
+
+                continue
+
+            reached = unit_14_trigger_reached(
+                stage,
+                direction,
+                mark,
+                trigger,
+            )
+
+            log(
+                f"UNIT 14 {stage} "
+                f"TRIGGER = {trigger}"
+            )
+
+            log(
+                f"UNIT 14 {stage} "
+                f"REACHED = {reached}"
+            )
+
+        for key in (
+            "hedge_closed",
+            "hedge_opened",
+            "recovery_closed",
+            "recovery_opened",
+            "original_remaining",
+            "opposite_remaining",
+            "hedge_complete",
+            "recovery_complete",
+        ):
+
+            log(
+                f"UNIT 14 {key.upper()} = "
+                f"{accounting.get(key)}"
+            )
+
+        log(
+            "UNIT 14 PHASE = "
+            f"{cycle.get('phase')}"
+        )
+
+        log(
+            "UNIT 14 STATUS = MONITORING"
+        )
+
+    log(
+        "UNIT 14 ACTIVE CYCLES = "
+        f"{active_cycles}"
+    )
+
+    return {
+        "active_cycles": active_cycles,
+        "status": (
+            "MONITORING"
+            if active_cycles
+            else "NO_ACTIVE_HEDGE_CYCLE"
+        ),
+    }
 def scan_one_cycle():
 
     global SCAN_SEQUENCE
