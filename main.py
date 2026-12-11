@@ -21364,3 +21364,2413 @@ def unit_14_transaction_handover(
 # PART 3 FOLLOWS DIRECTLY
 # DO NOT INITIALIZE OR DEPLOY YET
 # ============================================================
+
+# ============================================================
+# WEEX BOT - COMPLETE RECONSTRUCTED UNIT 14
+# VERSION V8 LEAN INDEPENDENT EXECUTION
+# PART 3 OF 4
+# DYNAMIC HEDGE AND RECOVERY DISPATCHER
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 14.44 INDEPENDENT DYNAMIC ATR DISCOVERY
+#
+# NO DEPENDENCY ON UNIT 5 OR UNIT 6
+# NO NEW ENTRY QUALIFICATION
+# ============================================================
+
+def unit_14_current_atr(
+    market_symbol,
+    atr_values=None
+):
+
+    atr_values = atr_values or {}
+
+    supplied = atr_values.get(
+        market_symbol
+    )
+
+    if supplied is not None:
+
+        return unit_14_positive(
+            supplied
+        )
+
+    snapshot = weex_mark_price(
+        market_symbol
+    )
+
+    rows = weex_mark_candles(
+        market_symbol
+    )
+
+    if isinstance(rows, dict):
+
+        rows = rows.get(
+            "data", []
+        )
+
+    if (
+
+        rows
+
+        and isinstance(rows[0], dict)
+    ):
+
+        candles = rows
+
+    else:
+
+        candles = (
+            unit_4_v5_normalize_candles(
+
+                rows,
+
+                snapshot["exchange_time_ms"]
+            )
+        )
+
+    atr = unit_4_dynamic_atr(
+        candles,
+        14
+    )
+
+    return unit_14_positive(
+        atr
+    )
+
+
+# ============================================================
+# 14.45 INDEPENDENT MARK PRICE DISCOVERY
+# ============================================================
+
+def unit_14_current_mark(
+    market_symbol,
+    marks=None
+):
+
+    marks = marks or {}
+
+    supplied = marks.get(
+        market_symbol
+    )
+
+    if supplied is not None:
+
+        if isinstance(supplied, dict):
+
+            supplied = supplied["price"]
+
+        return unit_14_positive(
+            supplied
+        )
+
+    snapshot = weex_mark_price(
+        market_symbol
+    )
+
+    return unit_14_positive(
+
+        snapshot["price"]
+    )
+
+
+# ============================================================
+# 14.46 CONFIRMED TP1 DISCOVERY
+#
+# H1 MUST NOT START AFTER TP1
+# EXISTING HEDGE RECOVERY REMAINS ACTIVE
+# ============================================================
+
+def unit_14_tp1_executed(lot_id):
+
+    accounting = unit_13_lot_accounting(
+        lot_id
+    )
+
+    filled = accounting[
+
+        "stage_fills"
+
+    ].get(
+
+        "TP1",
+
+        UNIT14_ZERO
+    )
+
+    return filled > 0
+
+
+# ============================================================
+# 14.47 INDEPENDENT HEDGE ACTIVITY DISCOVERY
+# ============================================================
+
+def unit_14_hedge_activity(cycle):
+
+    accounting = unit_14_cycle_accounting(
+
+        cycle["cycle_id"]
+    )
+
+    started = (
+
+        accounting["hedge_closed"] > 0
+
+        or accounting["hedge_opened"] > 0
+
+        or accounting["hedge_target"] > 0
+    )
+
+    recovered = (
+
+        bool(cycle["recovery_completed"])
+
+        and accounting["opposite_remaining"] == 0
+
+        and accounting["hedge_closed"]
+            == accounting["recovery_opened"]
+    )
+
+    return {
+
+        "hedge_started":
+            started,
+
+        "recovery_completed":
+            recovered,
+
+        "opposite_active_quantity":
+
+            accounting["opposite_remaining"],
+
+        "original_active_quantity":
+
+            accounting["original_remaining"],
+
+        "accounting":
+            accounting,
+    }
+
+
+# ============================================================
+# 14.48 PERSISTENT HEDGE TARGET SELECTION
+#
+# H1 OR MORE
+# H2 OR MORE
+# COMBINED H1 + H2 OR MORE
+# ============================================================
+
+def unit_14_select_hedge_target(
+    cycle,
+    mark,
+    references
+):
+
+    if cycle["recovery_started"]:
+
+        return cycle
+
+    if cycle["recovery_completed"]:
+
+        return cycle
+
+    h1 = unit_14_D(
+
+        cycle["h1_quantity"]
+    )
+
+    h2 = unit_14_D(
+
+        cycle["h2_quantity"]
+    )
+
+    current = unit_14_D(
+
+        cycle["hedge_target"]
+    )
+
+    direction = cycle["direction"]
+
+    reached_h1 = unit_14_trigger_reached(
+
+        "H1",
+
+        direction,
+
+        mark,
+
+        references["H1"]
+    )
+
+    reached_h2 = unit_14_trigger_reached(
+
+        "H2",
+
+        direction,
+
+        mark,
+
+        references["H2"]
+    )
+
+    target = current
+
+    phase = cycle["phase"]
+
+    if reached_h2:
+
+        target = max(
+
+            current,
+
+            h1 + h2
+        )
+
+        if target > current:
+
+            if current == 0:
+
+                phase = "H1H2_TRIGGERED"
+
+            else:
+
+                phase = "H2_TRIGGERED"
+
+    elif reached_h1:
+
+        target = max(
+
+            current,
+
+            h1
+        )
+
+        if target > current:
+
+            phase = "H1_TRIGGERED"
+
+    if target == current:
+
+        return cycle
+
+    updated = unit_14_update_cycle(
+
+        cycle["cycle_id"],
+
+        phase=phase,
+
+        hedge_target=target
+    )
+
+    log(
+
+        "UNIT 14 HEDGE TARGET = "
+
+        + str(target)
+    )
+
+    log(
+
+        "UNIT 14 HEDGE PHASE = "
+
+        + phase
+    )
+
+    return updated
+
+
+# ============================================================
+# 14.49 HEDGE EXECUTION STAGE IDENTIFICATION
+# ============================================================
+
+def unit_14_hedge_stage(
+    cycle,
+    accounting
+):
+
+    h1 = unit_14_D(
+
+        cycle["h1_quantity"]
+    )
+
+    target = accounting["hedge_target"]
+
+    closed = accounting["hedge_closed"]
+
+    opened = accounting["hedge_opened"]
+
+    if target <= h1:
+
+        return "H1"
+
+    if (
+
+        closed >= h1
+
+        and opened >= h1
+
+        and h1 > 0
+    ):
+
+        return "H2"
+
+    if h1 == 0:
+
+        return "H2"
+
+    return "H1H2"
+
+
+# ============================================================
+# 14.50 RECOVERY EXECUTION STAGE IDENTIFICATION
+# ============================================================
+
+def unit_14_recovery_stage(
+    cycle,
+    accounting
+):
+
+    h1 = unit_14_D(
+
+        cycle["h1_quantity"]
+    )
+
+    target = accounting["recovery_target"]
+
+    closed = accounting["recovery_closed"]
+
+    opened = accounting["recovery_opened"]
+
+    if target <= h1:
+
+        return "R1"
+
+    if (
+
+        closed >= h1
+
+        and opened >= h1
+
+        and h1 > 0
+    ):
+
+        return "R2"
+
+    if h1 == 0:
+
+        return "R2"
+
+    return "R1R2"
+
+
+# ============================================================
+# 14.51 PERSISTENT RECOVERY TARGET SELECTION
+#
+# DIRECT R1 AFTER H1
+# NO MANDATORY H2 BEFORE R1
+#
+# R1 OR MORE
+# R2 OR MORE
+# COMBINED R1 + R2 OR MORE
+# ============================================================
+
+def unit_14_select_recovery_target(
+    cycle,
+    accounting,
+    mark,
+    references
+):
+
+    if cycle["recovery_completed"]:
+
+        return cycle
+
+    if accounting["hedge_opened"] <= 0:
+
+        return cycle
+
+    # Finish any confirmed outstanding hedge
+    # conversion before normal recovery.
+
+    if not accounting["hedge_complete"]:
+
+        return cycle
+
+    direction = cycle["direction"]
+
+    h1 = unit_14_D(
+
+        cycle["h1_quantity"]
+    )
+
+    hedged = accounting["hedge_opened"]
+
+    current = accounting["recovery_target"]
+
+    reached_r1 = unit_14_trigger_reached(
+
+        "R1",
+
+        direction,
+
+        mark,
+
+        references["R1"]
+    )
+
+    reached_r2 = unit_14_trigger_reached(
+
+        "R2",
+
+        direction,
+
+        mark,
+
+        references["R2"]
+    )
+
+    target = current
+
+    phase = cycle["phase"]
+
+    if reached_r2:
+
+        target = max(
+
+            current,
+
+            hedged
+        )
+
+        if target > current:
+
+            if hedged <= h1:
+
+                phase = "DIRECT_R1_TRIGGERED"
+
+            elif current == 0:
+
+                phase = "R1R2_TRIGGERED"
+
+            else:
+
+                phase = "R2_TRIGGERED"
+
+    elif reached_r1:
+
+        first_recovery = min(
+
+            h1,
+
+            hedged
+        )
+
+        target = max(
+
+            current,
+
+            first_recovery
+        )
+
+        if target > current:
+
+            if hedged <= h1:
+
+                phase = "DIRECT_R1_TRIGGERED"
+
+            else:
+
+                phase = "R1_TRIGGERED"
+
+    if target <= current:
+
+        return cycle
+
+    updated = unit_14_update_cycle(
+
+        cycle["cycle_id"],
+
+        phase=phase,
+
+        recovery_target=target,
+
+        recovery_started=True
+    )
+
+    log(
+
+        "UNIT 14 RECOVERY TARGET = "
+
+        + str(target)
+    )
+
+    log(
+
+        "UNIT 14 RECOVERY PHASE = "
+
+        + phase
+    )
+
+    return updated
+
+
+# ============================================================
+# 14.52 PROGRESSIVE OPENING CAPACITY
+#
+# ACTUAL AVAILABLE BALANCE
+# ACTUAL ORDER DIRECTION LEVERAGE
+#
+# NO FULL HEDGE RESERVATION
+# NO BALANCE CHECK FOR CLOSING
+# ============================================================
+
+def unit_14_opening_capacity(
+    cycle,
+    leg,
+    requested_quantity,
+    mark,
+    context,
+    config
+):
+
+    requested = unit_14_D(
+
+        requested_quantity
+    )
+
+    if requested <= 0:
+
+        return UNIT14_ZERO
+
+    details = unit_14_leg_details(
+
+        cycle,
+
+        leg
+    )
+
+    if details["action"] != "OPEN":
+
+        return requested
+
+    direction = details["direction"]
+
+    leverage = unit_14_positive(
+
+        render_leverage(direction)
+    )
+
+    strategy = config.get(
+
+        "strategy", {}
+    )
+
+    fee = strategy.get(
+
+        "futures_taker_fee_percent",
+
+        "0.08"
+    )
+
+    try:
+
+        balance = unit_8_account_balance(
+
+            context
+        )
+
+        available = balance.get(
+
+            "available_balance"
+        )
+
+        if available is None:
+
+            raise RuntimeError(
+
+                "AVAILABLE BALANCE MISSING"
+            )
+
+        quantity = unit_14_affordable_quantity(
+
+            requested_quantity=requested,
+
+            available_balance=available,
+
+            mark_price=mark,
+
+            leverage=leverage,
+
+            quantity_step=cycle["quantity_step"],
+
+            contract_multiplier=cycle[
+                "contract_multiplier"
+            ],
+
+            fee_percent=fee
+        )
+
+        log(
+
+            "UNIT 14 OPENING AVAILABLE = "
+
+            + str(available)
+        )
+
+        log(
+
+            "UNIT 14 OPENING REQUESTED = "
+
+            + str(requested)
+        )
+
+        log(
+
+            "UNIT 14 OPENING AFFORDABLE = "
+
+            + str(quantity)
+        )
+
+        return quantity
+
+    except Exception as exc:
+
+        # A failed balance read must not
+        # be interpreted as confirmed zero funds.
+        #
+        # Submit the outstanding executable
+        # quantity and let WEEX accept or reject.
+
+        log(
+
+            "UNIT 14 BALANCE READ ERROR = "
+
+            + str(exc)
+        )
+
+        return unit_14_floor(
+
+            requested,
+
+            cycle["quantity_step"]
+        )
+
+
+# ============================================================
+# 14.53 DIRECT PROGRESSIVE OPENING EXECUTOR
+# ============================================================
+
+def unit_14_execute_progressive_open(
+    cycle,
+    stage,
+    leg,
+    requested,
+    mark,
+    context,
+    config
+):
+
+    if leg not in ("HO", "RO"):
+
+        raise ValueError(
+
+            "UNIT 14 INVALID OPENING LEG"
+        )
+
+    requested = unit_14_D(
+
+        requested
+    )
+
+    if requested <= 0:
+
+        return {
+
+            "status":
+                "NO_OUTSTANDING_QUANTITY",
+
+            "leg":
+                leg,
+        }
+
+    capacity = unit_14_opening_capacity(
+
+        cycle,
+
+        leg,
+
+        requested,
+
+        mark,
+
+        context,
+
+        config
+    )
+
+    minimum = unit_14_positive(
+
+        cycle["minimum_quantity"]
+    )
+
+    if capacity < minimum:
+
+        return {
+
+            "status":
+                "OPENING_QUANTITY_PENDING",
+
+            "leg":
+                leg,
+
+            "requested":
+                str(requested),
+
+            "affordable":
+                str(capacity),
+
+            "minimum":
+                str(minimum),
+        }
+
+    return unit_14_execute_hedge_leg(
+
+        cycle=cycle,
+
+        stage=stage,
+
+        leg=leg,
+
+        requested_quantity=requested,
+
+        context=context,
+
+        opening_quantity_limit=capacity
+    )
+
+
+# ============================================================
+# 14.54 EXECUTION RESULT DISCOVERY
+# ============================================================
+
+def unit_14_order_confirmed(result):
+
+    if not isinstance(result, dict):
+
+        return False
+
+    filled = unit_14_D(
+
+        result.get("filled_qty") or "0"
+    )
+
+    return (
+
+        filled > 0
+
+        and result.get("status")
+
+            in UNIT14_TERMINAL
+    )
+
+
+def unit_14_order_pending(result):
+
+    if not isinstance(result, dict):
+
+        return False
+
+    return result.get(
+
+        "status"
+
+    ) in UNIT14_PENDING
+
+
+# ============================================================
+# 14.55 PROGRESSIVE HEDGE CONVERSION
+#
+# HC = ORIGINAL CLOSE
+# HO = OPPOSITE OPEN
+#
+# OPEN AGAINST CONFIRMED CLOSES FIRST
+# THEN CONTINUE OUTSTANDING CLOSES
+# ============================================================
+
+def unit_14_execute_hedge_conversion(
+    cycle,
+    mark,
+    context,
+    config
+):
+
+    cycle_id = cycle["cycle_id"]
+
+    accounting = unit_14_cycle_accounting(
+
+        cycle_id
+    )
+
+    stage = unit_14_hedge_stage(
+
+        cycle,
+
+        accounting
+    )
+
+    result = {
+
+        "stage":
+            stage,
+
+        "status":
+            stage + "_IN_PROGRESS",
+
+        "orders":
+            [],
+
+        "accounting":
+            accounting,
+    }
+
+    if accounting["pending_orders"]:
+
+        result["status"] = (
+
+            stage + "_RECONCILIATION_PENDING"
+        )
+
+        return result
+
+    # --------------------------------------------------------
+    # FIRST COMPLETE PREVIOUSLY RELEASED QUANTITY
+    # --------------------------------------------------------
+
+    open_capacity = (
+
+        accounting["hedge_closed"]
+
+        - accounting["hedge_opened"]
+    )
+
+    if open_capacity > 0:
+
+        requested = min(
+
+            open_capacity,
+
+            accounting["hedge_open_outstanding"]
+        )
+
+        order = unit_14_execute_progressive_open(
+
+            cycle,
+
+            stage,
+
+            "HO",
+
+            requested,
+
+            mark,
+
+            context,
+
+            config
+        )
+
+        result["orders"].append(order)
+
+        accounting = unit_14_cycle_accounting(
+
+            cycle_id
+        )
+
+        result["accounting"] = accounting
+
+        if unit_14_order_pending(order):
+
+            return result
+
+    # --------------------------------------------------------
+    # CLOSE OUTSTANDING ORIGINAL QUANTITY
+    # NO AVAILABLE FUNDS REQUIREMENT
+    # --------------------------------------------------------
+
+    outstanding_close = accounting[
+
+        "hedge_close_outstanding"
+    ]
+
+    if outstanding_close > 0:
+
+        order = unit_14_execute_hedge_leg(
+
+            cycle=cycle,
+
+            stage=stage,
+
+            leg="HC",
+
+            requested_quantity=outstanding_close,
+
+            context=context
+        )
+
+        result["orders"].append(order)
+
+        accounting = unit_14_cycle_accounting(
+
+            cycle_id
+        )
+
+        result["accounting"] = accounting
+
+        if unit_14_order_pending(order):
+
+            return result
+
+        if not unit_14_order_confirmed(order):
+
+            return result
+
+    # --------------------------------------------------------
+    # OPEN OPPOSITE QUANTITY FROM CONFIRMED CLOSE
+    # --------------------------------------------------------
+
+    available_to_open = (
+
+        accounting["hedge_closed"]
+
+        - accounting["hedge_opened"]
+    )
+
+    outstanding_open = min(
+
+        available_to_open,
+
+        accounting["hedge_open_outstanding"]
+    )
+
+    if outstanding_open > 0:
+
+        order = unit_14_execute_progressive_open(
+
+            cycle,
+
+            stage,
+
+            "HO",
+
+            outstanding_open,
+
+            mark,
+
+            context,
+
+            config
+        )
+
+        result["orders"].append(order)
+
+    accounting = unit_14_cycle_accounting(
+
+        cycle_id
+    )
+
+    result["accounting"] = accounting
+
+    if accounting["hedge_complete"]:
+
+        h1 = unit_14_D(
+
+            cycle["h1_quantity"]
+        )
+
+        target = accounting["hedge_target"]
+
+        if target <= h1:
+
+            phase = "H1_COMPLETE"
+
+        else:
+
+            phase = "H2_COMPLETE"
+
+        unit_14_update_cycle(
+
+            cycle_id,
+
+            phase=phase
+        )
+
+        result["status"] = phase
+
+    else:
+
+        unit_14_update_cycle(
+
+            cycle_id,
+
+            phase=stage + "_IN_PROGRESS"
+        )
+
+    return result
+
+
+# ============================================================
+# 14.56 PROGRESSIVE RECOVERY CONVERSION
+#
+# RC = OPPOSITE CLOSE
+# RO = ORIGINAL RECOVERY OPEN
+#
+# NO AVAILABLE FUNDS CHECK FOR RC
+# ============================================================
+
+def unit_14_execute_recovery_conversion(
+    cycle,
+    mark,
+    context,
+    config
+):
+
+    cycle_id = cycle["cycle_id"]
+
+    accounting = unit_14_cycle_accounting(
+
+        cycle_id
+    )
+
+    stage = unit_14_recovery_stage(
+
+        cycle,
+
+        accounting
+    )
+
+    result = {
+
+        "stage":
+            stage,
+
+        "status":
+            stage + "_IN_PROGRESS",
+
+        "orders":
+            [],
+
+        "accounting":
+            accounting,
+    }
+
+    if accounting["pending_orders"]:
+
+        result["status"] = (
+
+            stage + "_RECONCILIATION_PENDING"
+        )
+
+        return result
+
+    # --------------------------------------------------------
+    # COMPLETE PREVIOUSLY RELEASED RECOVERY QUANTITY
+    # --------------------------------------------------------
+
+    open_capacity = (
+
+        accounting["recovery_closed"]
+
+        - accounting["recovery_opened"]
+    )
+
+    if open_capacity > 0:
+
+        requested = min(
+
+            open_capacity,
+
+            accounting["recovery_open_outstanding"]
+        )
+
+        order = unit_14_execute_progressive_open(
+
+            cycle,
+
+            stage,
+
+            "RO",
+
+            requested,
+
+            mark,
+
+            context,
+
+            config
+        )
+
+        result["orders"].append(order)
+
+        accounting = unit_14_cycle_accounting(
+
+            cycle_id
+        )
+
+        result["accounting"] = accounting
+
+        if unit_14_order_pending(order):
+
+            return result
+
+    # --------------------------------------------------------
+    # CLOSE OUTSTANDING OPPOSITE HEDGE
+    # --------------------------------------------------------
+
+    outstanding_close = accounting[
+
+        "recovery_close_outstanding"
+    ]
+
+    if outstanding_close > 0:
+
+        order = unit_14_execute_hedge_leg(
+
+            cycle=cycle,
+
+            stage=stage,
+
+            leg="RC",
+
+            requested_quantity=outstanding_close,
+
+            context=context
+        )
+
+        result["orders"].append(order)
+
+        accounting = unit_14_cycle_accounting(
+
+            cycle_id
+        )
+
+        result["accounting"] = accounting
+
+        if unit_14_order_pending(order):
+
+            return result
+
+        if not unit_14_order_confirmed(order):
+
+            return result
+
+    # --------------------------------------------------------
+    # RESTORE ORIGINAL POSITION QUANTITY
+    # --------------------------------------------------------
+
+    available_to_restore = (
+
+        accounting["recovery_closed"]
+
+        - accounting["recovery_opened"]
+    )
+
+    outstanding_open = min(
+
+        available_to_restore,
+
+        accounting["recovery_open_outstanding"]
+    )
+
+    if outstanding_open > 0:
+
+        order = unit_14_execute_progressive_open(
+
+            cycle,
+
+            stage,
+
+            "RO",
+
+            outstanding_open,
+
+            mark,
+
+            context,
+
+            config
+        )
+
+        result["orders"].append(order)
+
+    accounting = unit_14_cycle_accounting(
+
+        cycle_id
+    )
+
+    result["accounting"] = accounting
+
+    # --------------------------------------------------------
+    # COMPLETE ENTIRE RECOVERY SEQUENCE
+    #
+    # DIRECT R1 CAN COMPLETE A HALF HEDGE
+    # R2 COMPLETES A FULL HEDGE
+    # --------------------------------------------------------
+
+    fully_restored = (
+
+        accounting["recovery_complete"]
+
+        and accounting["opposite_remaining"] == 0
+
+        and accounting["recovery_opened"]
+
+            == accounting["hedge_closed"]
+
+        and accounting["recovery_closed"]
+
+            == accounting["hedge_opened"]
+
+        and not accounting["pending_orders"]
+    )
+
+    if fully_restored:
+
+        unit_14_update_cycle(
+
+            cycle_id,
+
+            phase="RECOVERY_COMPLETE",
+
+            recovery_started=True,
+
+            recovery_completed=True
+        )
+
+        result["status"] = "RECOVERY_COMPLETE"
+
+        result["backup_eligible"] = True
+
+        return result
+
+    if accounting["recovery_complete"]:
+
+        unit_14_update_cycle(
+
+            cycle_id,
+
+            phase="R1_COMPLETE",
+
+            recovery_started=True
+        )
+
+        result["status"] = "R1_COMPLETE"
+
+    else:
+
+        unit_14_update_cycle(
+
+            cycle_id,
+
+            phase=stage + "_IN_PROGRESS",
+
+            recovery_started=True
+        )
+
+    result["backup_eligible"] = False
+
+    return result
+
+
+# ============================================================
+# 14.57 ACTIVE HEDGE OWNERSHIP DISCOVERY
+#
+# RETAIN CYCLE EVEN WHEN ORIGINAL
+# POSITION QUANTITY BECOMES ZERO
+# ============================================================
+
+def unit_14_cycle_requires_management(
+    cycle
+):
+
+    accounting = unit_14_cycle_accounting(
+
+        cycle["cycle_id"]
+    )
+
+    if accounting["pending_orders"]:
+
+        return True
+
+    if accounting["opposite_remaining"] > 0:
+
+        return True
+
+    if (
+
+        accounting["hedge_closed"]
+
+        > accounting["recovery_opened"]
+    ):
+
+        return True
+
+    if (
+
+        accounting["hedge_target"] > 0
+
+        and not cycle["recovery_completed"]
+    ):
+
+        return True
+
+    lot_accounting = unit_13_lot_accounting(
+
+        cycle["lot_id"]
+    )
+
+    return (
+
+        lot_accounting["remaining_quantity"] > 0
+    )
+
+
+# ============================================================
+# 14.58 UNIT 13 / UNIT 14 MANAGEMENT OWNERSHIP
+#
+# AVAILABLE TO CONTINUOUS SCAN
+#
+# PREVENT TP AND HEDGE EXECUTORS
+# FROM CONSUMING THE SAME QUANTITY
+# ============================================================
+
+def unit_14_managed_lot_ids(context):
+
+    managed = set()
+
+    cycles = unit_14_account_cycles(
+
+        context
+    )
+
+    for cycle in cycles:
+
+        accounting = unit_14_cycle_accounting(
+
+            cycle["cycle_id"]
+        )
+
+        active_conversion = (
+
+            bool(accounting["pending_orders"])
+
+            or (
+
+                accounting["hedge_target"] > 0
+
+                and not cycle["recovery_completed"]
+            )
+
+            or accounting["opposite_remaining"] > 0
+        )
+
+        if active_conversion:
+
+            managed.add(
+
+                cycle["lot_id"]
+            )
+
+    return managed
+
+
+# ============================================================
+# 14.59 INDEPENDENT HEDGE STATUS REPORT
+# ============================================================
+
+def unit_14_cycle_status(
+    cycle,
+    mark,
+    atr,
+    references,
+    indices
+):
+
+    accounting = unit_14_cycle_accounting(
+
+        cycle["cycle_id"]
+    )
+
+    result = {
+
+        "cycle_id":
+            cycle["cycle_id"],
+
+        "lot_id":
+            cycle["lot_id"],
+
+        "symbol":
+            cycle["order_symbol"],
+
+        "direction":
+            cycle["direction"],
+
+        "mark":
+            str(mark),
+
+        "dynamic_atr":
+            str(atr),
+
+        "original_entry":
+            cycle["original_entry"],
+
+        "original_quantity":
+            cycle["original_quantity"],
+
+        "adverse_peak":
+            cycle["adverse_peak"],
+
+        "adverse_atr_index":
+
+            str(indices["adverse_atr_index"]),
+
+        "recovery_atr_index":
+
+            str(indices["recovery_atr_index"]),
+
+        "h1_trigger":
+            str(references["H1"]),
+
+        "h2_trigger":
+            str(references["H2"]),
+
+        "r1_trigger":
+            str(references["R1"]),
+
+        "r2_trigger":
+            str(references["R2"]),
+
+        "h1_quantity":
+            cycle["h1_quantity"],
+
+        "h2_quantity":
+            cycle["h2_quantity"],
+
+        "hedge_target":
+
+            str(accounting["hedge_target"]),
+
+        "hedge_closed":
+
+            str(accounting["hedge_closed"]),
+
+        "hedge_opened":
+
+            str(accounting["hedge_opened"]),
+
+        "recovery_target":
+
+            str(accounting["recovery_target"]),
+
+        "recovery_closed":
+
+            str(accounting["recovery_closed"]),
+
+        "recovery_opened":
+
+            str(accounting["recovery_opened"]),
+
+        "opposite_remaining":
+
+            str(accounting["opposite_remaining"]),
+
+        "recovery_started":
+
+            bool(cycle["recovery_started"]),
+
+        "recovery_completed":
+
+            bool(cycle["recovery_completed"]),
+
+        "status":
+            cycle["phase"],
+    }
+
+    for stage in UNIT14_HEDGE_STAGES:
+
+        result[
+
+            stage.lower() + "_trigger_reached"
+
+        ] = unit_14_trigger_reached(
+
+            stage,
+
+            cycle["direction"],
+
+            mark,
+
+            references[stage]
+        )
+
+    return result
+
+
+# ============================================================
+# 14.60 COMPLETE HEDGE AND RECOVERY DISPATCHER
+#
+# H1 / H2 / H1H2
+# R1 / R2 / R1R2
+# DIRECT R1
+#
+# NO NEW ENTRY SIGNAL REQUIREMENT
+# ============================================================
+
+def unit_14_manage_hedge_cycle(
+    cycle,
+    mark,
+    dynamic_atr,
+    context,
+    config
+):
+
+    with UNIT14_LOCK:
+
+        cycle_id = cycle["cycle_id"]
+
+        cycle = unit_14_get_cycle(
+
+            cycle_id
+        )
+
+        if cycle is None:
+
+            raise RuntimeError(
+
+                "UNIT 14 CYCLE NOT FOUND"
+            )
+
+        if (
+
+            cycle["account_id"]
+
+            != context["account_id"]
+
+            or cycle["environment"]
+
+            != context["environment"]
+        ):
+
+            raise RuntimeError(
+
+                "UNIT 14 CYCLE ACCOUNT MISMATCH"
+            )
+
+        mark = unit_14_positive(mark)
+
+        atr = unit_14_positive(
+
+            dynamic_atr
+        )
+
+        direction = cycle["direction"]
+
+        # ----------------------------------------------------
+        # UPDATE ADVERSE PEAK
+        # ----------------------------------------------------
+
+        if not cycle["recovery_completed"]:
+
+            peak = unit_14_update_adverse_peak(
+
+                direction,
+
+                cycle["adverse_peak"],
+
+                mark
+            )
+
+            cycle = unit_14_update_cycle(
+
+                cycle_id,
+
+                adverse_peak=peak
+            )
+
+        references = unit_14_atr_references(
+
+            cycle["original_entry"],
+
+            cycle["adverse_peak"],
+
+            atr,
+
+            direction
+        )
+
+        indices = unit_14_atr_indices(
+
+            cycle["original_entry"],
+
+            cycle["adverse_peak"],
+
+            mark,
+
+            atr,
+
+            direction
+        )
+
+        accounting = unit_14_cycle_accounting(
+
+            cycle_id
+        )
+
+        def finish(
+            status,
+            execution=None,
+            backup_eligible=False
+        ):
+
+            current = unit_14_get_cycle(
+
+                cycle_id
+            )
+
+            result = unit_14_cycle_status(
+
+                current,
+
+                mark,
+
+                atr,
+
+                references,
+
+                indices
+            )
+
+            result["status"] = status
+
+            result["execution"] = execution
+
+            result["backup_eligible"] = (
+
+                backup_eligible
+            )
+
+            log(
+
+                "UNIT 14 "
+
+                + direction
+
+                + " STATUS = "
+
+                + status
+            )
+
+            log(
+
+                "UNIT 14 DYNAMIC ATR = "
+
+                + str(atr)
+            )
+
+            log(
+
+                "UNIT 14 ADVERSE ATR INDEX = "
+
+                + str(
+
+                    indices["adverse_atr_index"]
+                )
+            )
+
+            log(
+
+                "UNIT 14 RECOVERY ATR INDEX = "
+
+                + str(
+
+                    indices["recovery_atr_index"]
+                )
+            )
+
+            log(
+
+                "UNIT 14 HEDGE CLOSED = "
+
+                + result["hedge_closed"]
+            )
+
+            log(
+
+                "UNIT 14 HEDGE OPENED = "
+
+                + result["hedge_opened"]
+            )
+
+            log(
+
+                "UNIT 14 RECOVERY CLOSED = "
+
+                + result["recovery_closed"]
+            )
+
+            log(
+
+                "UNIT 14 RECOVERY OPENED = "
+
+                + result["recovery_opened"]
+            )
+
+            return result
+
+        # ----------------------------------------------------
+        # COMPLETED RECOVERY HANDOVER TO BACKUPS
+        # ----------------------------------------------------
+
+        if cycle["recovery_completed"]:
+
+            return finish(
+
+                "RECOVERY_COMPLETE",
+
+                backup_eligible=True
+            )
+
+        # ----------------------------------------------------
+        # RECONCILE OUTSTANDING ORDERS
+        # ----------------------------------------------------
+
+        if accounting["pending_orders"]:
+
+            return finish(
+
+                "TRANSACTION_RECONCILIATION_PENDING"
+            )
+
+        # ----------------------------------------------------
+        # EXISTING TP1 AND CLOSED POSITION DISCOVERY
+        #
+        # ONLY APPLIES BEFORE HEDGE INITIATION
+        # ----------------------------------------------------
+
+        if accounting["hedge_target"] == 0:
+
+            lot = unit_13_get_lot(
+
+                cycle["lot_id"]
+            )
+
+            if lot is None:
+
+                return finish(
+
+                    "ORIGINAL_LOT_UNAVAILABLE"
+                )
+
+            lot_accounting = (
+
+                unit_13_lot_accounting(
+
+                    cycle["lot_id"]
+                )
+            )
+
+            if lot_accounting[
+
+                "remaining_quantity"
+
+            ] <= 0:
+
+                return finish(
+
+                    "ORIGINAL_POSITION_CLOSED"
+                )
+
+            if unit_14_tp1_executed(
+
+                cycle["lot_id"]
+            ):
+
+                return finish(
+
+                    "TP1_ALREADY_EXECUTED"
+                )
+
+            if lot.get("exit_stage"):
+
+                return finish(
+
+                    "UNIT13_EXIT_IN_PROGRESS"
+                )
+
+        # ----------------------------------------------------
+        # RECOVERY PRIORITY
+        #
+        # IF H1 IS COMPLETE AND MARKET RECOVERS,
+        # DIRECT R1 IS PERMITTED BEFORE H2.
+        # ----------------------------------------------------
+
+        if accounting["hedge_complete"]:
+
+            cycle = unit_14_select_recovery_target(
+
+                cycle,
+
+                accounting,
+
+                mark,
+
+                references
+            )
+
+            accounting = unit_14_cycle_accounting(
+
+                cycle_id
+            )
+
+        # ----------------------------------------------------
+        # EXECUTE OR CONTINUE RECOVERY
+        # ----------------------------------------------------
+
+        if cycle["recovery_started"]:
+
+            if (
+
+                accounting["recovery_target"] > 0
+
+                and not accounting["recovery_complete"]
+            ):
+
+                execution = (
+
+                    unit_14_execute_recovery_conversion(
+
+                        cycle,
+
+                        mark,
+
+                        context,
+
+                        config
+                    )
+                )
+
+                return finish(
+
+                    execution["status"],
+
+                    execution,
+
+                    execution.get(
+
+                        "backup_eligible",
+
+                        False
+                    )
+                )
+
+            # R1 completed, but an opposite
+            # hedge quantity still exists.
+
+            if accounting["opposite_remaining"] > 0:
+
+                return finish(
+
+                    "R1_COMPLETE_AWAITING_R2"
+                )
+
+            # Restore completion state after
+            # a restart between confirmed fill
+            # and persistent cycle update.
+
+            if (
+
+                accounting["hedge_closed"] > 0
+
+                and accounting["recovery_opened"]
+
+                    == accounting["hedge_closed"]
+
+                and accounting["recovery_closed"]
+
+                    == accounting["hedge_opened"]
+
+                and accounting["opposite_remaining"] == 0
+            ):
+
+                unit_14_update_cycle(
+
+                    cycle_id,
+
+                    phase="RECOVERY_COMPLETE",
+
+                    recovery_started=True,
+
+                    recovery_completed=True
+                )
+
+                return finish(
+
+                    "RECOVERY_COMPLETE",
+
+                    backup_eligible=True
+                )
+
+            return finish(
+
+                "RECOVERY_QUANTITY_PENDING"
+            )
+
+        # ----------------------------------------------------
+        # H1 / H2 / COMBINED H1H2 TARGET SELECTION
+        # ----------------------------------------------------
+
+        cycle = unit_14_select_hedge_target(
+
+            cycle,
+
+            mark,
+
+            references
+        )
+
+        accounting = unit_14_cycle_accounting(
+
+            cycle_id
+        )
+
+        # ----------------------------------------------------
+        # EXECUTE OR CONTINUE OUTSTANDING HEDGE
+        # ----------------------------------------------------
+
+        if (
+
+            accounting["hedge_target"] > 0
+
+            and not accounting["hedge_complete"]
+        ):
+
+            execution = (
+
+                unit_14_execute_hedge_conversion(
+
+                    cycle,
+
+                    mark,
+
+                    context,
+
+                    config
+                )
+            )
+
+            return finish(
+
+                execution["status"],
+
+                execution
+            )
+
+        # ----------------------------------------------------
+        # MONITOR COMPLETED HEDGE
+        # ----------------------------------------------------
+
+        if accounting["hedge_complete"]:
+
+            h1 = unit_14_D(
+
+                cycle["h1_quantity"]
+            )
+
+            if accounting["hedge_target"] <= h1:
+
+                return finish(
+
+                    "H1_COMPLETE_AWAITING_H2_OR_R1"
+                )
+
+            return finish(
+
+                "H2_COMPLETE_AWAITING_RECOVERY"
+            )
+
+        return finish(
+
+            "MONITORING_H1"
+        )
+
+
+# ============================================================
+# 14.61 DISCOVER NEW AND EXISTING REGISTERED E0 LOTS
+#
+# INDEPENDENT OF UNIT 12 NEW ENTRY RESULT
+# ============================================================
+
+def unit_14_discover_cycles(context):
+
+    lots = unit_13_account_lots(
+
+        context["account_id"]
+    )
+
+    registered = []
+
+    errors = []
+
+    for lot in lots:
+
+        if lot["environment"] != (
+
+            context["environment"]
+        ):
+
+            continue
+
+        if lot["entry_type"] != "E0":
+
+            continue
+
+        try:
+
+            cycle = unit_14_register_cycle(
+
+                lot
+            )
+
+            if cycle is not None:
+
+                registered.append(
+
+                    cycle["cycle_id"]
+                )
+
+        except Exception as exc:
+
+            errors.append({
+
+                "lot_id":
+                    lot["lot_id"],
+
+                "error":
+                    str(exc),
+            })
+
+            log(
+
+                "UNIT 14 CYCLE DISCOVERY ERROR = "
+
+                + str(exc)
+            )
+
+    return {
+
+        "registered":
+            registered,
+
+        "errors":
+            errors,
+    }
+
+
+# ============================================================
+# 14.62 INDEPENDENT HEDGE SCAN
+#
+# EXISTING CYCLES ARE READ DIRECTLY
+# NOT ONLY FROM CURRENT OPEN ORIGINAL POSITIONS
+# ============================================================
+
+def unit_14_scan_hedges(
+    config,
+    context,
+    marks=None,
+    atr_values=None
+):
+
+    marks = dict(marks or {})
+
+    atr_values = dict(
+
+        atr_values or {}
+    )
+
+    result = {
+
+        "version":
+            UNIT14_VERSION,
+
+        "account_id":
+            context["account_id"],
+
+        "environment":
+            context["environment"],
+
+        "status":
+            "MONITORING",
+
+        "cycles":
+            [],
+
+        "backup_eligible_cycles":
+            [],
+
+        "managed_lot_ids":
+            [],
+
+        "errors":
+            [],
+    }
+
+    with UNIT14_LOCK:
+
+        reconciliation = (
+
+            unit_14_reconcile_pending(
+
+                context
+            )
+        )
+
+        result["reconciliation"] = (
+
+            reconciliation
+        )
+
+        result["errors"].extend(
+
+            reconciliation["errors"]
+        )
+
+        sync_errors = reconciliation[
+
+            "synchronization"
+
+        ]["errors"]
+
+        result["errors"].extend(
+
+            sync_errors
+        )
+
+        sync_error_symbols = {
+
+            item["symbol"]
+
+            for item in sync_errors
+
+            if item.get("symbol")
+        }
+
+        discovery = unit_14_discover_cycles(
+
+            context
+        )
+
+        result["discovery"] = discovery
+
+        result["errors"].extend(
+
+            discovery["errors"]
+        )
+
+        cycles = unit_14_account_cycles(
+
+            context
+        )
+
+        submitted_symbols = set()
+
+        for cycle in cycles:
+
+            cycle_id = cycle["cycle_id"]
+
+            order_symbol = cycle["order_symbol"]
+
+            market_symbol = cycle["market_symbol"]
+
+            try:
+
+                if order_symbol in sync_error_symbols:
+
+                    continue
+
+                if not unit_14_cycle_requires_management(
+
+                    cycle
+                ):
+
+                    continue
+
+                if order_symbol in submitted_symbols:
+
+                    continue
+
+                if cycle["recovery_completed"]:
+
+                    result[
+
+                        "backup_eligible_cycles"
+
+                    ].append(cycle_id)
+
+                    continue
+
+                if market_symbol not in marks:
+
+                    marks[market_symbol] = (
+
+                        unit_14_current_mark(
+
+                            market_symbol
+                        )
+                    )
+
+                if market_symbol not in atr_values:
+
+                    atr_values[market_symbol] = (
+
+                        unit_14_current_atr(
+
+                            market_symbol
+                        )
+                    )
+
+                managed = unit_14_manage_hedge_cycle(
+
+                    cycle=cycle,
+
+                    mark=marks[market_symbol],
+
+                    dynamic_atr=atr_values[market_symbol],
+
+                    context=context,
+
+                    config=config
+                )
+
+                result["cycles"].append(
+
+                    managed
+                )
+
+                if managed.get(
+
+                    "backup_eligible"
+                ):
+
+                    result[
+
+                        "backup_eligible_cycles"
+
+                    ].append(cycle_id)
+
+                execution = managed.get(
+
+                    "execution"
+                )
+
+                if isinstance(execution, dict):
+
+                    orders = execution.get(
+
+                        "orders", []
+                    )
+
+                    if any(
+
+                        order.get("client_id")
+
+                        for order in orders
+
+                        if isinstance(order, dict)
+                    ):
+
+                        submitted_symbols.add(
+
+                            order_symbol
+                        )
+
+            except Exception as exc:
+
+                result["errors"].append({
+
+                    "cycle_id":
+                        cycle_id,
+
+                    "symbol":
+                        order_symbol,
+
+                    "error":
+                        str(exc),
+                })
+
+                log(
+
+                    "UNIT 14 CYCLE EXECUTION ERROR = "
+
+                    + str(exc)
+                )
+
+        result["managed_lot_ids"] = sorted(
+
+            unit_14_managed_lot_ids(
+
+                context
+            )
+        )
+
+        result["submitted_symbols"] = sorted(
+
+            submitted_symbols
+        )
+
+        result["marks"] = marks
+
+        result["atr_values"] = atr_values
+
+        if result["errors"]:
+
+            result["status"] = (
+
+                "MONITORING_WITH_ERRORS"
+            )
+
+        log(
+
+            "UNIT 14 ACTIVE CYCLES = "
+
+            + str(len(result["cycles"]))
+        )
+
+        log(
+
+            "UNIT 14 BACKUP ELIGIBLE CYCLES = "
+
+            + str(
+
+                len(
+
+                    result["backup_eligible_cycles"]
+                )
+            )
+        )
+
+    return result
+
+
+# ============================================================
+# END UNIT 14 PART 3 OF 4
+# PART 4 FOLLOWS DIRECTLY
+#
+# B1 - B5 PROGRESSIVE BACKUP EXECUTION
+# INDEPENDENT BACKUP TP HANDOVER
+# FINAL UNIT 14 ADAPTER
+# DATABASE INITIALIZATION
+#
+# DO NOT DEPLOY YET
+# ============================================================
