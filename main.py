@@ -39222,3 +39222,3805 @@ def unit_13_lot_report(lot):
 # ============================================================
 
 
+# ============================================================
+# START UNIT 13 V11
+# PART 2 OF 3
+#
+# INDEPENDENT TP1 / TP2 / TP3
+# DYNAMIC BREAK EVEN
+# DYNAMIC ATR TRAILING PROFIT
+# INCLUSIVE PRICE TRIGGERS
+#
+# ZERO INDENTATION
+# ============================================================
+
+UNIT_13_DEFAULT_TAKER_FEE = Decimal("0.0008")
+
+UNIT_13_DEFAULT_TRAILING_ATR = Decimal("1")
+
+UNIT_13_DEFAULT_BREAK_EVEN_ATR = Decimal("0")
+
+UNIT_13_TP_STAGES = (
+
+    "TP1",
+
+    "TP2",
+
+    "TP3",
+
+    "BREAK_EVEN",
+)
+
+
+# ============================================================
+# 13.16 INDEPENDENT SIGNED DECIMAL
+# ============================================================
+
+def unit_13_signed_decimal(
+    value,
+    name="NUMBER"
+):
+
+    if value is None or isinstance(value, bool):
+
+        raise ValueError(
+            name + " UNAVAILABLE"
+        )
+
+    number = Decimal(str(value))
+
+    if not number.is_finite():
+
+        raise ValueError(
+            name + " NOT FINITE"
+        )
+
+    return number
+
+
+# ============================================================
+# 13.17 PRICE ROUNDING
+#
+# LONG PROFIT TARGET:
+# ROUND UP.
+#
+# SHORT PROFIT TARGET:
+# ROUND DOWN.
+# ============================================================
+
+def unit_13_round_target_price(
+    price,
+    price_step,
+    direction
+):
+
+    price = unit_13_v4_D(price)
+
+    step = unit_13_v4_D(price_step)
+
+    direction = str(direction).upper()
+
+    if direction == "LONG":
+
+        result = unit_13_ceil(
+            price,
+            step
+        )
+
+    elif direction == "SHORT":
+
+        result = unit_13_floor(
+            price,
+            step
+        )
+
+    else:
+
+        raise ValueError(
+            "INVALID TARGET DIRECTION"
+        )
+
+    if result <= 0:
+
+        raise ValueError(
+            "TARGET PRICE NOT EXECUTABLE"
+        )
+
+    return result
+
+
+# ============================================================
+# 13.18 FEE CONFIGURATION
+#
+# NO FEE COVERAGE ENTRY RESTRICTION.
+#
+# FEES ARE USED FOR PROFIT ACCOUNTING.
+#
+# MANAGEMENT CONTINUES REGARDLESS
+# OF SIGNAL_FEE_COVERAGE_ENABLED.
+# ============================================================
+
+def unit_13_fee_configuration(
+    config,
+    contract=None
+):
+
+    strategy = config.get(
+        "strategy", {}
+    )
+
+    contract = contract or {}
+
+    rate = contract.get(
+        "taker_fee_rate"
+    )
+
+    source = "CONTRACT_FEE_RATE"
+
+    if rate is None:
+
+        percent = strategy.get(
+
+            "futures_taker_fee_percent",
+
+            "0.08"
+        )
+
+        rate = (
+
+            unit_13_v4_D(
+
+                percent,
+
+                allow_zero=True
+            )
+
+            / Decimal("100")
+        )
+
+        source = "CONFIGURED_FEE_ESTIMATE"
+
+    rate = unit_13_v4_D(
+
+        rate,
+
+        allow_zero=True
+    )
+
+    if rate >= 1:
+
+        raise ValueError(
+            "INVALID FEE RATE"
+        )
+
+    return {
+
+        "entry_fee_rate":
+            rate,
+
+        "exit_fee_rate":
+            rate,
+
+        "round_trip_fee_rate":
+            rate * 2,
+
+        "fee_source":
+            source,
+
+        "fees_estimated":
+            True,
+    }
+
+
+# ============================================================
+# 13.19 INDEPENDENT LOT GROSS PNL
+#
+# USE INDEPENDENT ENTRY PRICE.
+#
+# NEVER USE AGGREGATE EXCHANGE
+# AVERAGE ENTRY FOR BACKUP LOTS.
+# ============================================================
+
+def unit_13_gross_pnl(
+    direction,
+    entry_price,
+    exit_price,
+    quantity,
+    contract_multiplier=1
+):
+
+    D = unit_13_v4_D
+
+    entry = D(entry_price)
+
+    exit_price = D(exit_price)
+
+    quantity = D(
+
+        quantity,
+
+        allow_zero=True
+    )
+
+    multiplier = D(
+        contract_multiplier
+    )
+
+    if direction == "LONG":
+
+        movement = exit_price - entry
+
+    elif direction == "SHORT":
+
+        movement = entry - exit_price
+
+    else:
+
+        raise ValueError(
+            "INVALID PNL DIRECTION"
+        )
+
+    return (
+
+        movement
+
+        * quantity
+
+        * multiplier
+    )
+
+
+# ============================================================
+# 13.20 INDEPENDENT LOT FEE ESTIMATE
+#
+# ENTRY AND EXIT NOTIONALS
+# ARE CALCULATED SEPARATELY.
+# ============================================================
+
+def unit_13_estimated_fees(
+    entry_price,
+    exit_price,
+    quantity,
+    contract_multiplier,
+    entry_fee_rate,
+    exit_fee_rate
+):
+
+    D = unit_13_v4_D
+
+    entry = D(entry_price)
+
+    exit_price = D(exit_price)
+
+    quantity = D(
+
+        quantity,
+
+        allow_zero=True
+    )
+
+    multiplier = D(
+        contract_multiplier
+    )
+
+    entry_rate = D(
+
+        entry_fee_rate,
+
+        allow_zero=True
+    )
+
+    exit_rate = D(
+
+        exit_fee_rate,
+
+        allow_zero=True
+    )
+
+    entry_fee = (
+
+        entry
+
+        * quantity
+
+        * multiplier
+
+        * entry_rate
+    )
+
+    exit_fee = (
+
+        exit_price
+
+        * quantity
+
+        * multiplier
+
+        * exit_rate
+    )
+
+    return {
+
+        "entry_fee":
+            entry_fee,
+
+        "exit_fee":
+            exit_fee,
+
+        "total_fee":
+
+            entry_fee + exit_fee,
+    }
+
+
+# ============================================================
+# 13.21 INDEPENDENT NET PROFIT
+# ============================================================
+
+def unit_13_net_pnl(
+    direction,
+    entry_price,
+    exit_price,
+    quantity,
+    contract_multiplier,
+    entry_fee_rate,
+    exit_fee_rate
+):
+
+    gross = unit_13_gross_pnl(
+
+        direction,
+
+        entry_price,
+
+        exit_price,
+
+        quantity,
+
+        contract_multiplier
+    )
+
+    fees = unit_13_estimated_fees(
+
+        entry_price,
+
+        exit_price,
+
+        quantity,
+
+        contract_multiplier,
+
+        entry_fee_rate,
+
+        exit_fee_rate
+    )
+
+    return {
+
+        "gross_pnl":
+            gross,
+
+        "estimated_entry_fee":
+
+            fees["entry_fee"],
+
+        "estimated_exit_fee":
+
+            fees["exit_fee"],
+
+        "estimated_total_fee":
+
+            fees["total_fee"],
+
+        "estimated_net_pnl":
+
+            gross - fees["total_fee"],
+
+        "pnl_source":
+            "INDEPENDENT_LOT_ESTIMATE",
+    }
+
+
+# ============================================================
+# 13.22 INDEPENDENT NET ROI
+#
+# ROI IS BASED ON ESTIMATED ENTRY MARGIN.
+#
+# ACTUAL EXCHANGE MARGIN MAY DIFFER.
+# ============================================================
+
+def unit_13_net_roi(
+    direction,
+    entry_price,
+    exit_price,
+    leverage,
+    entry_fee_rate,
+    exit_fee_rate
+):
+
+    D = unit_13_v4_D
+
+    entry = D(entry_price)
+
+    leverage = D(leverage)
+
+    pnl = unit_13_net_pnl(
+
+        direction,
+
+        entry,
+
+        exit_price,
+
+        Decimal("1"),
+
+        Decimal("1"),
+
+        entry_fee_rate,
+
+        exit_fee_rate
+    )
+
+    entry_margin = (
+
+        entry / leverage
+    )
+
+    return (
+
+        pnl["estimated_net_pnl"]
+
+        / entry_margin
+
+        * Decimal("100")
+    )
+
+
+# ============================================================
+# 13.23 EXACT NET ROI TARGET
+#
+# LONG:
+#
+# EXIT =
+# ENTRY * (1 + ENTRY_FEE + ROI/LEVERAGE)
+# / (1 - EXIT_FEE)
+#
+# SHORT:
+#
+# EXIT =
+# ENTRY * (1 - ENTRY_FEE - ROI/LEVERAGE)
+# / (1 + EXIT_FEE)
+#
+# ROI CONVERTED FROM PERCENT.
+# ============================================================
+
+def unit_13_net_roi_target(
+    direction,
+    entry_price,
+    leverage,
+    roi_percent,
+    price_step,
+    entry_fee_rate,
+    exit_fee_rate
+):
+
+    D = unit_13_v4_D
+
+    entry = D(entry_price)
+
+    leverage = D(leverage)
+
+    roi = D(
+
+        roi_percent,
+
+        allow_zero=True
+    )
+
+    entry_fee = D(
+
+        entry_fee_rate,
+
+        allow_zero=True
+    )
+
+    exit_fee = D(
+
+        exit_fee_rate,
+
+        allow_zero=True
+    )
+
+    if entry_fee >= 1 or exit_fee >= 1:
+
+        raise ValueError(
+            "INVALID FEE CONFIGURATION"
+        )
+
+    required_move = (
+
+        roi
+
+        / Decimal("100")
+
+        / leverage
+    )
+
+    if direction == "LONG":
+
+        raw_target = (
+
+            entry
+
+            * (
+
+                Decimal("1")
+
+                + entry_fee
+
+                + required_move
+            )
+
+            / (
+
+                Decimal("1")
+
+                - exit_fee
+            )
+        )
+
+    elif direction == "SHORT":
+
+        raw_target = (
+
+            entry
+
+            * (
+
+                Decimal("1")
+
+                - entry_fee
+
+                - required_move
+            )
+
+            / (
+
+                Decimal("1")
+
+                + exit_fee
+            )
+        )
+
+    else:
+
+        raise ValueError(
+            "INVALID TP DIRECTION"
+        )
+
+    if raw_target <= 0:
+
+        raise ValueError(
+            "NET ROI TARGET UNREACHABLE"
+        )
+
+    return unit_13_round_target_price(
+
+        raw_target,
+
+        price_step,
+
+        direction
+    )
+
+
+# ============================================================
+# 13.24 INDEPENDENT TP1 AND TP2 TARGETS
+#
+# EACH LOT USES ITS OWN:
+#
+# ENTRY PRICE
+# LEVERAGE
+# ACCEPTED TP FLOORS
+# PRICE PRECISION
+# ============================================================
+
+def unit_13_tp_targets(
+    lot,
+    fees
+):
+
+    direction = lot["direction"]
+
+    entry = lot["entry_price"]
+
+    leverage = lot["leverage"]
+
+    step = Decimal(
+        lot["price_step"]
+    )
+
+    targets = {}
+
+    errors = {}
+
+    for stage, floor_key in (
+
+        ("TP1", "tp1_floor"),
+
+        ("TP2", "tp2_floor")
+    ):
+
+        try:
+
+            targets[stage] = (
+
+                unit_13_net_roi_target(
+
+                    direction,
+
+                    entry,
+
+                    leverage,
+
+                    lot[floor_key],
+
+                    step,
+
+                    fees["entry_fee_rate"],
+
+                    fees["exit_fee_rate"]
+                )
+            )
+
+        except Exception as exc:
+
+            targets[stage] = None
+
+            errors[stage] = str(exc)
+
+    tp1 = targets["TP1"]
+
+    tp2 = targets["TP2"]
+
+    # Ensure distinct TP targets
+    # where price precision permits.
+
+    if tp1 is not None and tp2 is not None:
+
+        if direction == "LONG":
+
+            tp2 = max(
+
+                tp2,
+
+                tp1 + step
+            )
+
+        else:
+
+            tp2 = min(
+
+                tp2,
+
+                tp1 - step
+            )
+
+            if tp2 <= 0:
+
+                errors["TP2"] = (
+                    "TP2 DISTINCT PRICE UNAVAILABLE"
+                )
+
+                tp2 = None
+
+    return {
+
+        "tp1_price":
+            tp1,
+
+        "tp2_price":
+            tp2,
+
+        "tp1_net_roi":
+
+            unit_13_net_roi(
+
+                direction,
+
+                entry,
+
+                tp1,
+
+                leverage,
+
+                fees["entry_fee_rate"],
+
+                fees["exit_fee_rate"]
+            )
+
+            if tp1 is not None
+
+            else None,
+
+        "tp2_net_roi":
+
+            unit_13_net_roi(
+
+                direction,
+
+                entry,
+
+                tp2,
+
+                leverage,
+
+                fees["entry_fee_rate"],
+
+                fees["exit_fee_rate"]
+            )
+
+            if tp2 is not None
+
+            else None,
+
+        "target_errors":
+            errors,
+    }
+
+
+# ============================================================
+# 13.25 INCLUSIVE PROFIT TRIGGERS
+#
+# LONG: MARK >= TARGET.
+#
+# SHORT: MARK <= TARGET.
+#
+# NO EXACT PRICE MATCH REQUIREMENT.
+# NO PROCESSED-ON-CROSS BLOCKER.
+# ============================================================
+
+def unit_13_profit_trigger(
+    direction,
+    mark_price,
+    target_price
+):
+
+    if target_price is None:
+
+        return False
+
+    mark = unit_13_v4_D(
+        mark_price
+    )
+
+    target = unit_13_v4_D(
+        target_price
+    )
+
+    if direction == "LONG":
+
+        return mark >= target
+
+    if direction == "SHORT":
+
+        return mark <= target
+
+    raise ValueError(
+        "INVALID PROFIT TRIGGER DIRECTION"
+    )
+
+
+# ============================================================
+# 13.26 INCLUSIVE REVERSAL TRIGGERS
+#
+# LONG: MARK <= PROTECTION PRICE.
+#
+# SHORT: MARK >= PROTECTION PRICE.
+# ============================================================
+
+def unit_13_reversal_trigger(
+    direction,
+    mark_price,
+    protection_price
+):
+
+    if protection_price is None:
+
+        return False
+
+    mark = unit_13_v4_D(
+        mark_price
+    )
+
+    protection = unit_13_v4_D(
+        protection_price
+    )
+
+    if direction == "LONG":
+
+        return mark <= protection
+
+    if direction == "SHORT":
+
+        return mark >= protection
+
+    raise ValueError(
+        "INVALID REVERSAL DIRECTION"
+    )
+
+
+# ============================================================
+# 13.27 REMAINING TP STAGE QUANTITIES
+#
+# CONFIRMED FILLS ONLY.
+#
+# NO REQUESTED CLOSE QUANTITY
+# IS TREATED AS EXECUTED.
+# ============================================================
+
+def unit_13_stage_quantities(
+    lot
+):
+
+    remaining = Decimal(
+
+        lot["remaining_quantity"]
+    )
+
+    tp1_target = Decimal(
+
+        lot["tp1_quantity"]
+    )
+
+    tp2_target = Decimal(
+
+        lot["tp2_quantity"]
+    )
+
+    tp1_filled = Decimal(
+
+        lot["tp1_filled"]
+    )
+
+    tp2_filled = Decimal(
+
+        lot["tp2_filled"]
+    )
+
+    tp1_remaining = min(
+
+        remaining,
+
+        max(
+
+            Decimal("0"),
+
+            tp1_target - tp1_filled
+        )
+    )
+
+    tp2_remaining = min(
+
+        remaining,
+
+        max(
+
+            Decimal("0"),
+
+            tp2_target - tp2_filled
+        )
+    )
+
+    return {
+
+        "tp1_remaining":
+            tp1_remaining,
+
+        "tp2_remaining":
+            tp2_remaining,
+
+        "tp3_remaining":
+            remaining,
+
+        "break_even_remaining":
+            remaining,
+
+        "lot_remaining":
+            remaining,
+    }
+
+
+# ============================================================
+# 13.28 MINIMUM EXECUTABLE CLOSE QUANTITY
+#
+# USE CURRENT PRICE AND CONTRACT DETAILS.
+#
+# NO AVAILABLE ACCOUNT BALANCE CHECK.
+# ============================================================
+
+def unit_13_minimum_close_quantity(
+    lot,
+    mark_price
+):
+
+    mark = unit_13_v4_D(
+        mark_price
+    )
+
+    step = Decimal(
+
+        lot["quantity_step"]
+    )
+
+    minimum = Decimal(
+
+        lot["minimum_quantity"]
+    )
+
+    minimum_notional = Decimal(
+
+        lot["minimum_notional"]
+    )
+
+    multiplier = Decimal(
+
+        lot["contract_multiplier"]
+    )
+
+    notional_quantity = (
+
+        minimum_notional
+
+        / (mark * multiplier)
+
+        if minimum_notional > 0
+
+        else Decimal("0")
+    )
+
+    return unit_13_ceil(
+
+        max(
+
+            minimum,
+
+            notional_quantity
+        ),
+
+        step
+    )
+
+
+# ============================================================
+# 13.29 EXECUTABLE STAGE QUANTITY
+#
+# NEVER INCREASE A CLOSE ABOVE
+# THE ACTUAL OWNED LOT QUANTITY.
+#
+# NEVER CLOSE ANOTHER LOT'S QUANTITY.
+# ============================================================
+
+def unit_13_executable_stage_quantity(
+    lot,
+    requested_quantity,
+    mark_price,
+    close_capacity
+):
+
+    requested = unit_13_v4_D(
+
+        requested_quantity,
+
+        allow_zero=True
+    )
+
+    capacity = unit_13_v4_D(
+
+        close_capacity,
+
+        allow_zero=True
+    )
+
+    remaining = Decimal(
+
+        lot["remaining_quantity"]
+    )
+
+    step = Decimal(
+
+        lot["quantity_step"]
+    )
+
+    quantity = unit_13_floor(
+
+        min(
+
+            requested,
+
+            capacity,
+
+            remaining
+        ),
+
+        step
+    )
+
+    minimum = (
+        unit_13_minimum_close_quantity(
+
+            lot,
+
+            mark_price
+        )
+    )
+
+    if quantity <= 0:
+
+        return {
+
+            "quantity":
+                Decimal("0"),
+
+            "executable":
+                False,
+
+            "reason":
+                "NO_EXECUTABLE_CLOSE_QUANTITY",
+        }
+
+    if quantity < minimum:
+
+        return {
+
+            "quantity":
+                quantity,
+
+            "minimum_quantity":
+                minimum,
+
+            "executable":
+                False,
+
+            "reason":
+                "BELOW_REPORTED_CLOSE_MINIMUM",
+        }
+
+    return {
+
+        "quantity":
+            quantity,
+
+        "minimum_quantity":
+            minimum,
+
+        "executable":
+            True,
+
+        "reason":
+            "CLOSE_QUANTITY_READY",
+    }
+
+
+# ============================================================
+# 13.30 DYNAMIC BREAK EVEN
+#
+# AFTER TP1:
+#
+# PRESERVE TP1 PROCEEDS.
+#
+# REMAINING LOT BREAK EVEN IS
+# CALCULATED INDEPENDENTLY.
+#
+# DO NOT USE TP1 PROFIT TO SUBSIDIZE
+# LOSSES ON THE REMAINING POSITION.
+# ============================================================
+
+def unit_13_dynamic_break_even(
+    lot,
+    fees,
+    dynamic_atr=None,
+    atr_offset=0
+):
+
+    direction = lot["direction"]
+
+    entry = Decimal(
+
+        lot["entry_price"]
+    )
+
+    step = Decimal(
+
+        lot["price_step"]
+    )
+
+    base_price = unit_13_net_roi_target(
+
+        direction,
+
+        entry,
+
+        lot["leverage"],
+
+        Decimal("0"),
+
+        step,
+
+        fees["entry_fee_rate"],
+
+        fees["exit_fee_rate"]
+    )
+
+    offset = unit_13_v4_D(
+
+        atr_offset,
+
+        allow_zero=True
+    )
+
+    atr = (
+
+        unit_13_v4_D(
+
+            dynamic_atr,
+
+            allow_zero=True
+        )
+
+        if dynamic_atr is not None
+
+        else Decimal("0")
+    )
+
+    if direction == "LONG":
+
+        candidate = (
+
+            base_price + atr * offset
+        )
+
+    else:
+
+        candidate = (
+
+            base_price - atr * offset
+        )
+
+    if candidate <= 0:
+
+        candidate = base_price
+
+    candidate = unit_13_round_target_price(
+
+        candidate,
+
+        step,
+
+        direction
+    )
+
+    previous = lot.get(
+        "break_even_price"
+    )
+
+    if previous is not None:
+
+        previous = Decimal(previous)
+
+        if direction == "LONG":
+
+            candidate = max(
+
+                previous,
+
+                candidate
+            )
+
+        else:
+
+            candidate = min(
+
+                previous,
+
+                candidate
+            )
+
+    return {
+
+        "break_even_price":
+            candidate,
+
+        "fee_adjusted_break_even":
+            base_price,
+
+        "dynamic_atr":
+            atr,
+
+        "atr_offset":
+            offset,
+
+        "tp1_profit_isolated":
+            True,
+    }
+
+
+# ============================================================
+# 13.31 INDEPENDENT FAVORABLE PRICE PEAK
+#
+# LONG:
+# HIGHEST OBSERVED PRICE.
+#
+# SHORT:
+# LOWEST OBSERVED PRICE.
+#
+# EACH LOT MAINTAINS ITS OWN PEAK.
+# ============================================================
+
+def unit_13_favorable_peak(
+    direction,
+    mark_price,
+    previous_peak=None
+):
+
+    mark = unit_13_v4_D(
+        mark_price
+    )
+
+    if previous_peak is None:
+
+        return mark
+
+    previous = unit_13_v4_D(
+        previous_peak
+    )
+
+    if direction == "LONG":
+
+        return max(
+
+            mark,
+
+            previous
+        )
+
+    if direction == "SHORT":
+
+        return min(
+
+            mark,
+
+            previous
+        )
+
+    raise ValueError(
+        "INVALID TRAILING DIRECTION"
+    )
+
+
+# ============================================================
+# 13.32 TRAILING CONFIGURATION
+#
+# NO NEW MANDATORY RENDER VARIABLE.
+#
+# DEFAULT TRAILING DISTANCE:
+# DYNAMIC ATR x 1.
+# ============================================================
+
+def unit_13_trailing_configuration(
+    config
+):
+
+    strategy = config.get(
+
+        "strategy",
+
+        {}
+    )
+
+    multiplier = unit_13_v4_D(
+
+        strategy.get(
+
+            "tp3_trailing_atr_multiplier",
+
+            UNIT_13_DEFAULT_TRAILING_ATR
+        )
+    )
+
+    break_even_offset = unit_13_v4_D(
+
+        strategy.get(
+
+            "break_even_atr_offset",
+
+            UNIT_13_DEFAULT_BREAK_EVEN_ATR
+        ),
+
+        allow_zero=True
+    )
+
+    return {
+
+        "trailing_atr_multiplier":
+            multiplier,
+
+        "break_even_atr_offset":
+            break_even_offset,
+
+        "dynamic_atr":
+            True,
+
+        "trailing_ratchet":
+            True,
+    }
+
+
+# ============================================================
+# 13.33 INDEPENDENT TP3 TRAILING PROFIT
+#
+# AFTER TP2:
+#
+# LONG:
+# PEAK - DYNAMIC ATR x MULTIPLIER.
+#
+# SHORT:
+# PEAK + DYNAMIC ATR x MULTIPLIER.
+#
+# TRAILING PRICE NEVER MOVES BACKWARD
+# TO INCREASE THE PROTECTED LOSS.
+# ============================================================
+
+def unit_13_dynamic_trailing(
+    lot,
+    mark_price,
+    dynamic_atr,
+    break_even_price,
+    atr_multiplier=1
+):
+
+    direction = lot["direction"]
+
+    step = Decimal(
+
+        lot["price_step"]
+    )
+
+    peak = unit_13_favorable_peak(
+
+        direction,
+
+        mark_price,
+
+        lot.get(
+            "trailing_peak"
+        )
+    )
+
+    previous = lot.get(
+
+        "trailing_price"
+    )
+
+    previous = (
+
+        Decimal(previous)
+
+        if previous is not None
+
+        else None
+    )
+
+    break_even = unit_13_v4_D(
+
+        break_even_price
+    )
+
+    multiplier = unit_13_v4_D(
+
+        atr_multiplier
+    )
+
+    atr = None
+
+    if dynamic_atr is not None:
+
+        atr = unit_13_v4_D(
+
+            dynamic_atr,
+
+            allow_zero=True
+        )
+
+    # ATR unavailable:
+    #
+    # Preserve existing trailing price.
+    # If none exists, retain break-even
+    # protection instead of disabling
+    # management completely.
+
+    if atr is None or atr == 0:
+
+        trailing = (
+
+            previous
+
+            if previous is not None
+
+            else break_even
+        )
+
+        return {
+
+            "trailing_peak":
+                peak,
+
+            "trailing_price":
+                trailing,
+
+            "dynamic_atr":
+                atr,
+
+            "atr_multiplier":
+                multiplier,
+
+            "trailing_distance":
+                None,
+
+            "reason":
+                "PRESERVED_EXISTING_PROTECTION",
+        }
+
+    distance = (
+
+        atr * multiplier
+    )
+
+    if direction == "LONG":
+
+        raw_trailing = max(
+
+            break_even,
+
+            peak - distance
+        )
+
+        trailing = unit_13_ceil(
+
+            raw_trailing,
+
+            step
+        )
+
+        if previous is not None:
+
+            trailing = max(
+
+                previous,
+
+                trailing
+            )
+
+    elif direction == "SHORT":
+
+        raw_trailing = min(
+
+            break_even,
+
+            peak + distance
+        )
+
+        trailing = unit_13_floor(
+
+            raw_trailing,
+
+            step
+        )
+
+        if previous is not None:
+
+            trailing = min(
+
+                previous,
+
+                trailing
+            )
+
+    else:
+
+        raise ValueError(
+            "INVALID TRAILING DIRECTION"
+        )
+
+    if trailing <= 0:
+
+        raise ValueError(
+            "INVALID TRAILING PRICE"
+        )
+
+    return {
+
+        "trailing_peak":
+            peak,
+
+        "trailing_price":
+            trailing,
+
+        "dynamic_atr":
+            atr,
+
+        "atr_multiplier":
+            multiplier,
+
+        "trailing_distance":
+            distance,
+
+        "reason":
+            "DYNAMIC_TRAILING_UPDATED",
+    }
+
+
+# ============================================================
+# 13.34 PERSISTENT PROTECTION STATE
+#
+# BREAK EVEN AND TRAILING SURVIVE
+# RENDER RESTART.
+#
+# NO TEMPORARY MEMORY DEPENDENCY.
+# ============================================================
+
+def unit_13_persist_protection(
+    lot_id,
+    break_even_price=None,
+    trailing_peak=None,
+    trailing_price=None
+):
+
+    db = unit_13_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        row = db.execute(
+            """
+            SELECT *
+
+            FROM unit13_lots
+
+            WHERE lot_id = ?
+            """,
+
+            (lot_id,)
+        ).fetchone()
+
+        if row is None:
+
+            raise ValueError(
+                "PROTECTION LOT NOT FOUND"
+            )
+
+        lot = dict(row)
+
+        if lot["status"] != "ACTIVE":
+
+            db.commit()
+
+            return lot
+
+        direction = lot["direction"]
+
+        updates = {}
+
+        for key, value in (
+
+            (
+                "break_even_price",
+
+                break_even_price
+            ),
+
+            (
+                "trailing_peak",
+
+                trailing_peak
+            ),
+
+            (
+                "trailing_price",
+
+                trailing_price
+            )
+        ):
+
+            if value is None:
+
+                continue
+
+            candidate = unit_13_v4_D(
+                value
+            )
+
+            previous = lot.get(key)
+
+            if previous is not None:
+
+                previous = Decimal(
+                    previous
+                )
+
+                if direction == "LONG":
+
+                    candidate = max(
+
+                        candidate,
+
+                        previous
+                    )
+
+                else:
+
+                    candidate = min(
+
+                        candidate,
+
+                        previous
+                    )
+
+            candidate_text = (
+
+                unit_13_amount(
+                    candidate
+                )
+            )
+
+            if candidate_text != lot.get(key):
+
+                updates[key] = candidate_text
+
+        if updates:
+
+            updates["updated_at"] = (
+
+                unit_13_now()
+            )
+
+            assignments = ",".join(
+
+                key + " = ?"
+
+                for key in updates
+            )
+
+            db.execute(
+
+                "UPDATE unit13_lots SET "
+
+                + assignments
+
+                + " WHERE lot_id = ?",
+
+                tuple(updates.values())
+
+                + (lot_id,)
+            )
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+    return unit_13_get_lot(
+        lot_id
+    )
+
+
+# ============================================================
+# 13.35 TP COMPLETION ACCOUNTING
+#
+# COMPLETION IS BASED ON
+# ACTUAL CONFIRMED CLOSE QUANTITY.
+#
+# ZERO-ALLOCATION STAGES ARE SKIPPED.
+#
+# A SKIPPED TP1 DOES NOT REPRESENT
+# ACTUAL TP1 PROFIT.
+# ============================================================
+
+def unit_13_stage_completion(
+    lot
+):
+
+    remaining = Decimal(
+
+        lot["remaining_quantity"]
+    )
+
+    q1 = Decimal(
+
+        lot["tp1_quantity"]
+    )
+
+    q2 = Decimal(
+
+        lot["tp2_quantity"]
+    )
+
+    f1 = Decimal(
+
+        lot["tp1_filled"]
+    )
+
+    f2 = Decimal(
+
+        lot["tp2_filled"]
+    )
+
+    tp1_completed = (
+
+        q1 > 0
+
+        and f1 >= q1
+    )
+
+    tp2_completed = (
+
+        q2 > 0
+
+        and f2 >= q2
+    )
+
+    tp1_satisfied = (
+
+        q1 == 0
+
+        or tp1_completed
+    )
+
+    tp2_satisfied = (
+
+        q2 == 0
+
+        or tp2_completed
+    )
+
+    break_even_armed = (
+
+        tp1_completed
+
+        and remaining > 0
+    )
+
+    tp3_armed = (
+
+        tp1_satisfied
+
+        and tp2_satisfied
+
+        and remaining > 0
+
+        and (
+
+            tp1_completed
+
+            or tp2_completed
+        )
+    )
+
+    return {
+
+        "tp1_completed":
+            tp1_completed,
+
+        "tp2_completed":
+            tp2_completed,
+
+        "tp1_satisfied":
+            tp1_satisfied,
+
+        "tp2_satisfied":
+            tp2_satisfied,
+
+        "tp1_skipped":
+            q1 == 0,
+
+        "tp2_skipped":
+            q2 == 0,
+
+        "break_even_armed":
+            break_even_armed,
+
+        "tp3_armed":
+            tp3_armed,
+
+        "lot_closed":
+            remaining == 0,
+    }
+
+
+# ============================================================
+# 13.36 PERSIST STAGE COMPLETION
+#
+# PART 3 CALLS THIS AFTER EACH
+# CONFIRMED CLOSE FILL.
+# ============================================================
+
+def unit_13_refresh_stage_state(
+    lot_id
+):
+
+    db = unit_13_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        row = db.execute(
+            """
+            SELECT *
+
+            FROM unit13_lots
+
+            WHERE lot_id = ?
+            """,
+
+            (lot_id,)
+        ).fetchone()
+
+        if row is None:
+
+            raise ValueError(
+                "STAGE LOT NOT FOUND"
+            )
+
+        lot = dict(row)
+
+        state = unit_13_stage_completion(
+            lot
+        )
+
+        updates = {
+
+            "tp1_completed":
+
+                int(
+                    state["tp1_completed"]
+                ),
+
+            "tp2_completed":
+
+                int(
+                    state["tp2_completed"]
+                ),
+
+            "break_even_armed":
+
+                int(
+                    state["break_even_armed"]
+                ),
+
+            "tp3_armed":
+
+                int(
+                    state["tp3_armed"]
+                ),
+        }
+
+        changed = any(
+
+            lot[key] != value
+
+            for key, value in updates.items()
+        )
+
+        if changed:
+
+            db.execute(
+                """
+                UPDATE unit13_lots
+
+                SET
+
+                    tp1_completed = ?,
+
+                    tp2_completed = ?,
+
+                    break_even_armed = ?,
+
+                    tp3_armed = ?,
+
+                    updated_at = ?
+
+                WHERE lot_id = ?
+                """,
+
+                (
+
+                    updates["tp1_completed"],
+
+                    updates["tp2_completed"],
+
+                    updates["break_even_armed"],
+
+                    updates["tp3_armed"],
+
+                    unit_13_now(),
+
+                    lot_id
+                )
+            )
+
+            unit_13_event(
+
+                db,
+
+                lot_id,
+
+                "TP_STAGE_STATE_UPDATED",
+
+                updates
+            )
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+    return unit_13_get_lot(
+        lot_id
+    )
+
+
+# ============================================================
+# 13.37 INDEPENDENT TP PROTECTION UPDATE
+#
+# NO ENTRY SIGNAL REQUIREMENT.
+# NO BOT_MODE REQUIREMENT.
+# NO AVAILABLE BALANCE REQUIREMENT.
+# ============================================================
+
+def unit_13_update_lot_protection(
+    config,
+    lot,
+    mark_price,
+    dynamic_atr,
+    fees
+):
+
+    state = unit_13_stage_completion(
+        lot
+    )
+
+    settings = (
+
+        unit_13_trailing_configuration(
+            config
+        )
+    )
+
+    result = {
+
+        "lot_id":
+            lot["lot_id"],
+
+        "break_even_price":
+            None,
+
+        "trailing_peak":
+            None,
+
+        "trailing_price":
+            None,
+
+        "break_even_trigger":
+            False,
+
+        "tp3_trigger":
+            False,
+
+        "protection_errors":
+            {},
+    }
+
+    if lot["status"] != "ACTIVE":
+
+        return result
+
+    if not (
+
+        state["break_even_armed"]
+
+        or state["tp3_armed"]
+    ):
+
+        return result
+
+    break_even = None
+
+    try:
+
+        break_even = (
+
+            unit_13_dynamic_break_even(
+
+                lot,
+
+                fees,
+
+                dynamic_atr,
+
+                settings[
+                    "break_even_atr_offset"
+                ]
+            )["break_even_price"]
+        )
+
+    except Exception as exc:
+
+        result["protection_errors"][
+            "BREAK_EVEN"
+        ] = str(exc)
+
+        if lot.get(
+            "break_even_price"
+        ) is not None:
+
+            break_even = Decimal(
+
+                lot["break_even_price"]
+            )
+
+    result["break_even_price"] = (
+
+        break_even
+    )
+
+    if state["tp3_armed"]:
+
+        try:
+
+            if break_even is None:
+
+                raise ValueError(
+                    "BREAK EVEN PRICE UNAVAILABLE"
+                )
+
+            trailing = (
+
+                unit_13_dynamic_trailing(
+
+                    lot,
+
+                    mark_price,
+
+                    dynamic_atr,
+
+                    break_even,
+
+                    settings[
+                        "trailing_atr_multiplier"
+                    ]
+                )
+            )
+
+            result["trailing_peak"] = (
+
+                trailing["trailing_peak"]
+            )
+
+            result["trailing_price"] = (
+
+                trailing["trailing_price"]
+            )
+
+        except Exception as exc:
+
+            result["protection_errors"][
+                "TP3"
+            ] = str(exc)
+
+            for key in (
+
+                "trailing_peak",
+
+                "trailing_price"
+            ):
+
+                if lot.get(key) is not None:
+
+                    result[key] = Decimal(
+
+                        lot[key]
+                    )
+
+    updated = unit_13_persist_protection(
+
+        lot["lot_id"],
+
+        result["break_even_price"],
+
+        result["trailing_peak"],
+
+        result["trailing_price"]
+    )
+
+    for key in (
+
+        "break_even_price",
+
+        "trailing_peak",
+
+        "trailing_price"
+    ):
+
+        if updated.get(key) is not None:
+
+            result[key] = Decimal(
+
+                updated[key]
+            )
+
+    if state["tp3_armed"]:
+
+        effective_price = (
+
+            result["trailing_price"]
+
+            if result["trailing_price"]
+            is not None
+
+            else result["break_even_price"]
+        )
+
+        result["tp3_trigger"] = (
+
+            unit_13_reversal_trigger(
+
+                lot["direction"],
+
+                mark_price,
+
+                effective_price
+            )
+        )
+
+    elif state["break_even_armed"]:
+
+        result["break_even_trigger"] = (
+
+            unit_13_reversal_trigger(
+
+                lot["direction"],
+
+                mark_price,
+
+                result["break_even_price"]
+            )
+        )
+
+    return result
+
+
+# ============================================================
+# 13.38 INDEPENDENT LOT MARKET DATA
+#
+# USE THE LOT'S MARKET SYMBOL.
+#
+# DO NOT USE THE CURRENT ENTRY
+# CANDIDATE'S SYMBOL OR ATR.
+# ============================================================
+
+def unit_13_lot_market_data(
+    lot,
+    market_data
+):
+
+    symbol = lot["market_symbol"]
+
+    data = market_data.get(
+        symbol
+    )
+
+    if not isinstance(data, dict):
+
+        raise ValueError(
+            "LOT MARKET DATA UNAVAILABLE"
+        )
+
+    reported_symbol = (
+
+        data.get("market_symbol")
+
+        or data.get("symbol")
+
+        or symbol
+    )
+
+    if reported_symbol != symbol:
+
+        raise ValueError(
+            "LOT MARKET DATA SYMBOL CONFLICT"
+        )
+
+    mark = data.get(
+        "live_mark_price"
+    )
+
+    if mark is None:
+
+        mark = data.get(
+            "mark_price"
+        )
+
+    if mark is None:
+
+        mark = data.get(
+            "price"
+        )
+
+    mark = unit_13_v4_D(
+
+        mark,
+
+        "LOT MARK PRICE"
+    )
+
+    atr = data.get(
+        "dynamic_atr"
+    )
+
+    if atr is None:
+
+        atr = data.get(
+            "atr14"
+        )
+
+    atr_error = None
+
+    if atr is not None:
+
+        try:
+
+            atr = unit_13_v4_D(
+
+                atr,
+
+                "DYNAMIC ATR",
+
+                allow_zero=True
+            )
+
+        except Exception as exc:
+
+            atr_error = str(exc)
+
+            atr = None
+
+    return {
+
+        "market_symbol":
+            symbol,
+
+        "mark_price":
+            mark,
+
+        "dynamic_atr":
+            atr,
+
+        "atr_available":
+
+            atr is not None
+
+            and atr > 0,
+
+        "atr_error":
+            atr_error,
+    }
+
+
+# ============================================================
+# 13.39 INDEPENDENT LOT PROFIT SNAPSHOT
+#
+# ESTIMATED PROFIT IS SEPARATE FROM
+# CONFIRMED EXCHANGE REALIZED PROFIT.
+# ============================================================
+
+def unit_13_lot_profit_snapshot(
+    lot,
+    mark_price,
+    fees
+):
+
+    remaining = Decimal(
+
+        lot["remaining_quantity"]
+    )
+
+    pnl = unit_13_net_pnl(
+
+        lot["direction"],
+
+        lot["entry_price"],
+
+        mark_price,
+
+        remaining,
+
+        lot["contract_multiplier"],
+
+        fees["entry_fee_rate"],
+
+        fees["exit_fee_rate"]
+    )
+
+    realized = Decimal(
+
+        lot["estimated_realized_pnl"]
+    )
+
+    confirmed = lot.get(
+
+        "confirmed_realized_pnl"
+    )
+
+    confirmed = (
+
+        Decimal(confirmed)
+
+        if confirmed is not None
+
+        else None
+    )
+
+    return {
+
+        "estimated_unrealized_gross_pnl":
+
+            pnl["gross_pnl"],
+
+        "estimated_remaining_fees":
+
+            pnl["estimated_total_fee"],
+
+        "estimated_unrealized_net_pnl":
+
+            pnl["estimated_net_pnl"],
+
+        "estimated_realized_pnl":
+            realized,
+
+        "confirmed_realized_pnl":
+            confirmed,
+
+        "estimated_total_lot_pnl":
+
+            realized
+
+            + pnl["estimated_net_pnl"],
+
+        "estimated_net_roi":
+
+            unit_13_net_roi(
+
+                lot["direction"],
+
+                lot["entry_price"],
+
+                mark_price,
+
+                lot["leverage"],
+
+                fees["entry_fee_rate"],
+
+                fees["exit_fee_rate"]
+            ),
+
+        "hedge_cycle_pnl_included":
+            False,
+    }
+
+
+# ============================================================
+# 13.40 INDEPENDENT LOT ACTION TEMPLATE
+# ============================================================
+
+def unit_13_action_template(
+    lot,
+    mark_price=None
+):
+
+    return {
+
+        "lot_id":
+            lot["lot_id"],
+
+        "account_id":
+            lot["account_id"],
+
+        "execution_environment":
+
+            lot["execution_environment"],
+
+        "market_symbol":
+
+            lot["market_symbol"],
+
+        "order_symbol":
+
+            lot["order_symbol"],
+
+        "direction":
+            lot["direction"],
+
+        "position_type":
+
+            lot["position_type"],
+
+        "parent_cycle_id":
+
+            lot.get(
+                "parent_cycle_id"
+            ),
+
+        "mark_price":
+            mark_price,
+
+        "stage":
+            None,
+
+        "quantity":
+            Decimal("0"),
+
+        "target_price":
+            None,
+
+        "trigger_reached":
+            False,
+
+        "action_ready":
+            False,
+
+        "status":
+            "MONITORING",
+
+        "reason":
+            "NO_TP_TRIGGER",
+
+        "targets":
+            None,
+
+        "protection":
+            None,
+
+        "stage_state":
+            None,
+
+        "profit_snapshot":
+            None,
+
+        "close_capacity":
+            None,
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# 13.41 INDEPENDENT TP ACTION SELECTION
+#
+# PRIORITY:
+#
+# 1. EXISTING TP3 TRAILING REVERSAL.
+# 2. EXISTING BREAK EVEN REVERSAL.
+# 3. TP1.
+# 4. TP2.
+#
+# IF PRICE PASSES TP1 AND TP2:
+#
+# EXECUTE TP1.
+# CONFIRM ACTUAL FILL.
+# REASSESS IMMEDIATELY.
+# EXECUTE TP2 IF STILL REACHED.
+#
+# NO ARTIFICIAL COOLDOWN BETWEEN
+# TP1 AND TP2.
+# ============================================================
+
+def unit_13_select_tp_action(
+    config,
+    lot,
+    market_data,
+    position_snapshot,
+    contract=None,
+    external_pending_quantity=0
+):
+
+    action = unit_13_action_template(
+        lot
+    )
+
+    if lot["status"] != "ACTIVE":
+
+        action["status"] = (
+
+            lot["status"]
+        )
+
+        action["reason"] = (
+            "LOT_NOT_CURRENTLY_ACTIVE"
+        )
+
+        return action
+
+    if Decimal(
+
+        lot["remaining_quantity"]
+
+    ) <= 0:
+
+        action["status"] = (
+            "NO_REMAINING_QUANTITY"
+        )
+
+        return action
+
+    market = unit_13_lot_market_data(
+
+        lot,
+
+        market_data
+    )
+
+    mark = market["mark_price"]
+
+    atr = market["dynamic_atr"]
+
+    action["mark_price"] = mark
+
+    fees = unit_13_fee_configuration(
+
+        config,
+
+        contract
+    )
+
+    targets = unit_13_tp_targets(
+
+        lot,
+
+        fees
+    )
+
+    state = unit_13_stage_completion(
+
+        lot
+    )
+
+    quantities = unit_13_stage_quantities(
+
+        lot
+    )
+
+    protection = (
+
+        unit_13_update_lot_protection(
+
+            config,
+
+            lot,
+
+            mark,
+
+            atr,
+
+            fees
+        )
+    )
+
+    action["targets"] = targets
+
+    action["stage_state"] = state
+
+    action["protection"] = protection
+
+    action["profit_snapshot"] = (
+
+        unit_13_lot_profit_snapshot(
+
+            lot,
+
+            mark,
+
+            fees
+        )
+    )
+
+    # --------------------------------------------------------
+    # TP3 TRAILING PROFIT
+    # --------------------------------------------------------
+
+    if (
+
+        state["tp3_armed"]
+
+        and protection["tp3_trigger"]
+    ):
+
+        action["stage"] = "TP3"
+
+        action["quantity"] = (
+
+            quantities["tp3_remaining"]
+        )
+
+        action["target_price"] = (
+
+            protection["trailing_price"]
+
+            or protection["break_even_price"]
+        )
+
+        action["trigger_reached"] = True
+
+        action["reason"] = (
+            "TP3_TRAILING_REVERSAL_REACHED"
+        )
+
+    # --------------------------------------------------------
+    # BREAK EVEN AFTER TP1
+    # --------------------------------------------------------
+
+    elif (
+
+        state["break_even_armed"]
+
+        and protection["break_even_trigger"]
+    ):
+
+        action["stage"] = "BREAK_EVEN"
+
+        action["quantity"] = (
+
+            quantities[
+                "break_even_remaining"
+            ]
+        )
+
+        action["target_price"] = (
+
+            protection["break_even_price"]
+        )
+
+        action["trigger_reached"] = True
+
+        action["reason"] = (
+            "DYNAMIC_BREAK_EVEN_REACHED"
+        )
+
+    # --------------------------------------------------------
+    # TP1
+    # --------------------------------------------------------
+
+    elif (
+
+        not state["tp1_satisfied"]
+
+        and unit_13_profit_trigger(
+
+            lot["direction"],
+
+            mark,
+
+            targets["tp1_price"]
+        )
+    ):
+
+        action["stage"] = "TP1"
+
+        action["quantity"] = (
+
+            quantities["tp1_remaining"]
+        )
+
+        action["target_price"] = (
+
+            targets["tp1_price"]
+        )
+
+        action["trigger_reached"] = True
+
+        action["reason"] = (
+            "TP1_TARGET_REACHED"
+        )
+
+    # --------------------------------------------------------
+    # TP2
+    # --------------------------------------------------------
+
+    elif (
+
+        state["tp1_satisfied"]
+
+        and not state["tp2_satisfied"]
+
+        and unit_13_profit_trigger(
+
+            lot["direction"],
+
+            mark,
+
+            targets["tp2_price"]
+        )
+    ):
+
+        action["stage"] = "TP2"
+
+        action["quantity"] = (
+
+            quantities["tp2_remaining"]
+        )
+
+        action["target_price"] = (
+
+            targets["tp2_price"]
+        )
+
+        action["trigger_reached"] = True
+
+        action["reason"] = (
+            "TP2_TARGET_REACHED"
+        )
+
+    # --------------------------------------------------------
+    # SMALL POSITION WITH NO EXECUTABLE
+    # TP1 OR TP2 ALLOCATION.
+    #
+    # USE TP1 PROFIT TARGET FOR A
+    # SINGLE REMAINING CLOSE.
+    # --------------------------------------------------------
+
+    elif (
+
+        state["tp1_skipped"]
+
+        and state["tp2_skipped"]
+
+        and unit_13_profit_trigger(
+
+            lot["direction"],
+
+            mark,
+
+            targets["tp1_price"]
+        )
+    ):
+
+        action["stage"] = "TP3"
+
+        action["quantity"] = (
+
+            quantities["lot_remaining"]
+        )
+
+        action["target_price"] = (
+
+            targets["tp1_price"]
+        )
+
+        action["trigger_reached"] = True
+
+        action["reason"] = (
+            "SINGLE_POSITION_PROFIT_TARGET"
+        )
+
+    if not action["trigger_reached"]:
+
+        if state["tp3_armed"]:
+
+            action["status"] = (
+                "TP3_ARMED"
+            )
+
+        elif state["break_even_armed"]:
+
+            action["status"] = (
+                "BREAK_EVEN_ARMED"
+            )
+
+        return action
+
+    # --------------------------------------------------------
+    # ACTUAL LOT AND EXCHANGE CAPACITY.
+    #
+    # THIS IS NOT AN ACCOUNT BALANCE
+    # OR ENTRY ELIGIBILITY CHECK.
+    # --------------------------------------------------------
+
+    capacity = unit_13_lot_close_capacity(
+
+        lot,
+
+        position_snapshot,
+
+        external_pending_quantity
+    )
+
+    action["close_capacity"] = capacity
+
+    # An unresolved close on this same
+    # lot must be reconciled before
+    # submitting another close.
+
+    pending = unit_13_pending_orders(
+
+        lot["account_id"],
+
+        lot["order_symbol"],
+
+        lot["direction"],
+
+        lot["lot_id"]
+    )
+
+    if pending:
+
+        action["status"] = (
+            "CLOSE_RECONCILIATION"
+        )
+
+        action["reason"] = (
+            "EXISTING_LOT_CLOSE_ORDER"
+        )
+
+        return action
+
+    executable = (
+
+        unit_13_executable_stage_quantity(
+
+            lot,
+
+            action["quantity"],
+
+            mark,
+
+            capacity[
+                "executable_close_quantity"
+            ]
+        )
+    )
+
+    action["requested_stage_quantity"] = (
+
+        action["quantity"]
+    )
+
+    action["quantity"] = (
+
+        executable["quantity"]
+    )
+
+    action["action_ready"] = (
+
+        executable["executable"]
+    )
+
+    if executable["executable"]:
+
+        action["status"] = (
+            "TP_EXECUTION_READY"
+        )
+
+    else:
+
+        action["status"] = (
+            "CLOSE_QUANTITY_UNAVAILABLE"
+        )
+
+        action["reason"] = (
+
+            capacity["reason"]
+
+            if capacity["ownership_shortfall"] > 0
+
+            else executable["reason"]
+        )
+
+    return action
+
+
+# ============================================================
+# 13.42 INDEPENDENT ACCOUNT-WIDE TP PLANNING
+#
+# PROCESS ALL ACTIVE E0 AND BACKUP LOTS.
+#
+# FAILURE OF ONE LOT DOES NOT
+# TERMINATE MANAGEMENT OF OTHER LOTS.
+#
+# NO NEW ENTRY HANDOVER REQUIREMENT.
+# ============================================================
+
+def unit_13_plan_active_lots(
+    config,
+    account_id,
+    market_data,
+    position_snapshot,
+    contracts=None,
+    external_pending=None
+):
+
+    contracts = contracts or {}
+
+    external_pending = (
+
+        external_pending or {}
+    )
+
+    lots = unit_13_active_lots(
+        account_id
+    )
+
+    actions = []
+
+    errors = []
+
+    for lot in lots:
+
+        try:
+
+            key = (
+
+                lot["order_symbol"],
+
+                lot["direction"]
+            )
+
+            action = unit_13_select_tp_action(
+
+                config,
+
+                lot,
+
+                market_data,
+
+                position_snapshot,
+
+                contracts.get(
+
+                    lot["market_symbol"]
+                ),
+
+                external_pending.get(
+
+                    key,
+
+                    Decimal("0")
+                )
+            )
+
+            actions.append(action)
+
+        except Exception as exc:
+
+            errors.append({
+
+                "lot_id":
+
+                    lot["lot_id"],
+
+                "position_type":
+
+                    lot["position_type"],
+
+                "order_symbol":
+
+                    lot["order_symbol"],
+
+                "direction":
+
+                    lot["direction"],
+
+                "error":
+
+                    str(exc),
+            })
+
+    ready = [
+
+        action
+
+        for action in actions
+
+        if action["action_ready"]
+    ]
+
+    return {
+
+        "account_id":
+            account_id,
+
+        "active_lot_count":
+            len(lots),
+
+        "evaluated_lot_count":
+            len(actions),
+
+        "ready_action_count":
+            len(ready),
+
+        "actions":
+            actions,
+
+        "ready_actions":
+            ready,
+
+        "lot_errors":
+            errors,
+
+        "management_continues":
+            True,
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# 13.43 ACCEPTED TP CONFIGURATION UPDATE
+#
+# OPTIONAL UPDATE FOR UNEXECUTED STAGES.
+#
+# DO NOT RESET CONFIRMED TP FILLS.
+#
+# DO NOT RESET TRAILING PEAK.
+#
+# DO NOT RESET BREAK EVEN.
+#
+# COMPLETED STAGES REMAIN COMPLETED.
+# ============================================================
+
+def unit_13_update_unfinished_tp_floors(
+    lot_id,
+    accepted_tp1,
+    accepted_tp2
+):
+
+    floor1 = unit_13_v4_D(
+        accepted_tp1
+    )
+
+    floor2 = unit_13_v4_D(
+        accepted_tp2
+    )
+
+    if floor2 <= floor1:
+
+        raise ValueError(
+            "INVALID ACCEPTED TP FLOORS"
+        )
+
+    db = unit_13_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        row = db.execute(
+            """
+            SELECT *
+
+            FROM unit13_lots
+
+            WHERE lot_id = ?
+            """,
+
+            (lot_id,)
+        ).fetchone()
+
+        if row is None:
+
+            raise ValueError(
+                "TP CONFIGURATION LOT NOT FOUND"
+            )
+
+        lot = dict(row)
+
+        if lot["status"] == "CLOSED":
+
+            db.commit()
+
+            return lot
+
+        pending = db.execute(
+            """
+            SELECT stage
+
+            FROM unit13_orders
+
+            WHERE lot_id = ?
+
+            AND status IN (
+
+                'SUBMITTING',
+
+                'ACK_UNKNOWN',
+
+                'ACKNOWLEDGED',
+
+                'PARTIALLY_FILLED'
+            )
+            """,
+
+            (lot_id,)
+        ).fetchall()
+
+        pending_stages = {
+
+            item["stage"]
+
+            for item in pending
+        }
+
+        new_floor1 = Decimal(
+
+            lot["tp1_floor"]
+        )
+
+        new_floor2 = Decimal(
+
+            lot["tp2_floor"]
+        )
+
+        if (
+
+            not lot["tp1_completed"]
+
+            and Decimal(lot["tp1_filled"]) == 0
+
+            and "TP1" not in pending_stages
+        ):
+
+            new_floor1 = floor1
+
+        if (
+
+            not lot["tp2_completed"]
+
+            and Decimal(lot["tp2_filled"]) == 0
+
+            and "TP2" not in pending_stages
+        ):
+
+            new_floor2 = floor2
+
+        if new_floor2 <= new_floor1:
+
+            db.commit()
+
+            return lot
+
+        changed = (
+
+            new_floor1 != Decimal(
+                lot["tp1_floor"]
+            )
+
+            or new_floor2 != Decimal(
+                lot["tp2_floor"]
+            )
+        )
+
+        if changed:
+
+            db.execute(
+                """
+                UPDATE unit13_lots
+
+                SET
+
+                    tp1_floor = ?,
+
+                    tp2_floor = ?,
+
+                    updated_at = ?
+
+                WHERE lot_id = ?
+                """,
+
+                (
+
+                    unit_13_amount(
+                        new_floor1
+                    ),
+
+                    unit_13_amount(
+                        new_floor2
+                    ),
+
+                    unit_13_now(),
+
+                    lot_id
+                )
+            )
+
+            unit_13_event(
+
+                db,
+
+                lot_id,
+
+                "ACCEPTED_TP_FLOORS_UPDATED",
+
+                {
+
+                    "tp1_floor":
+                        new_floor1,
+
+                    "tp2_floor":
+                        new_floor2,
+                }
+            )
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+    return unit_13_get_lot(
+        lot_id
+    )
+
+
+# ============================================================
+# 13.44 INDEPENDENT TP ACTION REPORT
+# ============================================================
+
+def unit_13_action_report(
+    action
+):
+
+    log("-" * 72)
+
+    log(
+        "UNIT 13 INDEPENDENT TP MANAGEMENT"
+    )
+
+    fields = (
+
+        ("LOT ID", "lot_id"),
+
+        ("POSITION TYPE", "position_type"),
+
+        ("SYMBOL", "order_symbol"),
+
+        ("DIRECTION", "direction"),
+
+        ("MARK PRICE", "mark_price"),
+
+        ("TP ACTION", "stage"),
+
+        ("ACTION QUANTITY", "quantity"),
+
+        ("TARGET PRICE", "target_price"),
+
+        ("TRIGGER REACHED", "trigger_reached"),
+
+        ("ACTION READY", "action_ready"),
+
+        ("STATUS", "status"),
+
+        ("REASON", "reason"),
+    )
+
+    for label, key in fields:
+
+        log(
+
+            "UNIT 13 "
+
+            + label
+
+            + " = "
+
+            + str(action.get(key))
+        )
+
+    targets = action.get(
+
+        "targets"
+
+    ) or {}
+
+    protection = action.get(
+
+        "protection"
+
+    ) or {}
+
+    state = action.get(
+
+        "stage_state"
+
+    ) or {}
+
+    pnl = action.get(
+
+        "profit_snapshot"
+
+    ) or {}
+
+    for label, value in (
+
+        (
+
+            "TP1 PRICE",
+
+            targets.get(
+                "tp1_price"
+            )
+        ),
+
+        (
+
+            "TP2 PRICE",
+
+            targets.get(
+                "tp2_price"
+            )
+        ),
+
+        (
+
+            "TP1 COMPLETED",
+
+            state.get(
+                "tp1_completed"
+            )
+        ),
+
+        (
+
+            "TP2 COMPLETED",
+
+            state.get(
+                "tp2_completed"
+            )
+        ),
+
+        (
+
+            "BREAK EVEN ARMED",
+
+            state.get(
+                "break_even_armed"
+            )
+        ),
+
+        (
+
+            "BREAK EVEN PRICE",
+
+            protection.get(
+                "break_even_price"
+            )
+        ),
+
+        (
+
+            "TP3 ARMED",
+
+            state.get(
+                "tp3_armed"
+            )
+        ),
+
+        (
+
+            "TRAILING PEAK",
+
+            protection.get(
+                "trailing_peak"
+            )
+        ),
+
+        (
+
+            "TRAILING PRICE",
+
+            protection.get(
+                "trailing_price"
+            )
+        ),
+
+        (
+
+            "ESTIMATED NET ROI",
+
+            pnl.get(
+                "estimated_net_roi"
+            )
+        ),
+
+        (
+
+            "ESTIMATED REALIZED PNL",
+
+            pnl.get(
+                "estimated_realized_pnl"
+            )
+        )
+    ):
+
+        log(
+
+            "UNIT 13 "
+
+            + label
+
+            + " = "
+
+            + str(value)
+        )
+
+
+# ============================================================
+# 13.45 OPTIONAL LOCAL CALCULATION TESTS
+#
+# NO API CONNECTION.
+# NO ORDER SUBMISSION.
+# NO SQLITE MUTATION.
+#
+# NOT A MANDATORY STARTUP REQUIREMENT.
+# ============================================================
+
+def unit_13_part2_local_test():
+
+    D = Decimal
+
+    tests = {}
+
+    fee = D("0.0008")
+
+    entry = D("3.200")
+
+    step = D("0.001")
+
+    leverage = D("5")
+
+    long_tp1 = unit_13_net_roi_target(
+
+        "LONG",
+
+        entry,
+
+        leverage,
+
+        20,
+
+        step,
+
+        fee,
+
+        fee
+    )
+
+    short_tp1 = unit_13_net_roi_target(
+
+        "SHORT",
+
+        entry,
+
+        leverage,
+
+        20,
+
+        step,
+
+        fee,
+
+        fee
+    )
+
+    tests["LONG_TP1_NET_ROI"] = (
+
+        unit_13_net_roi(
+
+            "LONG",
+
+            entry,
+
+            long_tp1,
+
+            leverage,
+
+            fee,
+
+            fee
+
+        ) >= D("20")
+    )
+
+    tests["SHORT_TP1_NET_ROI"] = (
+
+        unit_13_net_roi(
+
+            "SHORT",
+
+            entry,
+
+            short_tp1,
+
+            leverage,
+
+            fee,
+
+            fee
+
+        ) >= D("20")
+    )
+
+    tests["LONG_PASSED_TARGET"] = (
+
+        unit_13_profit_trigger(
+
+            "LONG",
+
+            "3.500",
+
+            "3.400"
+        )
+    )
+
+    tests["SHORT_PASSED_TARGET"] = (
+
+        unit_13_profit_trigger(
+
+            "SHORT",
+
+            "2.900",
+
+            "3.000"
+        )
+    )
+
+    tests["LONG_EXACT_TARGET"] = (
+
+        unit_13_profit_trigger(
+
+            "LONG",
+
+            "3.400",
+
+            "3.400"
+        )
+    )
+
+    tests["SHORT_EXACT_TARGET"] = (
+
+        unit_13_profit_trigger(
+
+            "SHORT",
+
+            "3.000",
+
+            "3.000"
+        )
+    )
+
+    lot = {
+
+        "direction":
+            "LONG",
+
+        "entry_price":
+            "3.200",
+
+        "leverage":
+            "5",
+
+        "price_step":
+            "0.001",
+
+        "trailing_peak":
+            "3.500",
+
+        "trailing_price":
+            "3.450",
+
+        "break_even_price":
+            None,
+    }
+
+    trailing = unit_13_dynamic_trailing(
+
+        lot,
+
+        "3.520",
+
+        "0.100",
+
+        "3.206",
+
+        1
+    )
+
+    tests["LONG_TRAILING_NO_BACKWARD_MOVE"] = (
+
+        trailing["trailing_price"]
+
+        == D("3.450")
+    )
+
+    short_lot = {
+
+        **lot,
+
+        "direction":
+            "SHORT",
+
+        "trailing_peak":
+            "2.900",
+
+        "trailing_price":
+            "2.950",
+    }
+
+    short_trailing = (
+
+        unit_13_dynamic_trailing(
+
+            short_lot,
+
+            "2.880",
+
+            "0.100",
+
+            "3.194",
+
+            1
+        )
+    )
+
+    tests["SHORT_TRAILING_NO_BACKWARD_MOVE"] = (
+
+        short_trailing["trailing_price"]
+
+        == D("2.950")
+    )
+
+    stage_lot = {
+
+        "remaining_quantity":
+            "14",
+
+        "tp1_quantity":
+            "2",
+
+        "tp2_quantity":
+            "4",
+
+        "tp1_filled":
+            "2",
+
+        "tp2_filled":
+            "4",
+    }
+
+    state = unit_13_stage_completion(
+
+        stage_lot
+    )
+
+    tests["TP1_CONFIRMED_COMPLETE"] = (
+
+        state["tp1_completed"]
+    )
+
+    tests["TP2_CONFIRMED_COMPLETE"] = (
+
+        state["tp2_completed"]
+    )
+
+    tests["TP3_ARMED"] = (
+
+        state["tp3_armed"]
+    )
+
+    partial_lot = {
+
+        **stage_lot,
+
+        "tp2_filled":
+            "3",
+    }
+
+    partial = unit_13_stage_completion(
+
+        partial_lot
+    )
+
+    tests["PARTIAL_TP2_NOT_COMPLETE"] = (
+
+        not partial["tp2_completed"]
+
+        and not partial["tp3_armed"]
+    )
+
+    tests["BREAK_EVEN_AFTER_TP1"] = (
+
+        partial["break_even_armed"]
+    )
+
+    return {
+
+        "tests":
+            tests,
+
+        "passed":
+
+            sum(
+
+                bool(value)
+
+                for value in tests.values()
+            ),
+
+        "total":
+            len(tests),
+
+        "all_pass":
+            all(tests.values()),
+
+        "network_used":
+            False,
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# END UNIT 13 V11
+# PART 2 OF 3
+#
+# INDEPENDENT TP1 AND TP2 TARGETS.
+# FEE-ADJUSTED NET ROI.
+# INCLUSIVE EXECUTION TRIGGERS.
+# DYNAMIC BREAK EVEN AFTER TP1.
+# INDEPENDENT ATR TRAILING AFTER TP2.
+# PERSISTENT TRAILING PEAK.
+# ACTUAL REMAINING TP3 QUANTITY.
+# INDEPENDENT ACCOUNT-WIDE TP PLANNING.
+#
+# NO AVAILABLE BALANCE RESTRICTION.
+# NO BOT_MODE MANAGEMENT RESTRICTION.
+# NO SIGNAL REQUALIFICATION.
+# NO EXACT PRICE CROSS REQUIREMENT.
+# NO MANDATORY STARTUP TEST.
+#
+# PART 3 STARTS AT ZERO INDENTATION.
+# ============================================================
+
+
