@@ -12588,3 +12588,2062 @@ def unit_7_report(result):
 # UNIT 8 FOLLOWS.
 # ZERO INDENTATION.
 # ============================================================
+
+
+# ============================================================
+# START COMPLETE UNIT 8 V11
+# PART 1
+#
+# INDEPENDENT WEEX ACCOUNT COMMUNICATION
+# CASH / DEMO ENVIRONMENT SELECTION
+# INDEPENDENT API CREDENTIAL SELECTION
+# ACCOUNT BALANCE AND ACTIVE POSITIONS
+#
+# BASELINE: ORIGINAL 37278-LINE WORKING MODEL
+#
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 8.1 EXCHANGE COMMUNICATION CONSTANTS
+#
+# NO HARDCODED MARKET SYMBOL.
+# NO HARDCODED CONTRACT SPECIFICATIONS.
+# ============================================================
+
+UNIT_8_BASE_URL = (
+    "https://api-contract.weex.com"
+)
+
+UNIT_8_REQUEST_TIMEOUT = 15
+
+UNIT_8_ENDPOINTS = {
+
+    "DEMO": {
+
+        "balance":
+            "/capi/v3/sim/balance",
+
+        "positions":
+            "/capi/v3/sim/position/allPosition",
+
+        "asset":
+            "SUSDT",
+    },
+
+    "CASH": {
+
+        "balance":
+            "/capi/v3/account/balance",
+
+        "positions":
+            "/capi/v3/position/allPosition",
+
+        "asset":
+            "USDT",
+    },
+}
+
+
+# ============================================================
+# 8.2 INDEPENDENT NUMERIC CONVERSION
+#
+# NO DEPENDENCY ON UNIT 7 NUMERIC FUNCTIONS.
+#
+# SUPPORTS NEGATIVE UNREALIZED PROFIT.
+# SUPPORTS ZERO AVAILABLE BALANCE.
+# ============================================================
+
+def unit_8_decimal(
+    value,
+    name,
+    allow_zero=True,
+    allow_negative=False
+):
+
+    if isinstance(value, bool):
+
+        raise ValueError(
+
+            "UNIT 8 INVALID BOOLEAN: " + name
+        )
+
+    try:
+
+        number = Decimal(str(value))
+
+    except (
+
+        InvalidOperation,
+
+        ValueError,
+
+        TypeError
+
+    ) as exc:
+
+        raise ValueError(
+
+            "UNIT 8 INVALID NUMBER: " + name
+
+        ) from exc
+
+    if not number.is_finite():
+
+        raise ValueError(
+
+            "UNIT 8 NONFINITE NUMBER: " + name
+        )
+
+    if number < 0 and not allow_negative:
+
+        raise ValueError(
+
+            "UNIT 8 NEGATIVE NUMBER: " + name
+        )
+
+    if number == 0 and not allow_zero:
+
+        raise ValueError(
+
+            "UNIT 8 ZERO NOT ALLOWED: " + name
+        )
+
+    return number
+
+
+# ============================================================
+# 8.3 INDEPENDENT BOOLEAN CONFIGURATION
+# ============================================================
+
+def unit_8_boolean(value):
+
+    if isinstance(value, bool):
+
+        return value
+
+    normalized = str(value).strip().upper()
+
+    if normalized in (
+
+        "TRUE",
+
+        "YES",
+
+        "ON",
+
+        "1"
+    ):
+
+        return True
+
+    if normalized in (
+
+        "FALSE",
+
+        "NO",
+
+        "OFF",
+
+        "0"
+    ):
+
+        return False
+
+    raise ValueError(
+
+        "UNIT 8 INVALID BOOLEAN CONFIGURATION"
+    )
+
+
+# ============================================================
+# 8.4 CASH / DEMO EXECUTION ENVIRONMENT
+#
+# CASH_ENABLED = FALSE
+# USE DEMO ACCOUNT ENDPOINTS.
+#
+# CASH_ENABLED = TRUE
+# USE CASH ACCOUNT ENDPOINTS.
+#
+# DEMO_ENABLED CONTROLS SYMBOL SELECTION
+# SEPARATELY THROUGH UNIT 2.
+#
+# DEMO_API_CREDENTIALS_ENABLED CONTROLS
+# API CREDENTIAL SELECTION SEPARATELY.
+# ============================================================
+
+def unit_8_execution_environment(
+    config=None
+):
+
+    config = config or {}
+
+    exchange = config.get(
+
+        "exchange",
+
+        {}
+    )
+
+    controls = config.get(
+
+        "controls",
+
+        {}
+    )
+
+    cash_enabled = controls.get(
+
+        "CASH_ENABLED",
+
+        exchange.get(
+
+            "cash_enabled",
+
+            os.getenv(
+
+                "CASH_ENABLED",
+
+                "FALSE"
+            )
+        )
+    )
+
+    cash_enabled = unit_8_boolean(
+
+        cash_enabled
+    )
+
+    environment = (
+
+        "CASH"
+
+        if cash_enabled
+
+        else "DEMO"
+    )
+
+    return environment
+
+
+# ============================================================
+# 8.5 INDEPENDENT API CREDENTIAL SELECTION
+#
+# DEMO_API_CREDENTIALS_ENABLED = TRUE
+#
+# WEEX_DEMO_API_KEY
+# WEEX_DEMO_API_SECRET
+# WEEX_DEMO_API_PASSPHRASE
+#
+# LEGACY DEMO CREDENTIALS SUPPORTED:
+#
+# WEEX_API_KEY
+# WEEX_API_SECRET
+# WEEX_API_PASSPHRASE
+#
+# DEMO_API_CREDENTIALS_ENABLED = FALSE
+#
+# WEEX_CASH_API_KEY
+# WEEX_CASH_API_SECRET
+# WEEX_CASH_API_PASSPHRASE
+#
+# NO AUTOMATIC CASH CREDENTIAL FALLBACK.
+# NO MIXING OF INCOMPLETE CREDENTIAL GROUPS.
+# ============================================================
+
+def unit_8_select_credentials(
+    config=None
+):
+
+    config = config or {}
+
+    controls = config.get(
+
+        "controls",
+
+        {}
+    )
+
+    exchange = config.get(
+
+        "exchange",
+
+        {}
+    )
+
+    demo_credentials_enabled = controls.get(
+
+        "DEMO_API_CREDENTIALS_ENABLED",
+
+        exchange.get(
+
+            "demo_api_credentials_enabled",
+
+            os.getenv(
+
+                "DEMO_API_CREDENTIALS_ENABLED",
+
+                "TRUE"
+            )
+        )
+    )
+
+    demo_credentials_enabled = (
+
+        unit_8_boolean(
+
+            demo_credentials_enabled
+        )
+    )
+
+    if demo_credentials_enabled:
+
+        environment = "DEMO"
+
+        names = (
+
+            "WEEX_DEMO_API_KEY",
+
+            "WEEX_DEMO_API_SECRET",
+
+            "WEEX_DEMO_API_PASSPHRASE"
+        )
+
+    else:
+
+        environment = "CASH"
+
+        names = (
+
+            "WEEX_CASH_API_KEY",
+
+            "WEEX_CASH_API_SECRET",
+
+            "WEEX_CASH_API_PASSPHRASE"
+        )
+
+    values = tuple(
+
+        os.getenv(name, "").strip()
+
+        for name in names
+    )
+
+    source = (
+
+        "DEMO_EXPLICIT"
+
+        if demo_credentials_enabled
+
+        else "CASH_EXPLICIT"
+    )
+
+    # ========================================================
+    # LEGACY DEMO CREDENTIAL COMPATIBILITY
+    #
+    # FALLBACK ONLY WHEN THE ENTIRE EXPLICIT
+    # DEMO CREDENTIAL GROUP IS EMPTY.
+    # ========================================================
+
+    if demo_credentials_enabled and not any(values):
+
+        names = (
+
+            "WEEX_API_KEY",
+
+            "WEEX_API_SECRET",
+
+            "WEEX_API_PASSPHRASE"
+        )
+
+        values = tuple(
+
+            os.getenv(name, "").strip()
+
+            for name in names
+        )
+
+        source = "DEMO_LEGACY"
+
+    if not all(values):
+
+        raise RuntimeError(
+
+            "UNIT 8 INCOMPLETE "
+
+            + environment
+
+            + " API CREDENTIAL GROUP"
+        )
+
+    key, secret, passphrase = values
+
+    return {
+
+        "api_key": key,
+
+        "api_secret": secret,
+
+        "api_passphrase": passphrase,
+
+        "credential_environment":
+            environment,
+
+        "credential_source":
+            source,
+    }
+
+
+# ============================================================
+# 8.6 INDEPENDENT ACCOUNT CONTEXT
+#
+# ACCOUNT IDENTIFIER DOES NOT EXPOSE API KEY.
+#
+# SEPARATE CASH AND DEMO ACCOUNT IDENTITIES.
+#
+# USED BY:
+#
+# UNIT 8 ACCOUNT READING.
+# UNIT 12 ENTRY EXECUTION.
+# UNIT 13 TP EXECUTION.
+# UNIT 14 PROTECTION EXECUTION.
+# UNIT 15 REPORTING.
+#
+# NO QUALIFIED SIGNAL REQUIRED.
+# ============================================================
+
+def unit_8_account_context(
+    config=None
+):
+
+    environment = (
+
+        unit_8_execution_environment(
+
+            config
+        )
+    )
+
+    credentials = (
+
+        unit_8_select_credentials(
+
+            config
+        )
+    )
+
+    endpoints = UNIT_8_ENDPOINTS[
+        environment
+    ]
+
+    identity_material = (
+
+        environment
+
+        + ":"
+
+        + credentials["api_key"]
+    )
+
+    account_id = hashlib.sha256(
+
+        identity_material.encode("utf-8")
+
+    ).hexdigest()[:32]
+
+    return {
+
+        "account_id":
+            account_id,
+
+        "execution_environment":
+            environment,
+
+        "credential_environment":
+
+            credentials[
+                "credential_environment"
+            ],
+
+        "credential_source":
+
+            credentials[
+                "credential_source"
+            ],
+
+        "api_key":
+
+            credentials["api_key"],
+
+        "api_secret":
+
+            credentials["api_secret"],
+
+        "api_passphrase":
+
+            credentials["api_passphrase"],
+
+        "base_url":
+            UNIT_8_BASE_URL,
+
+        "asset":
+            endpoints["asset"],
+
+        "balance_endpoint":
+            endpoints["balance"],
+
+        "position_endpoint":
+            endpoints["positions"],
+    }
+
+
+# ============================================================
+# 8.7 PUBLIC ACCOUNT CONTEXT
+#
+# REMOVE ALL PRIVATE CREDENTIALS BEFORE
+# LOGGING OR PERSISTING ACCOUNT INFORMATION.
+# ============================================================
+
+def unit_8_public_account_context(
+    context
+):
+
+    return {
+
+        "account_id":
+
+            context["account_id"],
+
+        "execution_environment":
+
+            context["execution_environment"],
+
+        "credential_environment":
+
+            context["credential_environment"],
+
+        "credential_source":
+
+            context["credential_source"],
+
+        "asset":
+
+            context["asset"],
+
+        "base_url":
+
+            context["base_url"],
+    }
+
+
+# ============================================================
+# 8.8 WEEX RESPONSE DECODING
+#
+# PRESERVE ORIGINAL SUCCESS CODE HANDLING.
+#
+# DO NOT CONVERT AN EXCHANGE ERROR INTO
+# AN EMPTY ACCOUNT OR EMPTY POSITION LIST.
+# ============================================================
+
+def unit_8_decode_response(
+    payload
+):
+
+    if isinstance(payload, dict):
+
+        code = payload.get("code")
+
+        if code is not None:
+
+            if str(code) not in (
+
+                "0",
+
+                "200",
+
+                "00000"
+            ):
+
+                raise RuntimeError(
+
+                    "UNIT 8 WEEX API CODE: "
+
+                    + str(code)
+                )
+
+        if "data" in payload:
+
+            data = payload["data"]
+
+            if data is None:
+
+                raise RuntimeError(
+
+                    "UNIT 8 EMPTY EXCHANGE DATA"
+                )
+
+            return data
+
+    if payload is None:
+
+        raise RuntimeError(
+
+            "UNIT 8 EMPTY EXCHANGE RESPONSE"
+        )
+
+    return payload
+
+
+# ============================================================
+# 8.9 INDEPENDENT AUTHENTICATED GET REQUEST
+#
+# ORIGINAL WORKING SIGNATURE METHOD.
+#
+# TIMESTAMP + GET + REQUEST PATH + QUERY
+#
+# NO DEMO-ONLY ENDPOINT WHITELIST.
+# NO UNIT 7 VERSION REQUIREMENT.
+# NO BOT_MODE REQUIREMENT.
+#
+# THIS FUNCTION DOES NOT SUBMIT ORDERS.
+# ============================================================
+
+def unit_8_signed_get(
+    path,
+    params=None,
+    context=None
+):
+
+    if context is None:
+
+        context = unit_8_account_context()
+
+    if not str(path).startswith("/capi/"):
+
+        raise ValueError(
+
+            "UNIT 8 INVALID API PATH"
+        )
+
+    query = urllib.parse.urlencode(
+
+        params or {}
+    )
+
+    target = path + (
+
+        "?" + query
+
+        if query
+
+        else ""
+    )
+
+    timestamp = str(
+
+        int(time.time() * 1000)
+    )
+
+    message = (
+
+        timestamp
+
+        + "GET"
+
+        + target
+    )
+
+    signature = base64.b64encode(
+
+        hmac.new(
+
+            context["api_secret"].encode(
+                "utf-8"
+            ),
+
+            message.encode("utf-8"),
+
+            hashlib.sha256
+
+        ).digest()
+
+    ).decode("utf-8")
+
+    request = urllib.request.Request(
+
+        url=UNIT_8_BASE_URL + target,
+
+        headers={
+
+            "ACCESS-KEY":
+
+                context["api_key"],
+
+            "ACCESS-SIGN":
+
+                signature,
+
+            "ACCESS-PASSPHRASE":
+
+                context["api_passphrase"],
+
+            "ACCESS-TIMESTAMP":
+
+                timestamp,
+
+            "Content-Type":
+
+                "application/json",
+
+            "locale":
+
+                "en-US",
+        },
+
+        method="GET"
+    )
+
+    try:
+
+        with urllib.request.urlopen(
+
+            request,
+
+            timeout=UNIT_8_REQUEST_TIMEOUT
+
+        ) as response:
+
+            payload = json.loads(
+
+                response.read().decode(
+                    "utf-8"
+                )
+            )
+
+    except urllib.error.HTTPError as exc:
+
+        raise RuntimeError(
+
+            "UNIT 8 WEEX HTTP "
+
+            + str(exc.code)
+
+        ) from exc
+
+    except (
+
+        urllib.error.URLError,
+
+        TimeoutError,
+
+        ValueError
+
+    ) as exc:
+
+        raise RuntimeError(
+
+            "UNIT 8 WEEX REQUEST FAILED: "
+
+            + type(exc).__name__
+
+        ) from exc
+
+    return unit_8_decode_response(
+
+        payload
+    )
+
+
+# ============================================================
+# 8.10 INDEPENDENT PUBLIC GET REQUEST
+#
+# MARKET CONTRACT SPECIFICATIONS.
+# PUBLIC EXCHANGE INFORMATION.
+#
+# NO PRIVATE API CREDENTIALS REQUIRED.
+# ============================================================
+
+def unit_8_public_get(
+    path,
+    params=None
+):
+
+    if not str(path).startswith("/capi/"):
+
+        raise ValueError(
+
+            "UNIT 8 INVALID PUBLIC API PATH"
+        )
+
+    query = urllib.parse.urlencode(
+
+        params or {}
+    )
+
+    target = path + (
+
+        "?" + query
+
+        if query
+
+        else ""
+    )
+
+    request = urllib.request.Request(
+
+        url=UNIT_8_BASE_URL + target,
+
+        headers={
+
+            "Accept":
+
+                "application/json",
+
+            "User-Agent":
+
+                "WEEX-Account-Controller",
+        },
+
+        method="GET"
+    )
+
+    try:
+
+        with urllib.request.urlopen(
+
+            request,
+
+            timeout=UNIT_8_REQUEST_TIMEOUT
+
+        ) as response:
+
+            payload = json.loads(
+
+                response.read().decode(
+                    "utf-8"
+                )
+            )
+
+    except urllib.error.HTTPError as exc:
+
+        raise RuntimeError(
+
+            "UNIT 8 PUBLIC WEEX HTTP "
+
+            + str(exc.code)
+
+        ) from exc
+
+    except (
+
+        urllib.error.URLError,
+
+        TimeoutError,
+
+        ValueError
+
+    ) as exc:
+
+        raise RuntimeError(
+
+            "UNIT 8 PUBLIC REQUEST FAILED: "
+
+            + type(exc).__name__
+
+        ) from exc
+
+    return unit_8_decode_response(
+
+        payload
+    )
+
+
+# ============================================================
+# 8.11 INDEPENDENT RECORD NORMALIZATION
+#
+# ACCEPTS:
+#
+# LIST OF RECORDS.
+# SINGLE RECORD.
+# RECOGNIZED RECORD CONTAINER.
+#
+# DOES NOT TREAT UNKNOWN RESPONSE FORMAT
+# AS AN EMPTY ACCOUNT.
+# ============================================================
+
+def unit_8_records(
+    payload,
+    container_keys,
+    record_keys
+):
+
+    if isinstance(payload, list):
+
+        records = payload
+
+    elif isinstance(payload, dict):
+
+        if any(
+
+            key in payload
+
+            for key in record_keys
+        ):
+
+            records = [payload]
+
+        else:
+
+            records = None
+
+            for key in container_keys:
+
+                if key in payload:
+
+                    records = unit_8_records(
+
+                        payload[key],
+
+                        container_keys,
+
+                        record_keys
+                    )
+
+                    break
+
+            if records is None:
+
+                raise RuntimeError(
+
+                    "UNIT 8 UNKNOWN RECORD FORMAT"
+                )
+
+    else:
+
+        raise RuntimeError(
+
+            "UNIT 8 INVALID RECORD RESPONSE"
+        )
+
+    if not all(
+
+        isinstance(record, dict)
+
+        for record in records
+    ):
+
+        raise RuntimeError(
+
+            "UNIT 8 INVALID RECORD CONTENT"
+        )
+
+    return records
+
+
+# ============================================================
+# 8.12 INDEPENDENT ACCOUNT BALANCE
+#
+# DEMO: SUSDT.
+# CASH: USDT.
+#
+# NO QUALIFIED SIGNAL REQUIRED.
+# NO UNIT 7 SIZING REQUIRED.
+# NO POSITION-FLAT REQUIREMENT.
+#
+# ZERO BALANCE IS A VALID ACCOUNT RESPONSE.
+# ============================================================
+
+def unit_8_account_balance(
+    context=None
+):
+
+    if context is None:
+
+        context = unit_8_account_context()
+
+    payload = unit_8_signed_get(
+
+        path=context["balance_endpoint"],
+
+        context=context
+    )
+
+    balances = unit_8_records(
+
+        payload=payload,
+
+        container_keys=(
+
+            "balances",
+
+            "assets",
+
+            "list",
+
+            "rows"
+        ),
+
+        record_keys=(
+
+            "asset",
+
+            "availableBalance"
+        )
+    )
+
+    asset_name = context["asset"]
+
+    matching = [
+
+        record
+
+        for record in balances
+
+        if str(
+
+            record.get("asset", "")
+
+        ).strip().upper() == asset_name
+    ]
+
+    if len(matching) != 1:
+
+        raise RuntimeError(
+
+            "UNIT 8 ACCOUNT ASSET NOT UNIQUE: "
+
+            + asset_name
+        )
+
+    asset = matching[0]
+
+    available = unit_8_decimal(
+
+        asset.get("availableBalance"),
+
+        "AVAILABLE BALANCE",
+
+        allow_zero=True
+    )
+
+    wallet_balance = None
+
+    unrealized_pnl = None
+
+    equity = None
+
+    equity_source = None
+
+    # ========================================================
+    # WALLET BALANCE
+    # ========================================================
+
+    if asset.get("balance") is not None:
+
+        wallet_balance = unit_8_decimal(
+
+            asset["balance"],
+
+            "WALLET BALANCE"
+        )
+
+    # ========================================================
+    # UNREALIZED PROFIT OR LOSS
+    # ========================================================
+
+    raw_pnl = asset.get(
+
+        "unrealizePnl",
+
+        asset.get("unrealizedPnl")
+    )
+
+    if raw_pnl is not None:
+
+        unrealized_pnl = unit_8_decimal(
+
+            raw_pnl,
+
+            "UNREALIZED PNL",
+
+            allow_negative=True
+        )
+
+    # ========================================================
+    # PREFER EXCHANGE-REPORTED EQUITY
+    # ========================================================
+
+    if asset.get("equity") is not None:
+
+        equity = unit_8_decimal(
+
+            asset["equity"],
+
+            "ACCOUNT EQUITY",
+
+            allow_negative=True
+        )
+
+        equity_source = (
+
+            "WEEX_REPORTED_EQUITY"
+        )
+
+    elif (
+
+        wallet_balance is not None
+
+        and unrealized_pnl is not None
+    ):
+
+        equity = (
+
+            wallet_balance
+
+            + unrealized_pnl
+        )
+
+        equity_source = (
+
+            "PROVISIONAL_BALANCE_PLUS_PNL"
+        )
+
+    # ========================================================
+    # DO NOT INVENT EQUITY WHEN EXCHANGE
+    # DOES NOT SUPPLY SUFFICIENT INFORMATION.
+    # ========================================================
+
+    return {
+
+        "account_id":
+
+            context["account_id"],
+
+        "execution_environment":
+
+            context["execution_environment"],
+
+        "asset":
+
+            asset_name,
+
+        "available_balance":
+
+            available,
+
+        "wallet_balance":
+
+            wallet_balance,
+
+        "unrealized_pnl":
+
+            unrealized_pnl,
+
+        "account_equity":
+
+            equity,
+
+        "account_equity_source":
+
+            equity_source,
+
+        "balance_received":
+
+            True,
+
+        "received_time_ms":
+
+            int(time.time() * 1000),
+
+        "raw_asset":
+
+            asset,
+    }
+
+
+# ============================================================
+# 8.13 POSITION DIRECTION NORMALIZATION
+#
+# LONG AND SHORT REMAIN INDEPENDENT.
+#
+# NO DIRECTION INFERENCE FROM MARKET SIGNAL.
+# NO DIRECTION INFERENCE FROM SYMBOL.
+# ============================================================
+
+def unit_8_position_direction(
+    position
+):
+
+    for key in (
+
+        "holdSide",
+
+        "positionSide",
+
+        "side",
+
+        "direction"
+    ):
+
+        value = position.get(key)
+
+        if value is None:
+
+            continue
+
+        normalized = str(
+
+            value
+
+        ).strip().upper()
+
+        if normalized in (
+
+            "LONG",
+
+            "BUY"
+        ):
+
+            return "LONG"
+
+        if normalized in (
+
+            "SHORT",
+
+            "SELL"
+        ):
+
+            return "SHORT"
+
+    return "UNKNOWN"
+
+
+# ============================================================
+# 8.14 OPTIONAL POSITION NUMERIC FIELD
+#
+# MISSING VALUES REMAIN NONE.
+#
+# DO NOT INVENT ENTRY PRICE, LEVERAGE,
+# MARGIN OR LIQUIDATION PRICE.
+# ============================================================
+
+def unit_8_position_number(
+    position,
+    keys,
+    name,
+    allow_negative=False
+):
+
+    for key in keys:
+
+        value = position.get(key)
+
+        if value is None or value == "":
+
+            continue
+
+        return unit_8_decimal(
+
+            value,
+
+            name,
+
+            allow_zero=True,
+
+            allow_negative=allow_negative
+        )
+
+    return None
+
+
+# ============================================================
+# 8.15 INDEPENDENT ACTIVE POSITION NORMALIZATION
+#
+# ACTUAL EXCHANGE POSITION QUANTITY.
+# ACTUAL ENTRY PRICE.
+# ACTUAL POSITION LEVERAGE.
+# FRESH LIQUIDATION PRICE.
+#
+# ORIGINAL RAW POSITION RETAINED.
+# ============================================================
+
+def unit_8_normalize_position(
+    position,
+    context
+):
+
+    symbol = str(
+
+        position.get("symbol") or ""
+
+    ).strip().upper()
+
+    size = unit_8_position_number(
+
+        position,
+
+        (
+
+            "size",
+
+            "positionAmt",
+
+            "positionSize",
+
+            "quantity"
+        ),
+
+        "POSITION SIZE",
+
+        allow_negative=True
+    )
+
+    if size is None:
+
+        raise RuntimeError(
+
+            "UNIT 8 POSITION SIZE MISSING"
+        )
+
+    size = abs(size)
+
+    if size == 0:
+
+        return None
+
+    if not symbol:
+
+        raise RuntimeError(
+
+            "UNIT 8 ACTIVE POSITION SYMBOL MISSING"
+        )
+
+    direction = unit_8_position_direction(
+
+        position
+    )
+
+    entry_price = unit_8_position_number(
+
+        position,
+
+        (
+
+            "entryPrice",
+
+            "averageOpenPrice",
+
+            "avgOpenPrice",
+
+            "openPrice"
+        ),
+
+        "POSITION ENTRY PRICE"
+    )
+
+    leverage = unit_8_position_number(
+
+        position,
+
+        (
+
+            "leverage",
+
+            "lever"
+        ),
+
+        "POSITION LEVERAGE"
+    )
+
+    liquidation_price = unit_8_position_number(
+
+        position,
+
+        (
+
+            "liquidationPrice",
+
+            "liquidatePrice",
+
+            "liqPrice",
+
+            "liquidation_price"
+        ),
+
+        "LIQUIDATION PRICE"
+    )
+
+    margin = unit_8_position_number(
+
+        position,
+
+        (
+
+            "positionMargin",
+
+            "isolatedMargin",
+
+            "margin"
+        ),
+
+        "POSITION MARGIN"
+    )
+
+    mark_price = unit_8_position_number(
+
+        position,
+
+        (
+
+            "markPrice",
+
+            "mark_price"
+        ),
+
+        "POSITION MARK PRICE"
+    )
+
+    unrealized_pnl = unit_8_position_number(
+
+        position,
+
+        (
+
+            "unrealizePnl",
+
+            "unrealizedPnl",
+
+            "unrealizedProfit"
+        ),
+
+        "POSITION UNREALIZED PNL",
+
+        allow_negative=True
+    )
+
+    return {
+
+        "account_id":
+
+            context["account_id"],
+
+        "execution_environment":
+
+            context["execution_environment"],
+
+        "symbol":
+
+            symbol,
+
+        "order_symbol":
+
+            symbol,
+
+        "direction":
+
+            direction,
+
+        "side":
+
+            direction,
+
+        "size":
+
+            size,
+
+        "current_size":
+
+            size,
+
+        "quantity":
+
+            size,
+
+        "entry_price":
+
+            entry_price,
+
+        "leverage":
+
+            leverage,
+
+        "liquidation_price":
+
+            liquidation_price,
+
+        "position_margin":
+
+            margin,
+
+        "mark_price":
+
+            mark_price,
+
+        "unrealized_pnl":
+
+            unrealized_pnl,
+
+        "position_id":
+
+            position.get(
+
+                "positionId",
+
+                position.get("id")
+            ),
+
+        "margin_mode":
+
+            position.get(
+
+                "marginMode",
+
+                position.get("marginType")
+            ),
+
+        "raw_position":
+
+            position,
+    }
+
+
+# ============================================================
+# 8.16 INDEPENDENT ACCOUNT-WIDE POSITION READING
+#
+# ALL OPEN SYMBOLS.
+# BOTH LONG AND SHORT.
+#
+# NO FILTERING TO THE CURRENT MARKET SYMBOL.
+#
+# EXISTING POSITIONS MUST REMAIN MANAGEABLE
+# AFTER A SYMBOL CHANGE REQUEST.
+# ============================================================
+
+def unit_8_account_positions(
+    context=None
+):
+
+    if context is None:
+
+        context = unit_8_account_context()
+
+    payload = unit_8_signed_get(
+
+        path=context["position_endpoint"],
+
+        context=context
+    )
+
+    records = unit_8_records(
+
+        payload=payload,
+
+        container_keys=(
+
+            "positions",
+
+            "positionList",
+
+            "list",
+
+            "rows"
+        ),
+
+        record_keys=(
+
+            "symbol",
+
+            "size",
+
+            "positionAmt"
+        )
+    )
+
+    active_positions = []
+
+    for record in records:
+
+        normalized = unit_8_normalize_position(
+
+            position=record,
+
+            context=context
+        )
+
+        if normalized is not None:
+
+            active_positions.append(
+
+                normalized
+            )
+
+    open_symbols = sorted({
+
+        position["symbol"]
+
+        for position in active_positions
+    })
+
+    long_positions = [
+
+        position
+
+        for position in active_positions
+
+        if position["direction"] == "LONG"
+    ]
+
+    short_positions = [
+
+        position
+
+        for position in active_positions
+
+        if position["direction"] == "SHORT"
+    ]
+
+    unknown_positions = [
+
+        position
+
+        for position in active_positions
+
+        if position["direction"] == "UNKNOWN"
+    ]
+
+    position_count = len(
+
+        active_positions
+    )
+
+    return {
+
+        "account_id":
+
+            context["account_id"],
+
+        "execution_environment":
+
+            context["execution_environment"],
+
+        "positions":
+
+            active_positions,
+
+        "open_positions":
+
+            active_positions,
+
+        "open_position_count":
+
+            position_count,
+
+        "account_wide_open_positions":
+
+            position_count,
+
+        "open_position_symbols":
+
+            open_symbols,
+
+        "long_positions":
+
+            long_positions,
+
+        "short_positions":
+
+            short_positions,
+
+        "unknown_direction_positions":
+
+            unknown_positions,
+
+        "position_flat":
+
+            position_count == 0,
+
+        "positions_received":
+
+            True,
+
+        "received_time_ms":
+
+            int(time.time() * 1000),
+    }
+
+
+# ============================================================
+# 8.17 INDEPENDENT ACTIVE POSITION SELECTION
+#
+# SELECT BY ACTUAL ORDER SYMBOL AND SIDE.
+#
+# NO CUMULATIVE LONG / SHORT MIXING.
+# NO GLOBAL ACTIVE POSITION OWNERSHIP.
+#
+# EXCHANGE POSITION SELECTION ONLY.
+#
+# E0 / B1-B5 VIRTUAL POSITION SELECTION
+# REMAINS IN UNIT 13.
+# ============================================================
+
+def unit_8_select_active_positions(
+    positions,
+    order_symbol=None,
+    direction=None
+):
+
+    if isinstance(positions, dict):
+
+        positions = positions["open_positions"]
+
+    selected = []
+
+    if order_symbol is not None:
+
+        order_symbol = str(
+
+            order_symbol
+
+        ).strip().upper()
+
+    if direction is not None:
+
+        direction = str(
+
+            direction
+
+        ).strip().upper()
+
+    for position in positions:
+
+        if order_symbol is not None:
+
+            if position["symbol"] != order_symbol:
+
+                continue
+
+        if direction is not None:
+
+            if position["direction"] != direction:
+
+                continue
+
+        if position["size"] <= 0:
+
+            continue
+
+        selected.append(position)
+
+    return selected
+
+
+# ============================================================
+# 8.18 INDEPENDENT ACCOUNT SNAPSHOT
+#
+# BALANCE AND POSITION REQUESTS ARE
+# INDEPENDENT OF EACH OTHER.
+#
+# BALANCE FAILURE DOES NOT PREVENT
+# POSITION READING.
+#
+# POSITION FAILURE DOES NOT ERASE
+# SUCCESSFUL BALANCE INFORMATION.
+#
+# NO FALSE EMPTY ACCOUNT REPORT.
+# ============================================================
+
+def unit_8_account_snapshot(
+    config=None,
+    context=None
+):
+
+    if context is None:
+
+        context = unit_8_account_context(
+
+            config
+        )
+
+    balance = None
+
+    positions = None
+
+    balance_error = None
+
+    positions_error = None
+
+    # ========================================================
+    # BALANCE REQUEST
+    # ========================================================
+
+    try:
+
+        balance = unit_8_account_balance(
+
+            context=context
+        )
+
+    except Exception as exc:
+
+        balance_error = str(exc)
+
+    # ========================================================
+    # POSITION REQUEST
+    #
+    # ALWAYS ATTEMPT EVEN IF BALANCE FAILED.
+    # ========================================================
+
+    try:
+
+        positions = unit_8_account_positions(
+
+            context=context
+        )
+
+    except Exception as exc:
+
+        positions_error = str(exc)
+
+    # ========================================================
+    # CONSOLIDATED ACCOUNT SNAPSHOT
+    # ========================================================
+
+    return {
+
+        "account":
+
+            unit_8_public_account_context(
+
+                context
+            ),
+
+        "account_id":
+
+            context["account_id"],
+
+        "execution_environment":
+
+            context["execution_environment"],
+
+        "asset":
+
+            context["asset"],
+
+        "balance":
+
+            balance,
+
+        "position_snapshot":
+
+            positions,
+
+        "available_balance": (
+
+            balance["available_balance"]
+
+            if balance is not None
+
+            else None
+        ),
+
+        "account_equity": (
+
+            balance["account_equity"]
+
+            if balance is not None
+
+            else None
+        ),
+
+        "account_equity_source": (
+
+            balance["account_equity_source"]
+
+            if balance is not None
+
+            else None
+        ),
+
+        "open_positions": (
+
+            positions["open_positions"]
+
+            if positions is not None
+
+            else None
+        ),
+
+        "open_position_count": (
+
+            positions["open_position_count"]
+
+            if positions is not None
+
+            else None
+        ),
+
+        "open_position_symbols": (
+
+            positions["open_position_symbols"]
+
+            if positions is not None
+
+            else None
+        ),
+
+        "position_flat": (
+
+            positions["position_flat"]
+
+            if positions is not None
+
+            else None
+        ),
+
+        "balance_received":
+
+            balance is not None,
+
+        "positions_received":
+
+            positions is not None,
+
+        "balance_error":
+
+            balance_error,
+
+        "positions_error":
+
+            positions_error,
+
+        "received_time_ms":
+
+            int(time.time() * 1000),
+    }
+
+
+# ============================================================
+# 8.19 OPTIONAL ACCOUNT DIAGNOSTICS
+#
+# NO PRIVATE API CREDENTIAL LOGGING.
+#
+# NO REPORTING-BASED EXECUTION RESTRICTION.
+# ============================================================
+
+def unit_8_report_account(
+    snapshot
+):
+
+    log(
+
+        "UNIT 8 EXECUTION ENVIRONMENT = "
+
+        + str(
+
+            snapshot["execution_environment"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 API CREDENTIAL SOURCE = "
+
+        + str(
+
+            snapshot["account"][
+                "credential_source"
+            ]
+        )
+    )
+
+    log(
+
+        "UNIT 8 AVAILABLE "
+
+        + str(snapshot["asset"])
+
+        + " = "
+
+        + str(
+
+            snapshot["available_balance"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 ACCOUNT EQUITY = "
+
+        + str(
+
+            snapshot["account_equity"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 ACCOUNT-WIDE OPEN POSITIONS = "
+
+        + str(
+
+            snapshot["open_position_count"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 OPEN POSITION SYMBOLS = "
+
+        + str(
+
+            snapshot["open_position_symbols"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 POSITION FLAT = "
+
+        + str(
+
+            snapshot["position_flat"]
+        )
+    )
+
+    if snapshot["balance_error"]:
+
+        log(
+
+            "UNIT 8 BALANCE ERROR = "
+
+            + snapshot["balance_error"]
+        )
+
+    if snapshot["positions_error"]:
+
+        log(
+
+            "UNIT 8 POSITIONS ERROR = "
+
+            + snapshot["positions_error"]
+        )
+
+
+# ============================================================
+# END COMPLETE UNIT 8 V11 - PART 1
+#
+# INDEPENDENT ACCOUNT COMMUNICATION.
+# CASH / DEMO ENDPOINT SELECTION.
+# INDEPENDENT API CREDENTIAL SELECTION.
+# ACCOUNT-WIDE POSITION READING.
+# INDEPENDENT LONG / SHORT POSITION SELECTION.
+#
+# NO ORDER SUBMISSION.
+# NO LEVERAGE MUTATION.
+# NO MANDATORY STARTUP EXECUTION.
+# NO QUALIFIED SIGNAL REQUIREMENT.
+# NO BOT_MODE DEPENDENCY.
+#
+# PART 2 STARTS AT ZERO INDENTATION.
+# ============================================================
