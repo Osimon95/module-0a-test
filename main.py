@@ -10471,3 +10471,2120 @@ def unit_7_progressive_backup_size(
 #
 # PART 3 STARTS AT ZERO INDENTATION.
 # ============================================================
+
+
+# ============================================================
+# START COMPLETE UNIT 7 V11 - PART 3
+#
+# INDEPENDENT TP ALLOCATION
+# MINIMUM EXECUTABLE ENTRY MARGIN
+# INTEGRATED SIZING POLICY
+# UNIT 8 HANDOVER
+#
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 7.21 INDEPENDENT TP ALLOCATION CONFIGURATION
+#
+# DEFAULT:
+#
+# TP1 = 10 PERCENT
+# TP2 = 20 PERCENT
+# TP3 = 70 PERCENT
+#
+# APPLIES INDEPENDENTLY TO E0 AND EACH BACKUP.
+# ============================================================
+
+def unit_7_tp_percentages(
+    tp1_percent=10,
+    tp2_percent=20,
+    tp3_percent=70
+):
+
+    tp1 = unit_7_decimal(
+
+        tp1_percent,
+
+        "TP1 ALLOCATION"
+    )
+
+    tp2 = unit_7_decimal(
+
+        tp2_percent,
+
+        "TP2 ALLOCATION"
+    )
+
+    tp3 = unit_7_decimal(
+
+        tp3_percent,
+
+        "TP3 ALLOCATION"
+    )
+
+    if tp1 + tp2 + tp3 != Decimal("100"):
+
+        raise ValueError(
+
+            "UNIT 7 TP ALLOCATION MUST TOTAL 100"
+        )
+
+    return {
+
+        "tp1_percent": tp1,
+
+        "tp2_percent": tp2,
+
+        "tp3_percent": tp3,
+    }
+
+
+# ============================================================
+# 7.22 INDEPENDENT TP QUANTITY ALLOCATION
+#
+# BASED ON ACTUAL CONFIRMED OPENING QUANTITY.
+#
+# EACH POSITION HAS ITS OWN TP1, TP2 AND TP3.
+#
+# NO AGGREGATION OF E0 AND B1-B5.
+#
+# TP3 RETAINS THE EXACT REMAINING QUANTITY.
+# ============================================================
+
+def unit_7_tp_allocation(
+    position_quantity,
+    quantity_step,
+    minimum_quantity,
+    tp1_percent=10,
+    tp2_percent=20,
+    tp3_percent=70
+):
+
+    zero = Decimal("0")
+
+    total = unit_7_decimal(
+
+        position_quantity,
+
+        "CONFIRMED POSITION QUANTITY",
+
+        allow_zero=True
+    )
+
+    step = unit_7_decimal(
+
+        quantity_step,
+
+        "QUANTITY STEP"
+    )
+
+    minimum = unit_7_decimal(
+
+        minimum_quantity,
+
+        "MINIMUM QUANTITY"
+    )
+
+    if total % step != zero:
+
+        raise ValueError(
+
+            "UNIT 7 POSITION QUANTITY "
+
+            "NOT ALIGNED WITH QUANTITY STEP"
+        )
+
+    allocation = unit_7_tp_percentages(
+
+        tp1_percent,
+
+        tp2_percent,
+
+        tp3_percent
+    )
+
+    executable_minimum = unit_7_round_quantity(
+
+        minimum,
+
+        step,
+
+        round_up=True
+    )
+
+    raw_tp1 = (
+
+        total
+
+        * allocation["tp1_percent"]
+
+        / Decimal("100")
+    )
+
+    raw_tp2 = (
+
+        total
+
+        * allocation["tp2_percent"]
+
+        / Decimal("100")
+    )
+
+    tp1_quantity = unit_7_round_quantity(
+
+        raw_tp1,
+
+        step
+    )
+
+    tp2_quantity = unit_7_round_quantity(
+
+        raw_tp2,
+
+        step
+    )
+
+    tp3_quantity = (
+
+        total
+
+        - tp1_quantity
+
+        - tp2_quantity
+    )
+
+    tp1_executable = (
+
+        tp1_quantity >= executable_minimum
+    )
+
+    tp2_executable = (
+
+        tp2_quantity >= executable_minimum
+    )
+
+    tp3_executable = (
+
+        tp3_quantity >= executable_minimum
+    )
+
+    all_executable = bool(
+
+        tp1_executable
+
+        and tp2_executable
+
+        and tp3_executable
+    )
+
+    return {
+
+        "position_quantity": total,
+
+        "quantity_step": step,
+
+        "minimum_quantity":
+            executable_minimum,
+
+        "tp1_percent":
+            allocation["tp1_percent"],
+
+        "tp2_percent":
+            allocation["tp2_percent"],
+
+        "tp3_percent":
+            allocation["tp3_percent"],
+
+        "tp1_quantity": tp1_quantity,
+
+        "tp2_quantity": tp2_quantity,
+
+        "tp3_quantity": tp3_quantity,
+
+        "tp1_executable": tp1_executable,
+
+        "tp2_executable": tp2_executable,
+
+        "tp3_executable": tp3_executable,
+
+        "all_tp_stages_executable":
+            all_executable,
+
+        "allocated_quantity":
+
+            tp1_quantity
+
+            + tp2_quantity
+
+            + tp3_quantity,
+
+        "unallocated_quantity":
+
+            total
+
+            - tp1_quantity
+
+            - tp2_quantity
+
+            - tp3_quantity,
+
+        "reason": (
+
+            "TP_ALLOCATION_CALCULATED"
+
+            if all_executable
+
+            else "TP_ALLOCATION_BELOW_MINIMUM"
+        ),
+    }
+
+
+# ============================================================
+# 7.23 MINIMUM POSITION QUANTITY FOR THREE TPs
+#
+# CALCULATES THE MINIMUM QUANTITY REQUIRED
+# TO SUPPORT THE CONFIGURED TP ALLOCATION.
+#
+# DOES NOT AUTOMATICALLY INCREASE ENTRY SIZE.
+# ============================================================
+
+def unit_7_minimum_tp_position_quantity(
+    quantity_step,
+    minimum_quantity,
+    tp1_percent=10,
+    tp2_percent=20,
+    tp3_percent=70,
+    symmetrical=False
+):
+
+    step = unit_7_decimal(
+
+        quantity_step,
+
+        "QUANTITY STEP"
+    )
+
+    minimum = unit_7_decimal(
+
+        minimum_quantity,
+
+        "MINIMUM QUANTITY"
+    )
+
+    minimum = unit_7_round_quantity(
+
+        minimum,
+
+        step,
+
+        round_up=True
+    )
+
+    percentages = unit_7_tp_percentages(
+
+        tp1_percent,
+
+        tp2_percent,
+
+        tp3_percent
+    )
+
+    smallest_percent = min(
+
+        percentages["tp1_percent"],
+
+        percentages["tp2_percent"],
+
+        percentages["tp3_percent"]
+    )
+
+    required_quantity = (
+
+        minimum
+
+        * Decimal("100")
+
+        / smallest_percent
+    )
+
+    effective_step = (
+
+        step * Decimal("2")
+
+        if symmetrical
+
+        else step
+    )
+
+    required_quantity = unit_7_round_quantity(
+
+        required_quantity,
+
+        effective_step,
+
+        round_up=True
+    )
+
+    return required_quantity
+
+
+# ============================================================
+# 7.24 INDEPENDENT NET ROI CALCULATION
+#
+# LINEAR USDT-MARGINED CONTRACTS.
+#
+# ENTRY FEE AND EXIT FEE ACCOUNTED SEPARATELY.
+#
+# NET ROI IS BASED ON THE MARGIN ATTRIBUTABLE
+# TO THE QUANTITY BEING CLOSED.
+#
+# FUNDING AND OTHER CONFIRMED COSTS MAY BE
+# SUPPLIED AS ADDITIONAL COSTS.
+# ============================================================
+
+def unit_7_net_roi(
+    direction,
+    entry_price,
+    exit_price,
+    quantity,
+    leverage,
+    contract_multiplier=1,
+    entry_fee_percent=0.08,
+    exit_fee_percent=0.08,
+    additional_cost_usdt=0
+):
+
+    side = str(direction).upper()
+
+    entry = unit_7_decimal(
+
+        entry_price,
+
+        "ENTRY PRICE"
+    )
+
+    exit_value = unit_7_decimal(
+
+        exit_price,
+
+        "EXIT PRICE"
+    )
+
+    quantity = unit_7_decimal(
+
+        quantity,
+
+        "POSITION QUANTITY"
+    )
+
+    leverage = unit_7_decimal(
+
+        leverage,
+
+        "LEVERAGE"
+    )
+
+    multiplier = unit_7_decimal(
+
+        contract_multiplier,
+
+        "CONTRACT MULTIPLIER"
+    )
+
+    entry_fee_rate = unit_7_decimal(
+
+        entry_fee_percent,
+
+        "ENTRY FEE PERCENT",
+
+        allow_zero=True
+
+    ) / Decimal("100")
+
+    exit_fee_rate = unit_7_decimal(
+
+        exit_fee_percent,
+
+        "EXIT FEE PERCENT",
+
+        allow_zero=True
+
+    ) / Decimal("100")
+
+    additional_cost = unit_7_decimal(
+
+        additional_cost_usdt,
+
+        "ADDITIONAL COST",
+
+        allow_zero=True
+    )
+
+    underlying_quantity = (
+
+        quantity * multiplier
+    )
+
+    entry_notional = (
+
+        entry * underlying_quantity
+    )
+
+    exit_notional = (
+
+        exit_value * underlying_quantity
+    )
+
+    allocated_margin = (
+
+        entry_notional / leverage
+    )
+
+    if side == "LONG":
+
+        gross_profit = (
+
+            exit_value - entry
+
+        ) * underlying_quantity
+
+    elif side == "SHORT":
+
+        gross_profit = (
+
+            entry - exit_value
+
+        ) * underlying_quantity
+
+    else:
+
+        raise ValueError(
+
+            "UNIT 7 INVALID ROI DIRECTION"
+        )
+
+    entry_fee = (
+
+        entry_notional * entry_fee_rate
+    )
+
+    exit_fee = (
+
+        exit_notional * exit_fee_rate
+    )
+
+    total_cost = (
+
+        entry_fee
+
+        + exit_fee
+
+        + additional_cost
+    )
+
+    net_profit = (
+
+        gross_profit - total_cost
+    )
+
+    net_roi_percent = (
+
+        net_profit
+
+        / allocated_margin
+
+        * Decimal("100")
+    )
+
+    return {
+
+        "direction": side,
+
+        "entry_price": entry,
+
+        "exit_price": exit_value,
+
+        "quantity": quantity,
+
+        "allocated_margin_usdt":
+            allocated_margin,
+
+        "gross_profit_usdt":
+            gross_profit,
+
+        "entry_fee_usdt":
+            entry_fee,
+
+        "exit_fee_usdt":
+            exit_fee,
+
+        "additional_cost_usdt":
+            additional_cost,
+
+        "total_cost_usdt":
+            total_cost,
+
+        "net_profit_usdt":
+            net_profit,
+
+        "net_roi_percent":
+            net_roi_percent,
+    }
+
+
+# ============================================================
+# 7.25 INDEPENDENT NET ROI TARGET PRICE
+#
+# CALCULATES THE EXIT PRICE REQUIRED TO
+# ACHIEVE THE CONFIGURED NET ROI FLOOR.
+#
+# LONG TARGET ROUNDED UP.
+# SHORT TARGET ROUNDED DOWN.
+#
+# BOTH ENTRY AND EXIT FEES INCLUDED.
+# ============================================================
+
+def unit_7_net_roi_target(
+    direction,
+    entry_price,
+    leverage,
+    net_roi_percent,
+    price_step,
+    entry_fee_percent=0.08,
+    exit_fee_percent=0.08
+):
+
+    side = str(direction).upper()
+
+    entry = unit_7_decimal(
+
+        entry_price,
+
+        "ENTRY PRICE"
+    )
+
+    leverage = unit_7_decimal(
+
+        leverage,
+
+        "LEVERAGE"
+    )
+
+    roi = unit_7_decimal(
+
+        net_roi_percent,
+
+        "NET ROI FLOOR",
+
+        allow_zero=True
+
+    ) / Decimal("100")
+
+    entry_fee = unit_7_decimal(
+
+        entry_fee_percent,
+
+        "ENTRY FEE PERCENT",
+
+        allow_zero=True
+
+    ) / Decimal("100")
+
+    exit_fee = unit_7_decimal(
+
+        exit_fee_percent,
+
+        "EXIT FEE PERCENT",
+
+        allow_zero=True
+
+    ) / Decimal("100")
+
+    one = Decimal("1")
+
+    if entry_fee >= one or exit_fee >= one:
+
+        raise ValueError(
+
+            "UNIT 7 INVALID FEE RATE"
+        )
+
+    required_profit_fraction = (
+
+        roi / leverage
+    )
+
+    if side == "LONG":
+
+        raw_target = (
+
+            entry
+
+            * (
+
+                one
+
+                + entry_fee
+
+                + required_profit_fraction
+            )
+
+            / (one - exit_fee)
+        )
+
+        round_up = True
+
+    elif side == "SHORT":
+
+        raw_target = (
+
+            entry
+
+            * (
+
+                one
+
+                - entry_fee
+
+                - required_profit_fraction
+            )
+
+            / (one + exit_fee)
+        )
+
+        round_up = False
+
+    else:
+
+        raise ValueError(
+
+            "UNIT 7 INVALID TP DIRECTION"
+        )
+
+    if raw_target <= 0:
+
+        return {
+
+            "direction": side,
+
+            "target_price": None,
+
+            "target_calculated": False,
+
+            "reason":
+                "ROI_TARGET_NOT_PRICE_FEASIBLE",
+        }
+
+    target = unit_7_round_price(
+
+        raw_target,
+
+        price_step,
+
+        round_up=round_up
+    )
+
+    if target <= 0:
+
+        return {
+
+            "direction": side,
+
+            "target_price": None,
+
+            "target_calculated": False,
+
+            "reason":
+                "ROI_TARGET_BELOW_PRICE_STEP",
+        }
+
+    return {
+
+        "direction": side,
+
+        "entry_price": entry,
+
+        "leverage": leverage,
+
+        "requested_net_roi_percent":
+
+            roi * Decimal("100"),
+
+        "raw_target_price": raw_target,
+
+        "target_price": target,
+
+        "target_calculated": True,
+
+        "reason":
+            "NET_ROI_TARGET_CALCULATED",
+    }
+
+
+# ============================================================
+# 7.26 INDEPENDENT MINIMUM ENTRY REQUIREMENTS
+#
+# COMBINES:
+#
+# EXCHANGE MINIMUM QUANTITY.
+# EXCHANGE MINIMUM NOTIONAL.
+# THREE EXECUTABLE TP QUANTITIES.
+# OPTIONAL SYMMETRICAL HEDGE QUANTITY.
+#
+# DOES NOT CHANGE THE REQUESTED ENTRY MARGIN.
+# ============================================================
+
+def unit_7_entry_requirements(
+    mark_price,
+    leverage,
+    quantity_step,
+    minimum_quantity,
+    contract_multiplier,
+    minimum_notional=0,
+    tp1_percent=10,
+    tp2_percent=20,
+    tp3_percent=70,
+    symmetrical=True
+):
+
+    price = unit_7_decimal(
+
+        mark_price,
+
+        "MARK PRICE"
+    )
+
+    leverage = unit_7_decimal(
+
+        leverage,
+
+        "LEVERAGE"
+    )
+
+    multiplier = unit_7_decimal(
+
+        contract_multiplier,
+
+        "CONTRACT MULTIPLIER"
+    )
+
+    step = unit_7_decimal(
+
+        quantity_step,
+
+        "QUANTITY STEP"
+    )
+
+    exchange_minimum = unit_7_minimum_quantity(
+
+        mark_price=price,
+
+        quantity_step=step,
+
+        minimum_quantity=minimum_quantity,
+
+        contract_multiplier=multiplier,
+
+        minimum_notional=minimum_notional,
+
+        symmetrical=symmetrical
+    )
+
+    tp_minimum = unit_7_minimum_tp_position_quantity(
+
+        quantity_step=step,
+
+        minimum_quantity=minimum_quantity,
+
+        tp1_percent=tp1_percent,
+
+        tp2_percent=tp2_percent,
+
+        tp3_percent=tp3_percent,
+
+        symmetrical=symmetrical
+    )
+
+    effective_step = (
+
+        step * Decimal("2")
+
+        if symmetrical
+
+        else step
+    )
+
+    required_quantity = unit_7_round_quantity(
+
+        max(
+
+            exchange_minimum,
+
+            tp_minimum
+        ),
+
+        effective_step,
+
+        round_up=True
+    )
+
+    required_notional = (
+
+        required_quantity
+
+        * price
+
+        * multiplier
+    )
+
+    required_margin = (
+
+        required_notional / leverage
+    )
+
+    return {
+
+        "exchange_minimum_quantity":
+            exchange_minimum,
+
+        "tp_minimum_position_quantity":
+            tp_minimum,
+
+        "minimum_required_quantity":
+            required_quantity,
+
+        "minimum_required_notional":
+            required_notional,
+
+        "minimum_required_margin":
+            required_margin,
+
+        "minimum_required_margin_usdt":
+            required_margin,
+
+        "symmetrical":
+            symmetrical,
+
+        "effective_quantity_step":
+            effective_step,
+
+        "minimum_calculation_scope":
+
+            "QUANTITY_AND_TP_ALLOCATION",
+    }
+
+
+# ============================================================
+# 7.27 INDEPENDENT ENTRY MARGIN ASSESSMENT
+#
+# UNIT 8 PROVIDES ACTUAL EXCHANGE DETAILS.
+#
+# UNIT 7 CALCULATES.
+#
+# UNIT 8 ACCEPTS, REJECTS, QUEUES, PERSISTS
+# AND SENDS TELEGRAM NOTIFICATION.
+#
+# NO PREMATURE ACCEPTANCE.
+# ============================================================
+
+def unit_7_assess_entry_margin(
+    requested_margin,
+    direction,
+    mark_price,
+    contract,
+    leverage,
+    tp1_percent=10,
+    tp2_percent=20,
+    tp3_percent=70,
+    symmetrical=True
+):
+
+    side = str(direction).upper()
+
+    if side not in ("LONG", "SHORT"):
+
+        raise ValueError(
+
+            "UNIT 7 INVALID ENTRY DIRECTION"
+        )
+
+    margin = unit_7_decimal(
+
+        requested_margin,
+
+        "REQUESTED ENTRY MARGIN",
+
+        allow_zero=True
+    )
+
+    step = contract["quantity_step"]
+
+    minimum = contract["minimum_quantity"]
+
+    multiplier = contract["contract_multiplier"]
+
+    minimum_notional = contract.get(
+
+        "minimum_notional",
+
+        0
+    )
+
+    requirements = unit_7_entry_requirements(
+
+        mark_price=mark_price,
+
+        leverage=leverage,
+
+        quantity_step=step,
+
+        minimum_quantity=minimum,
+
+        contract_multiplier=multiplier,
+
+        minimum_notional=minimum_notional,
+
+        tp1_percent=tp1_percent,
+
+        tp2_percent=tp2_percent,
+
+        tp3_percent=tp3_percent,
+
+        symmetrical=symmetrical
+    )
+
+    sizing = unit_7_calculate_quantity(
+
+        margin_usdt=margin,
+
+        leverage=leverage,
+
+        mark_price=mark_price,
+
+        quantity_step=step,
+
+        minimum_quantity=minimum,
+
+        contract_multiplier=multiplier,
+
+        minimum_notional=minimum_notional,
+
+        symmetrical=symmetrical
+    )
+
+    proposed_quantity = sizing["quantity"]
+
+    allocation = unit_7_tp_allocation(
+
+        position_quantity=proposed_quantity,
+
+        quantity_step=step,
+
+        minimum_quantity=minimum,
+
+        tp1_percent=tp1_percent,
+
+        tp2_percent=tp2_percent,
+
+        tp3_percent=tp3_percent
+    )
+
+    minimum_required_margin = requirements[
+        "minimum_required_margin"
+    ]
+
+    minimum_required_quantity = requirements[
+        "minimum_required_quantity"
+    ]
+
+    quantity_pass = sizing[
+        "quantity_eligible"
+    ]
+
+    tp_allocation_pass = allocation[
+        "all_tp_stages_executable"
+    ]
+
+    margin_pass = bool(
+
+        margin >= minimum_required_margin
+
+        and proposed_quantity
+        >= minimum_required_quantity
+    )
+
+    calculation_pass = bool(
+
+        quantity_pass
+
+        and tp_allocation_pass
+
+        and margin_pass
+    )
+
+    # --------------------------------------------------------
+    # SUGGESTED MINIMUM ROUNDED UP TO CENTS.
+    #
+    # SUGGESTION ONLY.
+    # NEVER APPLIED AUTOMATICALLY.
+    # --------------------------------------------------------
+
+    suggested_minimum = (
+
+        minimum_required_margin.quantize(
+
+            Decimal("0.01"),
+
+            rounding=ROUND_UP
+        )
+    )
+
+    if calculation_pass:
+
+        reason = (
+
+            "ENTRY_MARGIN_CALCULATION_PASSED"
+        )
+
+    elif not quantity_pass:
+
+        reason = (
+
+            "ENTRY_QUANTITY_BELOW_MINIMUM"
+        )
+
+    elif not tp_allocation_pass:
+
+        reason = (
+
+            "ENTRY_TP_ALLOCATION_BELOW_MINIMUM"
+        )
+
+    else:
+
+        reason = (
+
+            "ENTRY_MARGIN_BELOW_MINIMUM"
+        )
+
+    return {
+
+        "direction": side,
+
+        "requested_entry_margin_usdt":
+            margin,
+
+        "minimum_required_margin":
+            minimum_required_margin,
+
+        "suggested_minimum_margin":
+            suggested_minimum,
+
+        "minimum_required_quantity":
+            minimum_required_quantity,
+
+        "proposed_quantity":
+            proposed_quantity,
+
+        "actual_margin_usdt":
+            sizing["actual_margin_usdt"],
+
+        "quantity_pass":
+            quantity_pass,
+
+        "tp_allocation_pass":
+            tp_allocation_pass,
+
+        "margin_pass":
+            margin_pass,
+
+        "calculation_pass":
+            calculation_pass,
+
+        "configuration_decision":
+
+            "PENDING_UNIT_8",
+
+        "requirements":
+            requirements,
+
+        "sizing":
+            sizing,
+
+        "tp_allocation":
+            allocation,
+
+        "reason":
+            reason,
+    }
+
+
+# ============================================================
+# 7.28 INDEPENDENT POSITION SIZING POLICY
+#
+# AVAILABLE WITHOUT A NEW ENTRY SIGNAL.
+#
+# CONSUMES CURRENT CONFIGURATION.
+# NO MANDATORY GLOBAL CONFIGURATION.
+#
+# EXISTING POSITION MANAGEMENT MAY USE
+# THIS POLICY DIRECTLY.
+# ============================================================
+
+def unit_7_sizing_policy(
+    config,
+    accepted_hedge_thresholds=None
+):
+
+    strategy = config.get(
+
+        "strategy",
+
+        {}
+    )
+
+    exchange = config.get(
+
+        "exchange",
+
+        {}
+    )
+
+    controls = config.get(
+
+        "controls",
+
+        {}
+    )
+
+    # ========================================================
+    # ENTRY MARGIN CONFIGURATION
+    #
+    # REQUESTED MARGIN IS NOT ACCEPTED MARGIN.
+    # ========================================================
+
+    requested_margin = strategy.get(
+
+        "requested_initial_entry_margin_usdt",
+
+        strategy.get(
+
+            "initial_fixed_usdt",
+
+            0.5
+        )
+    )
+
+    requested_margin = unit_7_decimal(
+
+        requested_margin,
+
+        "REQUESTED ENTRY MARGIN",
+
+        allow_zero=True
+    )
+
+    # ========================================================
+    # TP ALLOCATION
+    # ========================================================
+
+    tp_allocation = strategy.get(
+
+        "tp_allocation_percent",
+
+        strategy.get(
+
+            "tp_allocation",
+
+            {}
+        )
+    )
+
+    if not isinstance(tp_allocation, dict):
+
+        tp_allocation = {}
+
+    percentages = unit_7_tp_percentages(
+
+        tp1_percent=tp_allocation.get(
+
+            "TP1",
+
+            tp_allocation.get(
+
+                "tp1",
+
+                strategy.get(
+
+                    "tp1_allocation_percent",
+
+                    10
+                )
+            )
+        ),
+
+        tp2_percent=tp_allocation.get(
+
+            "TP2",
+
+            tp_allocation.get(
+
+                "tp2",
+
+                strategy.get(
+
+                    "tp2_allocation_percent",
+
+                    20
+                )
+            )
+        ),
+
+        tp3_percent=tp_allocation.get(
+
+            "TP3",
+
+            tp_allocation.get(
+
+                "tp3",
+
+                strategy.get(
+
+                    "tp3_allocation_percent",
+
+                    70
+                )
+            )
+        )
+    )
+
+    # ========================================================
+    # ACCEPTED TP ROI FLOORS
+    #
+    # UNIT 2 / UNIT 8 PROVIDE ACCEPTED VALUES.
+    # NO DIRECT ACCEPTANCE OF NEW REQUESTS HERE.
+    # ========================================================
+
+    tp_floors = strategy.get(
+
+        "tp_net_roi_floor_percent",
+
+        strategy.get(
+
+            "accepted_tp_roi",
+
+            {}
+        )
+    )
+
+    if not isinstance(tp_floors, dict):
+
+        tp_floors = {}
+
+    tp1_roi = unit_7_decimal(
+
+        tp_floors.get(
+
+            "TP1",
+
+            tp_floors.get(
+
+                "tp1",
+
+                strategy.get(
+
+                    "tp1_net_roi_floor_percent",
+
+                    20
+                )
+            )
+        ),
+
+        "TP1 NET ROI FLOOR",
+
+        allow_zero=True
+    )
+
+    tp2_roi = unit_7_decimal(
+
+        tp_floors.get(
+
+            "TP2",
+
+            tp_floors.get(
+
+                "tp2",
+
+                strategy.get(
+
+                    "tp2_net_roi_floor_percent",
+
+                    40
+                )
+            )
+        ),
+
+        "TP2 NET ROI FLOOR",
+
+        allow_zero=True
+    )
+
+    # ========================================================
+    # BACKUP CONFIGURATION
+    # ========================================================
+
+    backup_percent = unit_7_decimal(
+
+        strategy.get(
+
+            "backup_margin_percent",
+
+            0.5
+        ),
+
+        "BACKUP MARGIN PERCENT",
+
+        allow_zero=True
+    )
+
+    backup_buffer = unit_7_decimal(
+
+        strategy.get(
+
+            "backup_buffer_percent",
+
+            0.3
+        ),
+
+        "BACKUP BUFFER PERCENT",
+
+        allow_zero=True
+    )
+
+    exposure_cap = unit_7_decimal(
+
+        strategy.get(
+
+            "exposure_cap_percent",
+
+            35
+        ),
+
+        "EXPOSURE CAP PERCENT",
+
+        allow_zero=True
+    )
+
+    backup_enabled = controls.get(
+
+        "BACKUP_EXECUTION_ENABLED",
+
+        strategy.get(
+
+            "backup_execution_enabled",
+
+            True
+        )
+    )
+
+    # ========================================================
+    # HEDGE THRESHOLD CONFIGURATION
+    #
+    # ONLY ACCEPTED THRESHOLDS ARE ACTIVE.
+    #
+    # REQUESTED THRESHOLDS ARE RETURNED
+    # SEPARATELY FOR CONFIGURATION DECISION.
+    # ========================================================
+
+    if accepted_hedge_thresholds is None:
+
+        accepted_hedge_thresholds = strategy.get(
+
+            "accepted_hedge_atr_thresholds",
+
+            "1,2,-1,-2"
+        )
+
+    if isinstance(
+
+        accepted_hedge_thresholds,
+
+        dict
+    ):
+
+        accepted_hedge_thresholds = (
+
+            accepted_hedge_thresholds["render_value"]
+        )
+
+    hedge_decision = unit_7_hedge_threshold_decision(
+
+        previous_accepted=accepted_hedge_thresholds
+    )
+
+    active_hedge_thresholds = (
+
+        unit_7_parse_hedge_thresholds(
+
+            accepted_hedge_thresholds
+        )
+    )
+
+    # ========================================================
+    # LEVERAGE CONFIGURATION
+    # ========================================================
+
+    long_leverage = unit_7_selected_leverage(
+
+        "LONG",
+
+        config
+    )
+
+    short_leverage = unit_7_selected_leverage(
+
+        "SHORT",
+
+        config
+    )
+
+    # ========================================================
+    # COMPLETE SIZING POLICY
+    # ========================================================
+
+    return {
+
+        "market_symbol": exchange.get(
+
+            "market_symbol",
+
+            config.get("market_symbol")
+        ),
+
+        "order_symbol": exchange.get(
+
+            "order_symbol",
+
+            exchange.get("demo_order_symbol")
+        ),
+
+        "execution_environment": exchange.get(
+
+            "execution_environment",
+
+            config.get("execution_environment")
+        ),
+
+        "requested_entry_margin_usdt":
+            requested_margin,
+
+        "entry_margin_source":
+
+            "INITIAL_ENTRY_MARGIN_USDT",
+
+        "long_leverage":
+
+            long_leverage["leverage"],
+
+        "short_leverage":
+
+            short_leverage["leverage"],
+
+        "leverage_configuration": {
+
+            "LONG": long_leverage,
+
+            "SHORT": short_leverage,
+        },
+
+        "tp_allocation_percent":
+            percentages,
+
+        "tp1_net_roi_floor_percent":
+            tp1_roi,
+
+        "tp2_net_roi_floor_percent":
+            tp2_roi,
+
+        "independent_position_tp":
+            True,
+
+        "tp3_uses_remaining_quantity":
+            True,
+
+        "dynamic_break_even_after_tp1":
+            True,
+
+        "trailing_profit_after_tp2":
+            True,
+
+        "symmetrical_entry_sizing":
+            True,
+
+        "hedge_thresholds":
+            active_hedge_thresholds,
+
+        "hedge_threshold_decision":
+            hedge_decision,
+
+        "dynamic_atr_period":
+            14,
+
+        "hedge_reference":
+            "ORIGINAL_ENTRY",
+
+        "recovery_reference":
+            "ADVERSE_PEAK",
+
+        "combined_hedge_execution":
+            True,
+
+        "combined_recovery_execution":
+            True,
+
+        "direct_r1_recovery":
+            True,
+
+        "new_hedge_after_tp1":
+            False,
+
+        "new_hedge_after_backup":
+            False,
+
+        "backup_execution_enabled":
+            backup_enabled,
+
+        "backup_margin_percent":
+            backup_percent,
+
+        "backup_buffer_percent":
+            backup_buffer,
+
+        "exposure_cap_percent":
+            exposure_cap,
+
+        "maximum_backups":
+            5,
+
+        "backup_stages": (
+
+            "B1",
+
+            "B2",
+
+            "B3",
+
+            "B4",
+
+            "B5"
+        ),
+
+        "backup_after_recovery":
+            True,
+
+        "progressive_backup_funding":
+            True,
+
+        "full_ladder_reservation":
+            False,
+
+        "fresh_liquidation_reference":
+            True,
+
+        "fixed_stop_loss_enabled":
+            False,
+    }
+
+
+# ============================================================
+# 7.29 COMPLETE UNIT 7 INTEGRATED HANDOVER
+#
+# CAN RETURN POLICY WITHOUT A QUALIFIED SIGNAL.
+#
+# CAN RETURN POLICY WITHOUT CONTRACT DETAILS.
+#
+# UNIT 8 OBTAINS EXCHANGE DETAILS AND MAY
+# CALL UNIT 7 AGAIN FOR EXECUTABLE SIZING.
+#
+# NO CIRCULAR EXECUTION DEPENDENCY.
+# ============================================================
+
+def fresh_reconstruction_unit_7(
+    config,
+    unit_6_result=None,
+    contract=None,
+    accepted_entry_margin=None,
+    accepted_hedge_thresholds=None,
+    actual_leverage=None
+):
+
+    policy = unit_7_sizing_policy(
+
+        config=config,
+
+        accepted_hedge_thresholds=(
+            accepted_hedge_thresholds
+        )
+    )
+
+    if unit_6_result is None:
+
+        unit_6_result = {}
+
+    signal_qualified = bool(
+
+        unit_6_result.get(
+
+            "signal_qualified",
+
+            unit_6_result.get(
+
+                "qualified",
+
+                False
+            )
+        )
+    )
+
+    direction = str(
+
+        unit_6_result.get(
+
+            "direction",
+
+            "NONE"
+        )
+
+    ).upper()
+
+    active_mode = unit_6_result.get(
+
+        "active_mode",
+
+        "NONE"
+    )
+
+    mark_price = unit_6_result.get(
+
+        "mark_price",
+
+        unit_6_result.get(
+
+            "live_mark_price"
+        )
+    )
+
+    dynamic_atr = unit_6_result.get(
+
+        "dynamic_atr",
+
+        unit_6_result.get("atr14")
+    )
+
+    market_symbol = unit_6_result.get(
+
+        "market_symbol",
+
+        unit_6_result.get(
+
+            "symbol",
+
+            policy["market_symbol"]
+        )
+    )
+
+    if (
+
+        signal_qualified
+
+        and policy["market_symbol"]
+
+        and market_symbol != policy["market_symbol"]
+
+    ):
+
+        raise ValueError(
+
+            "UNIT 7 ACTIVE MARKET SYMBOL MISMATCH"
+        )
+
+    # ========================================================
+    # REQUESTED AND ACCEPTED MARGINS
+    # ========================================================
+
+    requested_margin = policy[
+        "requested_entry_margin_usdt"
+    ]
+
+    active_margin = None
+
+    if accepted_entry_margin is not None:
+
+        active_margin = unit_7_decimal(
+
+            accepted_entry_margin,
+
+            "ACCEPTED ENTRY MARGIN",
+
+            allow_zero=True
+        )
+
+    # ========================================================
+    # SELECT LEVERAGE
+    #
+    # ACTUAL EXCHANGE LEVERAGE TAKES PRECEDENCE
+    # FOR CALCULATION WHEN AVAILABLE.
+    #
+    # NO API LEVERAGE MODIFICATION.
+    # ========================================================
+
+    configured_leverage = None
+
+    selected_leverage = None
+
+    leverage_source = None
+
+    leverage_matches = None
+
+    if direction in ("LONG", "SHORT"):
+
+        configured_leverage = policy[
+
+            "long_leverage"
+
+            if direction == "LONG"
+
+            else "short_leverage"
+        ]
+
+        selected_leverage = configured_leverage
+
+        leverage_source = (
+
+            "RENDER_CONFIGURATION"
+        )
+
+        if actual_leverage is not None:
+
+            selected_leverage = unit_7_decimal(
+
+                actual_leverage,
+
+                "ACTUAL EXCHANGE LEVERAGE"
+            )
+
+            leverage_source = (
+
+                "ACTUAL_EXCHANGE_LEVERAGE"
+            )
+
+            leverage_matches = (
+
+                selected_leverage
+                == configured_leverage
+            )
+
+    # ========================================================
+    # OPTIONAL EXECUTABLE SIZING
+    #
+    # NO CONTRACT DETAILS REQUIRED FOR
+    # GENERAL POLICY HANDOVER.
+    # ========================================================
+
+    requested_assessment = None
+
+    accepted_assessment = None
+
+    sizing = None
+
+    sizing_calculated = False
+
+    proposed_quantity = None
+
+    minimum_required_margin = None
+
+    reason = "SIZING_POLICY_AVAILABLE"
+
+    if not signal_qualified:
+
+        reason = "NO_NEW_QUALIFIED_SIGNAL"
+
+    elif direction not in ("LONG", "SHORT"):
+
+        reason = "NO_VALID_SIGNAL_DIRECTION"
+
+    elif mark_price is None:
+
+        reason = "MARK_PRICE_REQUIRED_FOR_SIZING"
+
+    elif contract is None:
+
+        reason = "CONTRACT_DETAILS_PENDING_UNIT_8"
+
+    else:
+
+        percentages = policy[
+            "tp_allocation_percent"
+        ]
+
+        assessment_inputs = {
+
+            "direction": direction,
+
+            "mark_price": mark_price,
+
+            "contract": contract,
+
+            "leverage": selected_leverage,
+
+            "tp1_percent":
+                percentages["tp1_percent"],
+
+            "tp2_percent":
+                percentages["tp2_percent"],
+
+            "tp3_percent":
+                percentages["tp3_percent"],
+
+            "symmetrical":
+                policy["symmetrical_entry_sizing"],
+        }
+
+        requested_assessment = (
+
+            unit_7_assess_entry_margin(
+
+                requested_margin=requested_margin,
+
+                **assessment_inputs
+            )
+        )
+
+        minimum_required_margin = (
+
+            requested_assessment[
+                "minimum_required_margin"
+            ]
+        )
+
+        if active_margin is not None:
+
+            accepted_assessment = (
+
+                unit_7_assess_entry_margin(
+
+                    requested_margin=active_margin,
+
+                    **assessment_inputs
+                )
+            )
+
+            sizing = accepted_assessment[
+                "sizing"
+            ]
+
+            proposed_quantity = (
+
+                accepted_assessment[
+                    "proposed_quantity"
+                ]
+            )
+
+            sizing_calculated = True
+
+            reason = accepted_assessment[
+                "reason"
+            ]
+
+        else:
+
+            reason = (
+
+                "ENTRY_MARGIN_DECISION_PENDING_UNIT_8"
+            )
+
+    # ========================================================
+    # SIZING RESULT
+    #
+    # CALCULATION IS NOT ORDER AUTHORIZATION.
+    # NO ARTIFICIAL AUTHORIZATION FLAG REQUIRED.
+    # ========================================================
+
+    return {
+
+        "symbol": market_symbol,
+
+        "market_symbol": market_symbol,
+
+        "order_symbol":
+            policy["order_symbol"],
+
+        "execution_environment":
+            policy["execution_environment"],
+
+        "signal_qualified":
+            signal_qualified,
+
+        "active_mode":
+            active_mode,
+
+        "direction":
+            direction,
+
+        "mark_price":
+            mark_price,
+
+        "dynamic_atr":
+            dynamic_atr,
+
+        "atr14":
+            dynamic_atr,
+
+        "signal_created_at":
+
+            unit_6_result.get(
+                "signal_created_at"
+            ),
+
+        "signal_expires_at":
+
+            unit_6_result.get(
+                "signal_expires_at"
+            ),
+
+        "requested_entry_margin_usdt":
+            requested_margin,
+
+        "accepted_entry_margin_usdt":
+            active_margin,
+
+        "configured_leverage":
+            configured_leverage,
+
+        "selected_leverage":
+            selected_leverage,
+
+        "leverage":
+            selected_leverage,
+
+        "leverage_source":
+            leverage_source,
+
+        "leverage_matches_configuration":
+            leverage_matches,
+
+        "contract_details_available":
+
+            contract is not None,
+
+        "minimum_required_margin":
+            minimum_required_margin,
+
+        "requested_margin_assessment":
+            requested_assessment,
+
+        "accepted_margin_assessment":
+            accepted_assessment,
+
+        "proposed_quantity":
+            proposed_quantity,
+
+        "quantity":
+            proposed_quantity,
+
+        "sizing_calculated":
+            sizing_calculated,
+
+        "quantity_eligible": (
+
+            accepted_assessment["calculation_pass"]
+
+            if accepted_assessment is not None
+
+            else None
+        ),
+
+        "sizing":
+            sizing,
+
+        "sizing_policy":
+            policy,
+
+        "reason":
+            reason,
+
+        "sizing_source":
+            "UNIT7_V11",
+    }
+
+
+# ============================================================
+# 7.30 OPTIONAL CONSOLIDATED SIZING REPORT
+#
+# NO REPEATED TELEGRAM ACCEPTANCE MESSAGES.
+#
+# REPORTING DOES NOT CONTROL EXECUTION.
+# ============================================================
+
+def unit_7_report(result):
+
+    log(
+
+        f"UNIT 7 {result['market_symbol']}"
+
+        f" | MODE = "
+
+        f"{result['active_mode']}"
+
+        f" | DIRECTION = "
+
+        f"{result['direction']}"
+
+        f" | REQUESTED MARGIN = "
+
+        f"{result['requested_entry_margin_usdt']}"
+
+        f" | ACCEPTED MARGIN = "
+
+        f"{result['accepted_entry_margin_usdt']}"
+
+        f" | LEVERAGE = "
+
+        f"{result['selected_leverage']}"
+
+        f" | MINIMUM MARGIN = "
+
+        f"{result['minimum_required_margin']}"
+
+        f" | QUANTITY = "
+
+        f"{result['proposed_quantity']}"
+
+        f" | REASON = "
+
+        f"{result['reason']}"
+    )
+
+
+# ============================================================
+# END COMPLETE UNIT 7 V11
+#
+# ALL THREE PARTS COMPLETE.
+#
+# INDEPENDENT QUANTITY CALCULATIONS.
+# INDEPENDENT TP ALLOCATION.
+# INDEPENDENT NET ROI CALCULATIONS.
+# INDEPENDENT HEDGE / RECOVERY CALCULATIONS.
+# INDEPENDENT BACKUP CALCULATIONS.
+#
+# NO MANDATORY STARTUP EXECUTION.
+# NO GLOBAL READINESS FLAG.
+# NO EXCHANGE ORDER SUBMISSION.
+# NO AUTOMATIC LEVERAGE MODIFICATION.
+# NO AUTOMATIC ENTRY MARGIN INCREASE.
+#
+# UNIT 8 FOLLOWS.
+# ZERO INDENTATION.
+# ============================================================
