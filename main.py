@@ -71805,15 +71805,39 @@ def scan_call_unit14(
     tp_pending
 ):
 
+    config = inputs["config"]
+
+    context = inputs["context"]
+
+    contracts = inputs["contracts"]
+
+    active_lots = protection_handover.get(
+        "original_positions",
+        []
+    )
+
+    def backup_receiver(handover):
+
+        lot = unit_13_register_backup_fill(
+            config=config,
+            handover=handover,
+            contract=contracts.get(
+                handover["market_symbol"]
+            )
+        )
+
+        return {
+            "applied": True,
+            "lot_id": lot["lot_id"],
+        }
+
     return fresh_reconstruction_unit_14(
-        config=inputs["config"],
-        context=inputs["context"],
-        unit_13_result=protection_handover,
+        config=config,
+        context=context,
+        active_lots=active_lots,
         market_data=inputs["market_data"],
-        position_snapshot=inputs["positions"],
-        contracts=inputs["contracts"],
-        external_pending=tp_pending,
-        report=True
+        contracts=contracts,
+        backup_receiver=backup_receiver
     )
 
 
