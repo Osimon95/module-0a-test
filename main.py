@@ -45916,7 +45916,7 @@ def unit_13_inherited_position_identity(
         flush=True
     )
 
-        print(
+    print(
         "UNIT 13 SEPARATED MODE =",
         raw.get("separatedMode"),
         flush=True
