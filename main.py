@@ -28444,3 +28444,1958 @@ def unit_9_local_test():
 #
 # UNIT 10 STARTS AT ZERO INDENTATION.
 # ============================================================
+
+
+# ============================================================
+# START COMPLETE UNIT 10 V4 REPLACEMENT
+#
+# DYNAMIC WEEX EXECUTION INSTRUCTION
+#
+# UNIT 9 -> UNIT 10 -> UNIT 11
+#
+# DEMO AND CASH ENVIRONMENT SUPPORT
+# DYNAMIC MARKET AND ORDER SYMBOL
+# EXACT EXECUTION QUANTITY PRESERVATION
+# ACCEPTED ENTRY MARGIN PRESERVATION
+# DIRECTIONAL LEVERAGE PRESERVATION
+#
+# ZERO INDENTATION
+# ============================================================
+
+
+UNIT_10_VERSION = "UNIT10_V4_DYNAMIC_EXECUTION"
+
+UNIT_10_LAST_RESULT = None
+
+
+# ============================================================
+# 10.1 ESSENTIAL EXECUTION NUMBER NORMALIZATION
+#
+# NO QUANTITY RECALCULATION.
+# NO LEVERAGE RECALCULATION.
+# NO MARGIN RECALCULATION.
+# ============================================================
+
+def unit_10_decimal(value, name):
+
+    if value is None or isinstance(value, bool):
+
+        raise ValueError(
+            name + " UNAVAILABLE"
+        )
+
+    try:
+
+        number = Decimal(str(value))
+
+    except (
+        InvalidOperation,
+        ValueError,
+        TypeError
+    ):
+
+        raise ValueError(
+            name + " INVALID"
+        ) from None
+
+    if not number.is_finite() or number <= 0:
+
+        raise ValueError(
+            name + " MUST BE POSITIVE AND FINITE"
+        )
+
+    return number
+
+
+# ============================================================
+# 10.2 EXACT DECIMAL REPRESENTATION
+#
+# NO FLOAT ROUNDING.
+# NO SCIENTIFIC NOTATION IN QUANTITY.
+# ============================================================
+
+def unit_10_exact(value):
+
+    return format(
+        Decimal(str(value)),
+        "f"
+    )
+
+
+# ============================================================
+# 10.3 ORIGINAL 19-FIELD OUTPUT CONTRACT
+#
+# RETAIN ORIGINAL USEFUL OUTPUT NAMES.
+#
+# EXTEND WITH DYNAMIC EXECUTION INFORMATION.
+#
+# LEGACY FLAGS ARE DESCRIPTIVE ONLY.
+# ============================================================
+
+def unit_10_base_result(
+    unit_9_result=None
+):
+
+    upstream = unit_9_result or {}
+
+    return {
+
+        "status":
+            "IDLE",
+
+        "active_mode":
+
+            upstream.get(
+                "active_mode",
+                "NONE"
+            ),
+
+        "direction":
+
+            upstream.get(
+                "direction",
+                "NONE"
+            ),
+
+        "signal_qualified":
+
+            upstream.get(
+                "signal_qualified",
+                False
+            ) is True,
+
+        "execution_intent":
+            False,
+
+        "trade_plan_ready":
+            False,
+
+        "trade_plan":
+            None,
+
+        "execution_ready":
+            False,
+
+        "execution_candidate":
+            None,
+
+        "demo_boundary_ready":
+            False,
+
+        "demo_submission_instruction":
+            None,
+
+        "skip_reason":
+            "NONE",
+
+        "order_payload_created":
+            False,
+
+        "demo_submission_requested":
+            False,
+
+        "real_submission_requested":
+            False,
+
+        "tp_execution_requested":
+            False,
+
+        "sl_execution_requested":
+            False,
+
+        "backup_execution_requested":
+            False,
+
+        "read_only":
+            True,
+
+        # ----------------------------------------------------
+        # DYNAMIC EXECUTION EXTENSIONS
+        # ----------------------------------------------------
+
+        "unit_10_version":
+            UNIT_10_VERSION,
+
+        "execution_environment":
+
+            upstream.get(
+                "execution_environment"
+            ),
+
+        "market_symbol":
+
+            upstream.get(
+                "market_symbol"
+            ),
+
+        "order_symbol":
+
+            upstream.get(
+                "order_symbol"
+            ),
+
+        "account_id":
+
+            upstream.get(
+                "account_id"
+            ),
+
+        "execution_boundary_ready":
+            False,
+
+        "cash_boundary_ready":
+            False,
+
+        "execution_instruction":
+            None,
+
+        "cash_submission_instruction":
+            None,
+
+        "entry_eligible":
+            False,
+
+        "entry_margin_usdt":
+            None,
+
+        "entry_margin_source":
+            None,
+
+        "quantity":
+            None,
+
+        "quantity_exact":
+            None,
+
+        "selected_leverage":
+            None,
+
+        "leverage_source":
+            None,
+
+        "position_sizing":
+            None,
+
+        "signal_created_at":
+            None,
+
+        "signal_expires_at":
+            None,
+
+        "backup_policy":
+            None,
+
+        "reason":
+            "NONE",
+
+        "trade_authorized":
+            False,
+
+        "exchange_write":
+            False,
+
+        "management_handover":
+
+            upstream.get(
+                "management_handover"
+            ),
+    }
+
+
+# ============================================================
+# 10.4 NORMAL NON-READY HANDOVER
+#
+# IDLE IS NOT AN EXECUTION ERROR.
+#
+# NO EFFECT ON EXISTING POSITIONS.
+# ============================================================
+
+def unit_10_nonready(
+    result,
+    reason,
+    status="IDLE"
+):
+
+    result.update({
+
+        "status":
+            status,
+
+        "reason":
+            str(reason),
+
+        "skip_reason":
+            str(reason),
+
+        "execution_intent":
+            False,
+
+        "entry_eligible":
+            False,
+
+        "trade_plan_ready":
+            False,
+
+        "execution_ready":
+            False,
+
+        "execution_boundary_ready":
+            False,
+
+        "demo_boundary_ready":
+            False,
+
+        "cash_boundary_ready":
+            False,
+
+        "trade_plan":
+            None,
+
+        "execution_candidate":
+            None,
+
+        "execution_instruction":
+            None,
+
+        "demo_submission_instruction":
+            None,
+
+        "cash_submission_instruction":
+            None,
+    })
+
+    return result
+
+
+# ============================================================
+# 10.5 ESSENTIAL EXECUTION HANDOVER EXTRACTION
+#
+# RECEIVE CURRENT UNIT 9 RESULT.
+#
+# NO GLOBAL UPSTREAM RESULT.
+# NO MANDATORY VERSION CHECK.
+# NO EXCHANGE API REQUEST.
+# NO RENDER VARIABLE REPROCESSING.
+# ============================================================
+
+def unit_10_extract_execution(
+    unit_9_result
+):
+
+    plan = unit_9_result.get(
+        "trade_plan"
+    )
+
+    candidate = unit_9_result.get(
+        "execution_candidate"
+    )
+
+    if not isinstance(plan, dict):
+
+        raise ValueError(
+            "TRADE PLAN UNAVAILABLE"
+        )
+
+    if not isinstance(candidate, dict):
+
+        raise ValueError(
+            "EXECUTION CANDIDATE UNAVAILABLE"
+        )
+
+    sizing = plan.get(
+        "position_sizing"
+    )
+
+    if not isinstance(sizing, dict):
+
+        raise ValueError(
+            "POSITION SIZING UNAVAILABLE"
+        )
+
+    # --------------------------------------------------------
+    # DYNAMIC EXECUTION IDENTITY
+    # --------------------------------------------------------
+
+    market_symbol = str(
+
+        candidate.get("market_symbol")
+
+        or plan.get("market_symbol")
+
+        or plan.get("symbol")
+
+        or ""
+
+    ).strip().upper()
+
+    order_symbol = str(
+
+        candidate.get("order_symbol")
+
+        or plan.get("order_symbol")
+
+        or plan.get("demo_order_symbol")
+
+        or ""
+
+    ).strip().upper()
+
+    environment = str(
+
+        candidate.get("execution_environment")
+
+        or plan.get("execution_environment")
+
+        or ""
+
+    ).strip().upper()
+
+    account_id = (
+
+        candidate.get("account_id")
+
+        or plan.get("account_id")
+    )
+
+    direction = str(
+
+        candidate.get("direction")
+
+        or plan.get("direction")
+
+        or ""
+
+    ).strip().upper()
+
+    active_mode = str(
+
+        candidate.get("active_mode")
+
+        or plan.get("active_mode")
+
+        or ""
+
+    ).strip().upper()
+
+    # --------------------------------------------------------
+    # ESSENTIAL ORDER IDENTITY
+    #
+    # NO SYMBOL SUFFIX VERIFICATION.
+    # NO DEMO DIRECTORY VERIFICATION.
+    # NO API PERMISSION VERIFICATION.
+    # --------------------------------------------------------
+
+    if not market_symbol or not order_symbol:
+
+        raise ValueError(
+            "EXECUTION SYMBOL UNAVAILABLE"
+        )
+
+    if environment not in (
+        "DEMO", "CASH"
+    ):
+
+        raise ValueError(
+            "EXECUTION ENVIRONMENT INVALID"
+        )
+
+    if not account_id:
+
+        raise ValueError(
+            "ACCOUNT IDENTITY UNAVAILABLE"
+        )
+
+    if direction not in (
+        "LONG", "SHORT"
+    ):
+
+        raise ValueError(
+            "EXECUTION DIRECTION INVALID"
+        )
+
+    if not active_mode or active_mode == "NONE":
+
+        raise ValueError(
+            "ACTIVE MODE UNAVAILABLE"
+        )
+
+    # --------------------------------------------------------
+    # PRESERVE EXECUTION QUANTITY
+    # --------------------------------------------------------
+
+    raw_quantity = candidate.get(
+        "quantity_exact"
+    )
+
+    if raw_quantity is None:
+
+        raw_quantity = plan.get(
+            "quantity_exact"
+        )
+
+    if raw_quantity is None:
+
+        raw_quantity = sizing.get(
+            "quantity_exact"
+        )
+
+    if raw_quantity is None:
+
+        raw_quantity = plan.get(
+            "quantity"
+        )
+
+    quantity = unit_10_decimal(
+
+        raw_quantity,
+
+        "EXECUTION QUANTITY"
+    )
+
+    # --------------------------------------------------------
+    # PRESERVE ACCEPTED ENTRY MARGIN
+    # --------------------------------------------------------
+
+    raw_margin = candidate.get(
+        "entry_margin_usdt"
+    )
+
+    if raw_margin is None:
+
+        raw_margin = unit_9_result.get(
+            "entry_margin_usdt"
+        )
+
+    if raw_margin is None:
+
+        raw_margin = sizing.get(
+            "margin_allocation"
+        )
+
+    entry_margin = unit_10_decimal(
+
+        raw_margin,
+
+        "ACCEPTED ENTRY MARGIN"
+    )
+
+    # --------------------------------------------------------
+    # PRESERVE SELECTED LEVERAGE
+    # --------------------------------------------------------
+
+    raw_leverage = candidate.get(
+        "selected_leverage"
+    )
+
+    if raw_leverage is None:
+
+        raw_leverage = sizing.get(
+            "leverage_target"
+        )
+
+    leverage = unit_10_decimal(
+
+        raw_leverage,
+
+        "SELECTED LEVERAGE"
+    )
+
+    # --------------------------------------------------------
+    # ESSENTIAL IDENTITY CONSISTENCY
+    #
+    # COMPARE VALUES, NOT PYTHON OBJECT IDENTITY.
+    #
+    # SERIALIZED AND RESTORED DICTIONARIES
+    # REMAIN ACCEPTABLE.
+    # --------------------------------------------------------
+
+    expected_identity = {
+
+        "market_symbol":
+            market_symbol,
+
+        "order_symbol":
+            order_symbol,
+
+        "execution_environment":
+            environment,
+
+        "account_id":
+            account_id,
+
+        "direction":
+            direction,
+
+        "active_mode":
+            active_mode,
+    }
+
+    for source in (
+        plan,
+        candidate,
+        unit_9_result
+    ):
+
+        for key, expected in expected_identity.items():
+
+            actual = source.get(key)
+
+            if actual is None:
+
+                continue
+
+            if key != "account_id":
+
+                actual = str(
+                    actual
+                ).strip().upper()
+
+            if actual != expected:
+
+                raise ValueError(
+
+                    "CONFLICTING EXECUTION IDENTITY: "
+
+                    + key
+                )
+
+    # --------------------------------------------------------
+    # PRESERVE EXACT QUANTITY ACROSS HANDOVERS
+    #
+    # NO NEW SIZING CALCULATION.
+    # --------------------------------------------------------
+
+    for source in (
+        plan,
+        sizing,
+        candidate,
+        unit_9_result
+    ):
+
+        exact = source.get(
+            "quantity_exact"
+        )
+
+        if exact is None:
+
+            continue
+
+        if unit_10_decimal(
+
+            exact,
+
+            "HANDOVER QUANTITY"
+
+        ) != quantity:
+
+            raise ValueError(
+                "CONFLICTING EXACT EXECUTION QUANTITY"
+            )
+
+    return {
+
+        "trade_plan":
+            plan,
+
+        "execution_candidate":
+            candidate,
+
+        "position_sizing":
+            sizing,
+
+        "market_symbol":
+            market_symbol,
+
+        "order_symbol":
+            order_symbol,
+
+        "execution_environment":
+            environment,
+
+        "account_id":
+            account_id,
+
+        "direction":
+            direction,
+
+        "active_mode":
+            active_mode,
+
+        "quantity":
+            quantity,
+
+        "quantity_exact":
+            unit_10_exact(quantity),
+
+        "entry_margin_usdt":
+            unit_10_exact(entry_margin),
+
+        "selected_leverage":
+            leverage,
+
+        "entry_margin_source":
+
+            candidate.get(
+
+                "entry_margin_source",
+
+                "UNIT_8_ACCEPTED_CONFIGURATION"
+            ),
+
+        "leverage_source":
+
+            sizing.get(
+
+                "leverage_source",
+
+                "UNIT_8_SELECTED_LEVERAGE"
+            ),
+
+        "signal_created_at":
+
+            candidate.get(
+                "signal_created_at"
+            ),
+
+        "signal_expires_at":
+
+            candidate.get(
+                "signal_expires_at"
+            ),
+
+        "backup_policy":
+
+            candidate.get(
+                "backup_policy"
+            ),
+    }
+
+
+# ============================================================
+# 10.6 DYNAMIC EXECUTION INSTRUCTION
+#
+# INTERNAL INSTRUCTION ONLY.
+#
+# NOT A WEEX ORDER PAYLOAD.
+# NOT AN EXCHANGE ORDER.
+#
+# UNIT 11 BUILDS THE ACTUAL PAYLOAD.
+# UNIT 12 SUBMITS THE ACTUAL ORDER.
+# ============================================================
+
+def unit_10_build_instruction(
+    config,
+    execution
+):
+
+    exchange = config.get(
+        "exchange", {}
+    )
+
+    return {
+
+        "exchange":
+
+            exchange.get(
+                "name",
+                "WEEX"
+            ),
+
+        "api_version":
+
+            exchange.get(
+                "api_version",
+                "V3"
+            ),
+
+        "execution_environment":
+
+            execution[
+                "execution_environment"
+            ],
+
+        "account_id":
+
+            execution[
+                "account_id"
+            ],
+
+        "market_symbol":
+
+            execution[
+                "market_symbol"
+            ],
+
+        "order_symbol":
+
+            execution[
+                "order_symbol"
+            ],
+
+        "demo_order_symbol":
+
+            execution[
+                "order_symbol"
+            ],
+
+        "active_mode":
+
+            execution[
+                "active_mode"
+            ],
+
+        "direction":
+
+            execution[
+                "direction"
+            ],
+
+        "entry_type":
+            "E0",
+
+        "order_type":
+            "MARKET",
+
+        "position_action":
+            "OPEN",
+
+        "quantity":
+
+            float(
+                execution["quantity"]
+            ),
+
+        "quantity_exact":
+
+            execution[
+                "quantity_exact"
+            ],
+
+        "entry_margin_usdt":
+
+            execution[
+                "entry_margin_usdt"
+            ],
+
+        "entry_margin_source":
+
+            execution[
+                "entry_margin_source"
+            ],
+
+        "selected_leverage":
+
+            float(
+                execution[
+                    "selected_leverage"
+                ]
+            ),
+
+        "leverage_source":
+
+            execution[
+                "leverage_source"
+            ],
+
+        "trade_plan":
+
+            execution[
+                "trade_plan"
+            ],
+
+        "execution_candidate":
+
+            execution[
+                "execution_candidate"
+            ],
+
+        "position_sizing":
+
+            execution[
+                "position_sizing"
+            ],
+
+        "signal_created_at":
+
+            execution[
+                "signal_created_at"
+            ],
+
+        "signal_expires_at":
+
+            execution[
+                "signal_expires_at"
+            ],
+
+        "backup_policy":
+
+            execution[
+                "backup_policy"
+            ],
+
+        # ----------------------------------------------------
+        # EXECUTION RESPONSIBILITY
+        #
+        # THESE ARE DESCRIPTIVE.
+        #
+        # DO NOT REQUIRE UNIT 11 TO VERIFY
+        # THESE FLAGS BEFORE BUILDING PAYLOAD.
+        # ----------------------------------------------------
+
+        "anti_duplicate_required":
+            True,
+
+        "one_direction_only_required":
+            True,
+
+        "active_trade_mode_lock_required":
+            True,
+
+        "payload_creation_allowed":
+            True,
+
+        "submission_allowed":
+            False,
+
+        "payload_owner":
+            "UNIT_11",
+
+        "submission_owner":
+            "UNIT_12",
+
+        "read_only":
+            True,
+    }
+
+
+# ============================================================
+# 10.7 COMPLETE UNIT 10 CONTROLLER
+#
+# NO REPEATED STRATEGY QUALIFICATION.
+# NO REPEATED ENTRY MARGIN ACCEPTANCE.
+# NO REPEATED ACCOUNT VERIFICATION.
+# NO REPEATED LEVERAGE VERIFICATION.
+# NO REPEATED QUANTITY CALCULATION.
+# NO REPEATED EXPOSURE CHECK.
+# NO DEMO ONLY RESTRICTION.
+#
+# EXISTING POSITION MANAGEMENT REMAINS
+# INDEPENDENT OF THIS CONTROLLER.
+# ============================================================
+
+def fresh_reconstruction_unit_10(
+    config,
+    unit_9_result
+):
+
+    if not isinstance(
+        unit_9_result,
+        dict
+    ):
+
+        return unit_10_nonready(
+
+            unit_10_base_result(),
+
+            "UNIT_9_RESULT_UNAVAILABLE",
+
+            status="ERROR"
+        )
+
+    result = unit_10_base_result(
+        unit_9_result
+    )
+
+    # --------------------------------------------------------
+    # PRESERVE ORDINARY IDLE STATE
+    # --------------------------------------------------------
+
+    if unit_9_result.get(
+        "execution_ready"
+    ) is not True:
+
+        reason = (
+
+            unit_9_result.get("reason")
+
+            or unit_9_result.get("skip_reason")
+
+            or "NO_EXECUTION_CANDIDATE"
+        )
+
+        upstream_status = str(
+
+            unit_9_result.get(
+                "status",
+                "IDLE"
+            )
+
+        ).upper()
+
+        if upstream_status not in (
+
+            "IDLE",
+
+            "BLOCKED",
+
+            "ERROR"
+        ):
+
+            upstream_status = "IDLE"
+
+        return unit_10_nonready(
+
+            result,
+
+            reason,
+
+            status=upstream_status
+        )
+
+    # --------------------------------------------------------
+    # PREPARE EXECUTION INSTRUCTION
+    # --------------------------------------------------------
+
+    try:
+
+        execution = (
+            unit_10_extract_execution(
+                unit_9_result
+            )
+        )
+
+        instruction = (
+            unit_10_build_instruction(
+
+                config,
+
+                execution
+            )
+        )
+
+    except (
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        InvalidOperation,
+        OverflowError
+    ) as exc:
+
+        return unit_10_nonready(
+
+            result,
+
+            "EXECUTION_INSTRUCTION_ERROR: "
+
+            + str(exc),
+
+            status="ERROR"
+        )
+
+    # --------------------------------------------------------
+    # DYNAMIC EXECUTION ENVIRONMENT
+    # --------------------------------------------------------
+
+    environment = execution[
+        "execution_environment"
+    ]
+
+    demo_ready = environment == "DEMO"
+
+    cash_ready = environment == "CASH"
+
+    # --------------------------------------------------------
+    # COMPLETE UNIT 11 HANDOVER
+    #
+    # ONE AUTHORITATIVE EXECUTION INSTRUCTION.
+    #
+    # LEGACY DEMO FIELD RETAINED FOR
+    # DEMO COMPATIBILITY ONLY.
+    # --------------------------------------------------------
+
+    result.update({
+
+        "status":
+            "READY",
+
+        "reason":
+            "EXECUTION_INSTRUCTION_READY",
+
+        "skip_reason":
+            "NONE",
+
+        "active_mode":
+
+            execution[
+                "active_mode"
+            ],
+
+        "direction":
+
+            execution[
+                "direction"
+            ],
+
+        "market_symbol":
+
+            execution[
+                "market_symbol"
+            ],
+
+        "order_symbol":
+
+            execution[
+                "order_symbol"
+            ],
+
+        "demo_order_symbol":
+
+            execution[
+                "order_symbol"
+            ],
+
+        "execution_environment":
+            environment,
+
+        "account_id":
+
+            execution[
+                "account_id"
+            ],
+
+        "signal_qualified":
+
+            unit_9_result.get(
+                "signal_qualified",
+                False
+            ),
+
+        "entry_eligible":
+            True,
+
+        "execution_intent":
+            True,
+
+        "trade_plan_ready":
+            True,
+
+        "trade_plan":
+
+            execution[
+                "trade_plan"
+            ],
+
+        "execution_ready":
+            True,
+
+        "execution_candidate":
+
+            execution[
+                "execution_candidate"
+            ],
+
+        "execution_boundary_ready":
+            True,
+
+        "execution_instruction":
+            instruction,
+
+        "demo_boundary_ready":
+            demo_ready,
+
+        "cash_boundary_ready":
+            cash_ready,
+
+        "demo_submission_instruction":
+
+            instruction
+
+            if demo_ready
+
+            else None,
+
+        "cash_submission_instruction":
+
+            instruction
+
+            if cash_ready
+
+            else None,
+
+        "position_sizing":
+
+            execution[
+                "position_sizing"
+            ],
+
+        "quantity":
+
+            float(
+                execution["quantity"]
+            ),
+
+        "quantity_exact":
+
+            execution[
+                "quantity_exact"
+            ],
+
+        "entry_margin_usdt":
+
+            execution[
+                "entry_margin_usdt"
+            ],
+
+        "entry_margin_source":
+
+            execution[
+                "entry_margin_source"
+            ],
+
+        "selected_leverage":
+
+            float(
+                execution[
+                    "selected_leverage"
+                ]
+            ),
+
+        "leverage_source":
+
+            execution[
+                "leverage_source"
+            ],
+
+        "signal_created_at":
+
+            execution[
+                "signal_created_at"
+            ],
+
+        "signal_expires_at":
+
+            execution[
+                "signal_expires_at"
+            ],
+
+        "backup_policy":
+
+            execution[
+                "backup_policy"
+            ],
+
+        "order_payload_created":
+            False,
+
+        "demo_submission_requested":
+            False,
+
+        "real_submission_requested":
+            False,
+
+        "tp_execution_requested":
+            False,
+
+        "sl_execution_requested":
+            False,
+
+        "backup_execution_requested":
+            False,
+
+        "trade_authorized":
+            False,
+
+        "exchange_write":
+            False,
+
+        "read_only":
+            True,
+    })
+
+    return result
+
+
+# ============================================================
+# 10.8 OPTIONAL UNIT 10 REPORT
+#
+# NO TELEGRAM MESSAGE.
+# NO DATABASE MUTATION.
+# NO NETWORK REQUEST.
+# NO ORDER SUBMISSION.
+# ============================================================
+
+def unit_10_report(result):
+
+    log("=" * 72)
+
+    log(
+        "UNIT 10 V4 DYNAMIC EXECUTION INSTRUCTION"
+    )
+
+    fields = (
+
+        (
+            "MARKET SYMBOL",
+            "market_symbol"
+        ),
+
+        (
+            "ORDER SYMBOL",
+            "order_symbol"
+        ),
+
+        (
+            "EXECUTION ENVIRONMENT",
+            "execution_environment"
+        ),
+
+        (
+            "ACTIVE MODE",
+            "active_mode"
+        ),
+
+        (
+            "DIRECTION",
+            "direction"
+        ),
+
+        (
+            "ENTRY MARGIN PRESERVED",
+            "entry_margin_usdt"
+        ),
+
+        (
+            "ENTRY MARGIN SOURCE",
+            "entry_margin_source"
+        ),
+
+        (
+            "LEVERAGE PRESERVED",
+            "selected_leverage"
+        ),
+
+        (
+            "QUANTITY PRESERVED",
+            "quantity_exact"
+        ),
+
+        (
+            "EXECUTION READY",
+            "execution_ready"
+        ),
+
+        (
+            "EXECUTION BOUNDARY READY",
+            "execution_boundary_ready"
+        ),
+
+        (
+            "DEMO BOUNDARY READY",
+            "demo_boundary_ready"
+        ),
+
+        (
+            "CASH BOUNDARY READY",
+            "cash_boundary_ready"
+        ),
+
+        (
+            "STATUS",
+            "status"
+        ),
+
+        (
+            "REASON",
+            "reason"
+        ),
+    )
+
+    for label, key in fields:
+
+        log(
+
+            "UNIT 10 "
+
+            + label
+
+            + " = "
+
+            + str(
+                result.get(key)
+            )
+        )
+
+    log(
+        "UNIT 10 QUANTITY RECALCULATED = FALSE"
+    )
+
+    log(
+        "UNIT 10 LEVERAGE RECALCULATED = FALSE"
+    )
+
+    log(
+        "UNIT 10 ORDER PAYLOAD CREATED = FALSE"
+    )
+
+    log(
+        "UNIT 10 EXCHANGE WRITE = FALSE"
+    )
+
+    log("=" * 72)
+
+
+# ============================================================
+# 10.9 CONTINUOUS SCAN ADAPTER
+#
+# ORIGINAL CALLABLE NAME PRESERVED.
+#
+# NO STARTUP EXECUTION.
+# NO INDEPENDENT TRADING LOOP.
+# NO STALE UPSTREAM GLOBAL DEPENDENCY.
+# ============================================================
+
+def fresh_unit_10_hybrid_adapter(
+    execution_config,
+    unit_9_result,
+    report=False
+):
+
+    global UNIT_10_LAST_RESULT
+
+    result = fresh_reconstruction_unit_10(
+
+        execution_config,
+
+        unit_9_result
+    )
+
+    UNIT_10_LAST_RESULT = result
+
+    if report:
+
+        unit_10_report(
+            result
+        )
+
+    return result
+
+
+# ============================================================
+# 10.10 OPTIONAL UNIT 11 INSTRUCTION ACCESSOR
+#
+# NO NETWORK REQUEST.
+# NO ADDITIONAL QUALIFICATION.
+# ============================================================
+
+def unit_10_execution_handover(
+    result
+):
+
+    return {
+
+        "execution_ready":
+
+            result.get(
+                "execution_ready",
+                False
+            ),
+
+        "execution_instruction":
+
+            result.get(
+                "execution_instruction"
+            ),
+
+        "execution_environment":
+
+            result.get(
+                "execution_environment"
+            ),
+
+        "reason":
+
+            result.get(
+                "reason"
+            ),
+    }
+
+
+# ============================================================
+# 10.11 OPTIONAL LOCAL FUNCTIONAL TEST
+#
+# NO EXCHANGE CONNECTION.
+# NO SQLITE MUTATION.
+# NO RENDER MODIFICATION.
+# NO ACTUAL DEMO OR CASH ORDER.
+#
+# NOT A STARTUP REQUIREMENT.
+# ============================================================
+
+def unit_10_local_test():
+
+    tests = {}
+
+    config = {
+
+        "exchange": {
+
+            "name":
+                "WEEX",
+
+            "api_version":
+                "V3",
+        }
+    }
+
+    # --------------------------------------------------------
+    # TEST 1: ORDINARY IDLE
+    # --------------------------------------------------------
+
+    idle = fresh_reconstruction_unit_10(
+
+        config,
+
+        {
+
+            "status":
+                "IDLE",
+
+            "execution_ready":
+                False,
+
+            "reason":
+                "NO_ENTRY_CANDIDATE",
+        }
+    )
+
+    tests["NORMAL_IDLE"] = (
+
+        idle["status"] == "IDLE"
+
+        and not idle["execution_ready"]
+
+        and idle["execution_instruction"] is None
+    )
+
+    # --------------------------------------------------------
+    # TEST 2: DYNAMIC DEMO INSTRUCTION
+    # --------------------------------------------------------
+
+    sizing = {
+
+        "margin_allocation":
+            8,
+
+        "quantity_exact":
+            "12",
+
+        "leverage_target":
+            5,
+
+        "leverage_source":
+            "RENDER_CONFIGURATION",
+    }
+
+    plan = {
+
+        "market_symbol":
+            "NEARUSDT",
+
+        "order_symbol":
+            "NEARSUSDT",
+
+        "execution_environment":
+            "DEMO",
+
+        "account_id":
+            "LOCAL_DEMO_TEST",
+
+        "active_mode":
+            "STRUCTURE",
+
+        "direction":
+            "SHORT",
+
+        "quantity_exact":
+            "12",
+
+        "position_sizing":
+            sizing,
+    }
+
+    candidate = {
+
+        **plan,
+
+        "entry_margin_usdt":
+            "8",
+
+        "selected_leverage":
+            5,
+
+        "trade_plan":
+            plan,
+
+        "backup_policy": {
+
+            "max_backups":
+                5,
+
+            "independent_tp1_tp2_tp3":
+                True,
+        }
+    }
+
+    upstream = {
+
+        "status":
+            "READY",
+
+        "signal_qualified":
+            True,
+
+        "execution_ready":
+            True,
+
+        "trade_plan":
+            plan,
+
+        "execution_candidate":
+            candidate,
+    }
+
+    demo = fresh_reconstruction_unit_10(
+
+        config,
+
+        upstream
+    )
+
+    tests["DEMO_INSTRUCTION"] = (
+
+        demo["execution_ready"]
+
+        and demo["demo_boundary_ready"]
+
+        and not demo["cash_boundary_ready"]
+    )
+
+    tests["DYNAMIC_MARKET_SYMBOL"] = (
+
+        demo["market_symbol"]
+        == "NEARUSDT"
+    )
+
+    tests["DYNAMIC_ORDER_SYMBOL"] = (
+
+        demo["order_symbol"]
+        == "NEARSUSDT"
+    )
+
+    tests["QUANTITY_PRESERVED"] = (
+
+        demo["quantity_exact"]
+        == "12"
+    )
+
+    tests["ENTRY_MARGIN_PRESERVED"] = (
+
+        demo["entry_margin_usdt"]
+        == "8"
+    )
+
+    tests["LEVERAGE_PRESERVED"] = (
+
+        demo["selected_leverage"]
+        == 5
+    )
+
+    # --------------------------------------------------------
+    # TEST 3: DYNAMIC CASH INSTRUCTION
+    #
+    # LOCAL TEST DATA ONLY.
+    # --------------------------------------------------------
+
+    cash_plan = {
+
+        **plan,
+
+        "market_symbol":
+            "LINKUSDT",
+
+        "order_symbol":
+            "LINKUSDT",
+
+        "execution_environment":
+            "CASH",
+
+        "account_id":
+            "LOCAL_CASH_TEST",
+    }
+
+    cash_candidate = {
+
+        **candidate,
+
+        **cash_plan,
+
+        "trade_plan":
+            cash_plan,
+    }
+
+    cash = fresh_reconstruction_unit_10(
+
+        config,
+
+        {
+
+            "status":
+                "READY",
+
+            "signal_qualified":
+                True,
+
+            "execution_ready":
+                True,
+
+            "trade_plan":
+                cash_plan,
+
+            "execution_candidate":
+                cash_candidate,
+        }
+    )
+
+    tests["CASH_INSTRUCTION"] = (
+
+        cash["execution_ready"]
+
+        and cash["cash_boundary_ready"]
+
+        and not cash["demo_boundary_ready"]
+
+        and cash["order_symbol"]
+        == "LINKUSDT"
+
+        and cash["execution_environment"]
+        == "CASH"
+    )
+
+    # --------------------------------------------------------
+    # TEST 4: FRACTIONAL QUANTITY PRESERVATION
+    # --------------------------------------------------------
+
+    fractional_sizing = {
+
+        **sizing,
+
+        "quantity_exact":
+            "6.5",
+    }
+
+    fractional_plan = {
+
+        **plan,
+
+        "quantity_exact":
+            "6.5",
+
+        "position_sizing":
+            fractional_sizing,
+    }
+
+    fractional_candidate = {
+
+        **candidate,
+
+        **fractional_plan,
+
+        "trade_plan":
+            fractional_plan,
+    }
+
+    fractional = (
+        fresh_reconstruction_unit_10(
+
+            config,
+
+            {
+
+                "execution_ready":
+                    True,
+
+                "trade_plan":
+                    fractional_plan,
+
+                "execution_candidate":
+                    fractional_candidate,
+            }
+        )
+    )
+
+    tests["FRACTIONAL_QUANTITY"] = (
+
+        fractional["execution_ready"]
+
+        and fractional["quantity_exact"]
+        == "6.5"
+    )
+
+    # --------------------------------------------------------
+    # TEST 5: CONFLICTING EXECUTION IDENTITY
+    # --------------------------------------------------------
+
+    conflicting = (
+        fresh_reconstruction_unit_10(
+
+            config,
+
+            {
+
+                **upstream,
+
+                "execution_candidate": {
+
+                    **candidate,
+
+                    "order_symbol":
+                        "LINKSUSDT",
+                }
+            }
+        )
+    )
+
+    tests["CONFLICTING_SYMBOL_REJECTED"] = (
+
+        conflicting["status"] == "ERROR"
+
+        and not conflicting["execution_ready"]
+    )
+
+    # --------------------------------------------------------
+    # TEST 6: EXISTING POSITION MANAGEMENT
+    # --------------------------------------------------------
+
+    management = {
+
+        "management_required":
+            True,
+
+        "open_position_count":
+            1,
+    }
+
+    occupied = (
+        fresh_reconstruction_unit_10(
+
+            config,
+
+            {
+
+                "status":
+                    "IDLE",
+
+                "execution_ready":
+                    False,
+
+                "reason":
+                    "EXISTING_POSITION",
+
+                "management_handover":
+                    management,
+            }
+        )
+    )
+
+    tests["MANAGEMENT_INDEPENDENCE"] = (
+
+        not occupied["execution_ready"]
+
+        and occupied["management_handover"]
+        is management
+    )
+
+    # --------------------------------------------------------
+    # TEST 7: NO EXCHANGE MUTATION
+    # --------------------------------------------------------
+
+    tests["NO_EXCHANGE_WRITE"] = all(
+
+        item["exchange_write"] is False
+
+        and item["order_payload_created"] is False
+
+        for item in (
+
+            idle,
+
+            demo,
+
+            cash,
+
+            fractional,
+
+            conflicting,
+
+            occupied
+        )
+    )
+
+    return {
+
+        "tests":
+            tests,
+
+        "passed":
+
+            sum(
+
+                bool(value)
+
+                for value in tests.values()
+            ),
+
+        "total":
+            len(tests),
+
+        "all_pass":
+            all(tests.values()),
+
+        "network_used":
+            False,
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# END COMPLETE UNIT 10 V4
+#
+# ORIGINAL EXECUTION INSTRUCTION FUNCTIONALITY.
+#
+# ORIGINAL 19-FIELD OUTPUT CONTRACT EXTENDED.
+#
+# DYNAMIC MARKET SYMBOL.
+# DYNAMIC ORDER SYMBOL.
+# DYNAMIC EXECUTION ENVIRONMENT.
+#
+# EXACT QUANTITY PRESERVATION.
+# ACCEPTED ENTRY MARGIN PRESERVATION.
+# SELECTED LEVERAGE PRESERVATION.
+#
+# NO HARDCODED BTC DEPENDENCY.
+# NO DEMO ONLY RESTRICTION.
+# NO MANDATORY UNIT VERSION CHECK.
+# NO REPEATED CONFIGURATION VERIFICATION.
+# NO REPEATED STRATEGY QUALIFICATION.
+# NO REPEATED POSITION SIZING.
+# NO STARTUP EXECUTION.
+# NO ORDER PAYLOAD.
+# NO EXCHANGE WRITE.
+#
+# UNIT 11 STARTS AT ZERO INDENTATION.
+# ============================================================
+
+
