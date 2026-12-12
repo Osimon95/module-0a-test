@@ -14403,7 +14403,7 @@ def unit_8_normalize_position(
         "POSITION ENTRY PRICE"
     )
 
-        leverage = unit_8_position_number(
+    leverage = unit_8_position_number(
 
         position,
 
