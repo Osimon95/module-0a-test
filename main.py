@@ -964,3 +964,1003 @@ def unit_2_backup_configuration(
 # END UNIT 2 V10 - PART 1
 # PART 2 CONTINUES IMMEDIATELY BELOW
 # ============================================================
+
+
+# ============================================================
+# COMPLETE UNIT 2 V10
+# PART 2 OF 2
+# CENTRAL STRATEGY CONFIGURATION
+# BASELINE: ORIGINAL 37278-LINE WORKING MODEL
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# UNIT 2.18 - DYNAMIC ATR HEDGE CONFIGURATION
+# ============================================================
+
+def unit_2_hedge_configuration():
+
+    return {
+
+        "hedge_enabled": True,
+
+        "hedge_mode":
+            "REVERSIBLE_ATR_TWO_STAGE",
+
+        "hedge_atr_period": 14,
+
+        "hedge_dynamic_atr": True,
+
+        "hedge_h1_atr_multiplier": 1.0,
+
+        "hedge_h2_atr_multiplier": 2.0,
+
+        "recovery_r1_atr_multiplier": 1.0,
+
+        "recovery_r2_atr_multiplier": 2.0,
+
+        "hedge_trigger_reference":
+            "ORIGINAL_ENTRY_PRICE",
+
+        "recovery_trigger_reference":
+            "ADVERSE_PEAK_PRICE",
+
+        "hedge_h1_quantity_percent": 50.0,
+
+        "hedge_h2_quantity_percent": 50.0,
+
+        "hedge_combined_execution": True,
+
+        "recovery_combined_execution": True,
+
+        "hedge_execute_beyond_threshold": True,
+
+        "recovery_execute_beyond_threshold": True,
+
+        "recovery_r1_before_h2": True,
+
+        "hedge_independent_opposite_open": True,
+
+        "hedge_progressive_funding": True,
+
+        "hedge_full_reservation_required": False,
+
+        "hedge_after_tp1": False,
+
+        "hedge_after_backup": False,
+
+        "backup_after": "R2",
+
+        "fixed_stop_loss_enabled": False,
+    }
+
+
+# ============================================================
+# UNIT 2.19 - ORIGINAL HYBRID QUALIFICATION CONTRACT
+# ============================================================
+
+def unit_2_qualification_configuration():
+
+    return {
+
+        "common": {
+
+            "mode_priority": (
+                "BREAKOUT",
+                "STRUCTURE",
+                "SCALP"
+            ),
+
+            "direction_votes_required": 2,
+
+            "direction_votes_total": 3,
+
+            "use_closed_candles": True,
+
+            "protect_developing_candidates": True,
+
+            "arbitrate_before_scalp": True,
+
+            "scalp_requires_higher_modes_clear": True,
+
+            "signal_expiry_seconds": 120,
+
+            "candidate_expiry_seconds": 120,
+
+            "spike_count_rejection_above": 2,
+
+            "reject_late_impulse_entry": True,
+        },
+
+        "breakout": {
+
+            "enabled": True,
+
+            "priority": 1,
+
+            "early_detection_enabled": True,
+
+            "developing_candidate_enabled": True,
+
+            "support_resistance_lookback": 20,
+
+            "developing_proximity_atr": 0.50,
+
+            "confirmation_distance_atr": 0.10,
+
+            "direction_votes_required": 2,
+
+            "momentum_lookback_fast": 5,
+
+            "momentum_lookback_slow": 15,
+
+            "require_momentum_confirmation": True,
+
+            "require_direction_agreement": True,
+
+            "require_ema_crossover": False,
+
+            "retest_mandatory": False,
+
+            "allow_preconfirmation": True,
+
+            "minimum_atr_percent": 0.0,
+
+            "max_price_extension_atr": 3.0,
+
+            "spike_rejection_enabled": True,
+
+            "max_spike_count": 2,
+
+            "false_breakout_rejection": True,
+
+            "volume_confirmation_enabled": False,
+
+            "minimum_volume_ratio": 1.20,
+
+            "candidate_expiry_seconds": 120,
+        },
+
+        "structure": {
+
+            "enabled": True,
+
+            "priority": 2,
+
+            "early_detection_enabled": True,
+
+            "developing_candidate_enabled": True,
+
+            "ema_fast_period": 19,
+
+            "ema_middle_period": 50,
+
+            "ema_slow_period": 200,
+
+            "direction_votes_required": 2,
+
+            "momentum_lookback_minutes": 15,
+
+            "require_direction_agreement": True,
+
+            "require_ema_crossover": False,
+
+            "allow_pullback_entry": True,
+
+            "allow_continuation_entry": True,
+
+            "pullback_tolerance_atr": 0.75,
+
+            "max_price_extension_atr": 2.0,
+
+            "minimum_ema_separation_percent": 0.0,
+
+            "retest_mandatory": False,
+
+            "reject_trend_exhaustion": True,
+
+            "candidate_expiry_seconds": 120,
+        },
+
+        "scalp": {
+
+            "enabled": True,
+
+            "priority": 3,
+
+            "sideways_preferred": True,
+
+            "require_sideways_market": True,
+
+            "protect_developing_higher_modes": True,
+
+            "quality_threshold": 70.0,
+
+            "price_action_weight_percent": 50.0,
+
+            "other_factors_weight_percent": 50.0,
+
+            "direction_votes_required": 2,
+
+            "direction_votes_total": 3,
+
+            "max_ema_extension_clusters": 1.5,
+
+            "max_spike_count": 2,
+
+            "reject_late_impulse": True,
+
+            "early_entry_enabled": True,
+
+            "ema_compression_atr_max": 0.70,
+
+            "range20_atr_max": 8.0,
+
+            "momentum15_atr_multiplier_max": 1.5,
+
+            "fee_aware_enabled": True,
+
+            "estimated_taker_fee_percent": 0.08,
+
+            "estimated_slippage_percent": 0.0,
+
+            "include_entry_fee": True,
+
+            "include_exit_fee": True,
+
+            "minimum_fee_coverage_multiplier": 2.0,
+
+            "require_positive_estimated_net": True,
+
+            "minimum_net_roi_percent": 2.0,
+        },
+    }
+
+
+# ============================================================
+# UNIT 2.20 - TAKE PROFIT CONFIGURATION
+# ============================================================
+
+def unit_2_take_profit_configuration():
+
+    allocation_parts = unit_2_tp_allocation()
+
+    tp1_roi, tp2_roi = (
+        unit_2_accepted_tp_roi()
+    )
+
+    return {
+
+        "tp1_allocation_percent": float(
+            allocation_parts["TP1"]
+        ),
+
+        "tp2_allocation_percent": float(
+            allocation_parts["TP2"]
+        ),
+
+        "tp3_allocation_percent": float(
+            allocation_parts["TP3"]
+        ),
+
+        "tp1_net_roi_floor_percent": float(
+            tp1_roi
+        ),
+
+        "tp2_net_roi_floor_percent": float(
+            tp2_roi
+        ),
+
+        "tp1_tp2_min_roi_separation_percent": float(
+            tp2_roi - tp1_roi
+        ),
+
+        "requested_tp_net_roi_floor_percent":
+            unit_2_requested_tp_roi(),
+
+        "tp3_trailing_reference_percent": 0.20,
+
+        "tp3_trailing_min_percent": 0.10,
+
+        "tp3_trailing_max_percent": 0.40,
+
+        "tp1_dynamic_break_even_enabled": True,
+
+        "tp3_trailing_enabled": True,
+
+        "tp3_trailing_after": "TP2",
+
+        "tp1_isolate_confirmed_profit": True,
+
+        "tp2_isolate_confirmed_profit": True,
+
+        "independent_position_tp": True,
+
+        "independent_e0_tp": True,
+
+        "independent_backup_tp": True,
+
+        "independent_tp3_executor": True,
+
+        "tp_management_independent_of_bot_mode":
+            True,
+
+        "futures_taker_fee_percent": 0.08,
+
+        "estimated_round_trip_fee_percent": 0.16,
+    }
+
+
+# ============================================================
+# UNIT 2.21 - EXCHANGE CONFIGURATION
+# ============================================================
+
+def unit_2_exchange_configuration(
+    controls=None
+):
+
+    if controls is None:
+
+        controls = read_render_controls()
+
+    active_pair = unit_2_active_symbol_pair()
+
+    market_symbol = active_pair[
+        "market_symbol"
+    ]
+
+    requested_market = (
+        unit_2_requested_market_symbol()
+    )
+
+    demo_symbol = universal_symbol_selector(
+        market_symbol,
+        True
+    )
+
+    order_symbol = universal_symbol_selector(
+        market_symbol,
+        controls["DEMO_ENABLED"]
+    )
+
+    requested_demo = universal_symbol_selector(
+        requested_market,
+        True
+    )
+
+    requested_order = universal_symbol_selector(
+        requested_market,
+        controls["DEMO_ENABLED"]
+    )
+
+    environment = execution_environment(
+        controls
+    )
+
+    return {
+
+        "name": "WEEX",
+
+        "api_version": "V3",
+
+        "contract_base_url":
+            "https://api-contract.weex.com",
+
+        "market_symbol": market_symbol,
+
+        "active_market_symbol": market_symbol,
+
+        "demo_order_symbol": demo_symbol,
+
+        "order_symbol": order_symbol,
+
+        "active_order_symbol": order_symbol,
+
+        "requested_market_symbol":
+            requested_market,
+
+        "requested_demo_symbol":
+            requested_demo,
+
+        "requested_order_symbol":
+            requested_order,
+
+        "active_symbol_source":
+            active_pair["source"],
+
+        "symbol_switch_deferred_until_flat":
+            True,
+
+        "symbol_switch_requested": (
+            requested_market != market_symbol
+        ),
+
+        "execution_environment":
+            environment,
+
+        "cash_enabled":
+            controls["CASH_ENABLED"],
+
+        "demo_enabled":
+            controls["DEMO_ENABLED"],
+
+        "demo_api_credentials_enabled":
+            controls[
+                "DEMO_API_CREDENTIALS_ENABLED"
+            ],
+
+        "long_leverage": float(
+            render_leverage("LONG")
+        ),
+
+        "short_leverage": float(
+            render_leverage("SHORT")
+        ),
+
+        "leverage_source":
+            "FIXED_RENDER",
+    }
+
+
+# ============================================================
+# UNIT 2.22 - CENTRAL STRATEGY CONFIGURATION
+# ============================================================
+
+def unit_2_strategy_configuration(
+    controls=None
+):
+
+    if controls is None:
+
+        controls = read_render_controls()
+
+    requested_margin = (
+        unit_2_requested_entry_margin()
+    )
+
+    strategy = {
+
+        "initial_fixed_usdt": float(
+            requested_margin
+        ),
+
+        "requested_initial_entry_margin_usdt":
+            float(requested_margin),
+
+        "initial_entry_margin_source":
+            "INITIAL_ENTRY_MARGIN_USDT",
+
+        "initial_entry_margin_status":
+            "PENDING_UNIT_8_ACCEPTANCE",
+
+        "signal_expiry_seconds": 120,
+
+        "loss_cooldown_seconds": 300,
+
+        "one_direction_only": True,
+
+        "anti_duplicate_orders": True,
+
+        "active_trade_mode_lock": True,
+
+        "exclusive_mode": True,
+
+        "mode_confirmations_required": 3,
+
+        "signal_fee_coverage_enabled":
+            controls[
+                "SIGNAL_FEE_COVERAGE_ENABLED"
+            ],
+
+        "backup_execution_enabled":
+            controls[
+                "BACKUP_EXECUTION_ENABLED"
+            ],
+
+        "bot_mode":
+            controls["BOT_MODE"],
+
+        "new_automated_entry_enabled":
+            new_entry_allowed(controls),
+
+        "independent_e0_position": True,
+
+        "independent_backup_positions": True,
+
+        "independent_active_position_selection":
+            True,
+
+        "position_management_independent_of_bot_mode":
+            True,
+
+        "reporting_independent_of_bot_mode":
+            True,
+    }
+
+    strategy.update(
+        unit_2_backup_configuration(
+            controls
+        )
+    )
+
+    strategy.update(
+        unit_2_take_profit_configuration()
+    )
+
+    strategy.update(
+        unit_2_hedge_configuration()
+    )
+
+    return strategy
+
+
+# ============================================================
+# UNIT 2.23 - REPORTING CONFIGURATION
+# ============================================================
+
+def unit_2_reporting_configuration(
+    controls=None
+):
+
+    if controls is None:
+
+        controls = read_render_controls()
+
+    return {
+
+        "enabled":
+            controls["UNIT15_ENABLED"],
+
+        "scheduled_reporting_enabled":
+            controls["UNIT15_8H_ENABLED"],
+
+        "on_demand_reporting_enabled":
+            controls[
+                "UNIT15_ON_DEMAND_ENABLED"
+            ],
+
+        "startup_notification_enabled":
+            controls[
+                "UNIT15_STARTUP_NOTIFY"
+            ],
+
+        "report_hours_wat": (
+            5,
+            13,
+            21
+        ),
+
+        "timezone": "WAT",
+
+        "timezone_offset_hours": 1,
+
+        "commands": (
+            "/report",
+            "/report1h",
+            "/report8h",
+            "/report24h"
+        ),
+
+        "sqlite_reporting_enabled": True,
+
+        "independent_of_bot_mode": True,
+
+        "duplicate_startup_notification":
+            False,
+    }
+
+
+# ============================================================
+# UNIT 2.24 - CONTINUOUS SCAN CONFIGURATION
+# ============================================================
+
+def unit_2_scan_configuration(
+    controls=None
+):
+
+    if controls is None:
+
+        controls = read_render_controls()
+
+    return {
+
+        "interval_seconds":
+            controls["SCAN_INTERVAL_SECONDS"],
+
+        "continuous_market_scan": True,
+
+        "manage_new_positions": True,
+
+        "manage_existing_positions": True,
+
+        "manage_e0": True,
+
+        "manage_backups": True,
+
+        "manage_take_profits": True,
+
+        "manage_hedges": True,
+
+        "manage_recoveries": True,
+
+        "manage_break_even": True,
+
+        "manage_trailing_profit": True,
+
+        "continue_when_bot_paused": True,
+
+        "reporting_independent": True,
+
+        "new_entry_enabled":
+            new_entry_allowed(controls),
+    }
+
+
+# ============================================================
+# UNIT 2.25 - MANUAL DEMO CONTROLLER CONFIGURATION
+# ============================================================
+
+def unit_2_manual_configuration(
+    controls=None
+):
+
+    if controls is None:
+
+        controls = read_render_controls()
+
+    return {
+
+        "command":
+            controls["DEMO_POSITION_CONTROL"],
+
+        "armed": (
+            controls["DEMO_CONTROL_ARM"]
+            == "YES"
+        ),
+
+        "command_id":
+            controls["DEMO_CONTROL_COMMAND_ID"],
+
+        "margin_usdt":
+            controls["DEMO_CONTROL_MARGIN_USDT"],
+
+        "quantity":
+            controls["DEMO_CONTROL_QUANTITY"],
+
+        "independent_of_bot_mode": True,
+
+        "demo_only": True,
+    }
+
+
+# ============================================================
+# UNIT 2.26 - CONFIGURATION PUBLICATION
+# ============================================================
+
+def fresh_reconstruction_unit_2():
+
+    global UNIT_2_LAST_CONFIGURATION
+
+    global FRESH_RECONSTRUCTION_CONFIG
+
+    controls = read_render_controls()
+
+    exchange = unit_2_exchange_configuration(
+        controls
+    )
+
+    strategy = unit_2_strategy_configuration(
+        controls
+    )
+
+    qualification = (
+        unit_2_qualification_configuration()
+    )
+
+    qualification["scalp"]["fee_aware_enabled"] = (
+        controls["SIGNAL_FEE_COVERAGE_ENABLED"]
+    )
+
+    environment = execution_environment(
+        controls
+    )
+
+    # --------------------------------------------------------
+    # Preserve the original configuration contract.
+    #
+    # No fabricated quantity or price precision.
+    # Actual specifications belong to Unit 8.
+    # --------------------------------------------------------
+
+    market_precision = {
+
+        "quantity_step": None,
+
+        "minimum_quantity": None,
+
+        "price_step": None,
+
+        "contract_multiplier": None,
+
+        "symbol_specifications_confirmed": False,
+    }
+
+    # --------------------------------------------------------
+    # Retain local Unit 2 capability information.
+    #
+    # These values describe Unit 2 only.
+    # They must not act as downstream execution gates.
+    # --------------------------------------------------------
+
+    safety = {
+
+        "public_market_data_read_enabled": True,
+
+        "demo_account_balance_read_enabled": True,
+
+        "authenticated_api_enabled": False,
+
+        "account_access_enabled": False,
+
+        "position_access_enabled": False,
+
+        "order_endpoint_access_enabled": False,
+
+        "demo_order_submission_enabled": False,
+
+        "real_order_submission_enabled": False,
+
+        "exchange_mutation_enabled": False,
+
+        "leverage_mutation_enabled": False,
+
+        "margin_mode_mutation_enabled": False,
+
+        "position_mode_mutation_enabled": False,
+    }
+
+    config = {
+
+        "version": UNIT_2_VERSION,
+
+        "exchange": exchange,
+
+        "controls": controls,
+
+        "execution_environment": environment,
+
+        "market_symbol":
+            exchange["market_symbol"],
+
+        "active_market_symbol":
+            exchange["market_symbol"],
+
+        "demo_order_symbol":
+            exchange["demo_order_symbol"],
+
+        "order_symbol":
+            exchange["order_symbol"],
+
+        "active_order_symbol":
+            exchange["order_symbol"],
+
+        "requested_market_symbol":
+            exchange["requested_market_symbol"],
+
+        "requested_order_symbol":
+            exchange["requested_order_symbol"],
+
+        "bot_mode":
+            controls["BOT_MODE"],
+
+        "cash_enabled":
+            controls["CASH_ENABLED"],
+
+        "demo_enabled":
+            controls["DEMO_ENABLED"],
+
+        "demo_api_credentials_enabled":
+            controls[
+                "DEMO_API_CREDENTIALS_ENABLED"
+            ],
+
+        "safety": safety,
+
+        "strategy": strategy,
+
+        "market_precision": market_precision,
+
+        "qualification": qualification,
+
+        "reporting":
+            unit_2_reporting_configuration(
+                controls
+            ),
+
+        "scan":
+            unit_2_scan_configuration(
+                controls
+            ),
+
+        "manual_demo_controller":
+            unit_2_manual_configuration(
+                controls
+            ),
+    }
+
+    # --------------------------------------------------------
+    # Publish current configuration.
+    #
+    # No dependency on Unit 1 readiness flag.
+    # No mandatory DEMO environment assertion.
+    # No exchange request.
+    # --------------------------------------------------------
+
+    FRESH_RECONSTRUCTION_CONFIG = config
+
+    UNIT_2_LAST_CONFIGURATION = config
+
+    # --------------------------------------------------------
+    # Log configuration changes only.
+    # --------------------------------------------------------
+
+    unit_2_log_change(
+        "VERSION",
+        UNIT_2_VERSION
+    )
+
+    unit_2_log_change(
+        "EXECUTION ENVIRONMENT",
+        environment
+    )
+
+    unit_2_log_change(
+        "CASH ENABLED",
+        controls["CASH_ENABLED"]
+    )
+
+    unit_2_log_change(
+        "DEMO SYMBOL ENABLED",
+        controls["DEMO_ENABLED"]
+    )
+
+    unit_2_log_change(
+        "DEMO API CREDENTIALS ENABLED",
+        controls[
+            "DEMO_API_CREDENTIALS_ENABLED"
+        ]
+    )
+
+    unit_2_log_change(
+        "BOT MODE",
+        controls["BOT_MODE"]
+    )
+
+    unit_2_log_change(
+        "ACTIVE MARKET SYMBOL",
+        exchange["market_symbol"]
+    )
+
+    unit_2_log_change(
+        "ACTIVE ORDER SYMBOL",
+        exchange["order_symbol"]
+    )
+
+    unit_2_log_change(
+        "DEMO CANDIDATE SYMBOL",
+        exchange["demo_order_symbol"]
+    )
+
+    unit_2_log_change(
+        "REQUESTED MARKET SYMBOL",
+        exchange["requested_market_symbol"]
+    )
+
+    unit_2_log_change(
+        "LONG LEVERAGE",
+        exchange["long_leverage"]
+    )
+
+    unit_2_log_change(
+        "SHORT LEVERAGE",
+        exchange["short_leverage"]
+    )
+
+    unit_2_log_change(
+        "REQUESTED E0 MARGIN",
+        strategy[
+            "requested_initial_entry_margin_usdt"
+        ]
+    )
+
+    unit_2_log_change(
+        "TP ALLOCATION",
+        (
+            strategy["tp1_allocation_percent"],
+            strategy["tp2_allocation_percent"],
+            strategy["tp3_allocation_percent"]
+        )
+    )
+
+    unit_2_log_change(
+        "ACCEPTED TP NET ROI FLOORS",
+        (
+            strategy["tp1_net_roi_floor_percent"],
+            strategy["tp2_net_roi_floor_percent"]
+        )
+    )
+
+    unit_2_log_change(
+        "FEE COVERAGE ENABLED",
+        strategy["signal_fee_coverage_enabled"]
+    )
+
+    unit_2_log_change(
+        "BACKUP EXECUTION ENABLED",
+        strategy["backup_execution_enabled"]
+    )
+
+    unit_2_log_change(
+        "BACKUP MARGIN PERCENT",
+        strategy["backup_margin_percent"]
+    )
+
+    unit_2_log_change(
+        "BACKUP BUFFER PERCENT",
+        strategy["backup_buffer_percent"]
+    )
+
+    unit_2_log_change(
+        "EXPOSURE CAP PERCENT",
+        strategy["exposure_cap_percent"]
+    )
+
+    unit_2_log_change(
+        "HEDGE ATR MULTIPLIERS",
+        (
+            strategy["hedge_h1_atr_multiplier"],
+            strategy["hedge_h2_atr_multiplier"]
+        )
+    )
+
+    unit_2_log_change(
+        "RECOVERY ATR MULTIPLIERS",
+        (
+            strategy["recovery_r1_atr_multiplier"],
+            strategy["recovery_r2_atr_multiplier"]
+        )
+    )
+
+    unit_2_log_change(
+        "BACKUP AFTER",
+        strategy["backup_after"]
+    )
+
+    unit_2_log_change(
+        "REPORTING ENABLED",
+        config["reporting"]["enabled"]
+    )
+
+    unit_2_log_change(
+        "CONFIGURATION READY",
+        environment
+    )
+
+    return config
+
+
+# ============================================================
+# UNIT 2.27 - INITIAL CONFIGURATION
+# ============================================================
+
+FRESH_RECONSTRUCTION_CONFIG = (
+    fresh_reconstruction_unit_2()
+)
+
+
+# ============================================================
+# END COMPLETE UNIT 2 V10
+# UNIT 3 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
