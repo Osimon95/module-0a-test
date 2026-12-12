@@ -75878,3 +75878,1961 @@ def scan_main():
 #
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# COMPLETE WEEX MANUAL DEMO CONTROLLER V4
+# PART 1 OF 3
+#
+# PERSISTENT COMMAND FOUNDATION
+# UNIVERSAL SYMBOL SUPPORT
+# INDEPENDENT POSITION SELECTION
+# MANUAL OPEN AND CLOSE COMMANDS
+# EXISTING RENDER VARIABLES
+#
+# ZERO INDENTATION
+# ============================================================
+
+import os
+import time
+import json
+import sqlite3
+import hashlib
+import threading
+
+from decimal import Decimal
+from decimal import ROUND_DOWN
+
+
+DPC_VERSION = "MANUAL_DEMO_V4"
+
+DPC_DB_PATH = (
+    "/var/data/demo_position_control/"
+    "manual_execution_v4.sqlite3"
+)
+
+DPC_LOCK = threading.RLock()
+
+DPC_LAST_RESULT = None
+
+DPC_COMMANDS = (
+    "OFF",
+    "INSPECT",
+    "STATUS",
+    "OPEN_LONG",
+    "OPEN_SHORT",
+    "CLOSE_LONG",
+    "CLOSE_SHORT",
+    "CLOSE_ALL",
+)
+
+DPC_PENDING_STATES = (
+    "SUBMITTING",
+    "ACK_UNKNOWN",
+    "ACKNOWLEDGED",
+    "PARTIALLY_FILLED",
+)
+
+DPC_TERMINAL_STATES = (
+    "FILLED",
+    "REJECTED",
+    "CANCELED",
+    "EXPIRED",
+)
+
+
+# ============================================================
+# DPC 01
+# EXISTING RENDER SETTINGS
+# ============================================================
+
+def dpc_setting(name, default=""):
+
+    return os.getenv(
+        name,
+        default
+    ).strip()
+
+
+def dpc_now():
+
+    return time.time()
+
+
+def dpc_now_ms():
+
+    return int(
+        time.time() * 1000
+    )
+
+
+def dpc_decimal(value):
+
+    number = Decimal(
+        str(value)
+    )
+
+    if not number.is_finite():
+
+        raise ValueError(
+            "INVALID_DECIMAL"
+        )
+
+    return number
+
+
+def dpc_amount(value):
+
+    return format(
+        dpc_decimal(value).normalize(),
+        "f"
+    )
+
+
+def dpc_floor(value, step):
+
+    value = dpc_decimal(value)
+
+    step = dpc_decimal(step)
+
+    if step <= 0:
+
+        raise ValueError(
+            "INVALID_QUANTITY_STEP"
+        )
+
+    return (
+        value / step
+    ).to_integral_value(
+        rounding=ROUND_DOWN
+    ) * step
+
+
+def dpc_json(value):
+
+    return json.dumps(
+        value,
+        default=str,
+        separators=(",", ":")
+    )
+
+
+def dpc_log(name, value):
+
+    print(
+        "MANUAL DEMO",
+        name,
+        "=",
+        value,
+        flush=True
+    )
+
+
+# ============================================================
+# DPC 02
+# CURRENT MANUAL COMMAND
+# ============================================================
+
+def dpc_configuration():
+
+    command = dpc_setting(
+        "DEMO_POSITION_CONTROL",
+        "OFF"
+    ).upper()
+
+    arm = dpc_setting(
+        "DEMO_CONTROL_ARM",
+        "NO"
+    ).upper()
+
+    command_id = dpc_setting(
+        "DEMO_CONTROL_COMMAND_ID"
+    )
+
+    margin = dpc_setting(
+        "DEMO_CONTROL_MARGIN_USDT"
+    )
+
+    quantity = dpc_setting(
+        "DEMO_CONTROL_QUANTITY"
+    )
+
+    return {
+
+        "command": command,
+
+        "armed": arm == "YES",
+
+        "command_id": command_id,
+
+        "margin_usdt": (
+            dpc_decimal(margin)
+            if margin
+            else None
+        ),
+
+        "quantity": (
+            dpc_decimal(quantity)
+            if quantity
+            else None
+        ),
+    }
+
+
+# ============================================================
+# DPC 03
+# PERSISTENT DATABASE
+#
+# DO NOT DELETE PREVIOUS EXECUTION HISTORY.
+# ============================================================
+
+def dpc_db():
+
+    directory = os.path.dirname(
+        DPC_DB_PATH
+    )
+
+    os.makedirs(
+        directory,
+        exist_ok=True
+    )
+
+    db = sqlite3.connect(
+        DPC_DB_PATH,
+        timeout=15,
+        isolation_level=None
+    )
+
+    db.row_factory = sqlite3.Row
+
+    db.execute(
+        "PRAGMA journal_mode=WAL"
+    )
+
+    db.execute(
+        "PRAGMA busy_timeout=15000"
+    )
+
+    db.execute(
+        "PRAGMA foreign_keys=ON"
+    )
+
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS dpc_commands (
+
+            command_key TEXT PRIMARY KEY,
+
+            command_id TEXT NOT NULL,
+
+            account_id TEXT NOT NULL,
+
+            execution_environment TEXT NOT NULL,
+
+            command TEXT NOT NULL,
+
+            market_symbol TEXT NOT NULL,
+
+            order_symbol TEXT NOT NULL,
+
+            direction TEXT,
+
+            action TEXT,
+
+            requested_margin TEXT,
+
+            requested_quantity TEXT,
+
+            target_quantity TEXT,
+
+            confirmed_quantity TEXT
+                NOT NULL DEFAULT '0',
+
+            actual_leverage TEXT,
+
+            status TEXT NOT NULL,
+
+            last_error TEXT,
+
+            created_at REAL NOT NULL,
+
+            updated_at REAL NOT NULL,
+
+            completed_at REAL
+
+        );
+
+        CREATE TABLE IF NOT EXISTS dpc_orders (
+
+            client_order_id TEXT PRIMARY KEY,
+
+            command_key TEXT NOT NULL,
+
+            account_id TEXT NOT NULL,
+
+            order_symbol TEXT NOT NULL,
+
+            direction TEXT NOT NULL,
+
+            action TEXT NOT NULL,
+
+            requested_quantity TEXT NOT NULL,
+
+            confirmed_quantity TEXT
+                NOT NULL DEFAULT '0',
+
+            accounted_quantity TEXT
+                NOT NULL DEFAULT '0',
+
+            average_fill_price TEXT,
+
+            exchange_order_id TEXT,
+
+            request_payload TEXT,
+
+            exchange_response TEXT,
+
+            status TEXT NOT NULL,
+
+            last_error TEXT,
+
+            created_at REAL NOT NULL,
+
+            updated_at REAL NOT NULL,
+
+            FOREIGN KEY(command_key)
+                REFERENCES dpc_commands(command_key)
+
+        );
+
+        CREATE TABLE IF NOT EXISTS dpc_fills (
+
+            fill_id TEXT PRIMARY KEY,
+
+            command_key TEXT NOT NULL,
+
+            client_order_id TEXT NOT NULL,
+
+            account_id TEXT NOT NULL,
+
+            direction TEXT NOT NULL,
+
+            action TEXT NOT NULL,
+
+            quantity TEXT NOT NULL,
+
+            cumulative_quantity TEXT NOT NULL,
+
+            execution_price TEXT,
+
+            confirmed_realized_pnl TEXT,
+
+            confirmed_fee TEXT,
+
+            created_at REAL NOT NULL
+
+        );
+
+        CREATE TABLE IF NOT EXISTS dpc_handovers (
+
+            handover_id TEXT PRIMARY KEY,
+
+            command_key TEXT NOT NULL,
+
+            account_id TEXT NOT NULL,
+
+            handover_type TEXT NOT NULL,
+
+            lot_id TEXT,
+
+            payload TEXT NOT NULL,
+
+            delivered INTEGER
+                NOT NULL DEFAULT 0,
+
+            created_at REAL NOT NULL,
+
+            delivered_at REAL
+
+        );
+
+        CREATE TABLE IF NOT EXISTS dpc_events (
+
+            event_id TEXT PRIMARY KEY,
+
+            command_key TEXT,
+
+            event_type TEXT NOT NULL,
+
+            payload TEXT,
+
+            created_at REAL NOT NULL
+
+        );
+
+        CREATE INDEX IF NOT EXISTS
+            dpc_orders_account_index
+
+        ON dpc_orders(
+            account_id,
+            status
+        );
+
+        CREATE INDEX IF NOT EXISTS
+            dpc_handovers_account_index
+
+        ON dpc_handovers(
+            account_id,
+            delivered
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS
+            dpc_command_identity_index
+
+        ON dpc_commands(
+            account_id,
+            command_id,
+            direction
+        );
+        """
+    )
+
+    return db
+
+
+# ============================================================
+# DPC 04
+# PERSISTENT EVENT RECORD
+# ============================================================
+
+def dpc_event(
+    db,
+    command_key,
+    event_type,
+    payload=None
+):
+
+    db.execute(
+        """
+        INSERT INTO dpc_events (
+
+            event_id,
+
+            command_key,
+
+            event_type,
+
+            payload,
+
+            created_at
+
+        )
+
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (
+            uuid.uuid4().hex,
+
+            command_key,
+
+            event_type,
+
+            dpc_json(payload or {}),
+
+            dpc_now()
+        )
+    )
+
+
+# ============================================================
+# DPC 05
+# COMMAND IDENTITY
+#
+# SAME COMMAND ID DOES NOT EXECUTE
+# AGAIN AFTER RENDER RESTART.
+# ============================================================
+
+def dpc_command_key(
+    context,
+    command_id,
+    direction
+):
+
+    identity = "|".join((
+        context["account_id"],
+
+        str(command_id),
+
+        str(direction).upper()
+    ))
+
+    return (
+        "DPC-"
+        + hashlib.sha256(
+            identity.encode()
+        ).hexdigest()[:32]
+    )
+
+
+# ============================================================
+# DPC 06
+# COMMAND RECORD RETRIEVAL
+# ============================================================
+
+def dpc_get_command(command_key):
+
+    db = dpc_db()
+
+    try:
+
+        row = db.execute(
+            """
+            SELECT *
+
+            FROM dpc_commands
+
+            WHERE command_key = ?
+            """,
+            (command_key,)
+        ).fetchone()
+
+        return (
+            dict(row)
+            if row is not None
+            else None
+        )
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# DPC 07
+# PENDING COMMAND RETRIEVAL
+# ============================================================
+
+def dpc_pending_commands(account_id):
+
+    db = dpc_db()
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT *
+
+            FROM dpc_commands
+
+            WHERE account_id = ?
+
+            AND completed_at IS NULL
+
+            ORDER BY created_at
+            """,
+            (account_id,)
+        ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# DPC 08
+# PENDING ORDER RETRIEVAL
+# ============================================================
+
+def dpc_pending_orders(
+    account_id,
+    command_key=None
+):
+
+    db = dpc_db()
+
+    try:
+
+        query = """
+            SELECT *
+
+            FROM dpc_orders
+
+            WHERE account_id = ?
+
+            AND status IN (
+
+                'SUBMITTING',
+
+                'ACK_UNKNOWN',
+
+                'ACKNOWLEDGED',
+
+                'PARTIALLY_FILLED'
+
+            )
+        """
+
+        params = [
+            account_id
+        ]
+
+        if command_key is not None:
+
+            query += (
+                " AND command_key = ?"
+            )
+
+            params.append(
+                command_key
+            )
+
+        query += (
+            " ORDER BY created_at"
+        )
+
+        rows = db.execute(
+            query,
+            params
+        ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# DPC 09
+# ACTIVE SYMBOL SELECTION
+#
+# USE CURRENT ACCEPTED SYMBOL.
+# NOT A QUEUED SYMBOL.
+# ============================================================
+
+def dpc_symbols(
+    config,
+    context,
+    position_snapshot
+):
+
+    pending = (
+        unit_12_pending_transactions(
+            context["account_id"]
+        )
+    )
+
+    state = unit_8_symbol_switch(
+        config,
+        context,
+        position_snapshot,
+        pending_entry_orders=pending
+    )
+
+    market_symbol = state.get(
+        "active_market_symbol"
+    )
+
+    order_symbol = state.get(
+        "active_order_symbol"
+    )
+
+    if not market_symbol:
+
+        raise RuntimeError(
+            "ACTIVE_MARKET_SYMBOL_UNAVAILABLE"
+        )
+
+    if not order_symbol:
+
+        raise RuntimeError(
+            "ACTIVE_ORDER_SYMBOL_UNAVAILABLE"
+        )
+
+    return {
+
+        "market_symbol":
+            str(market_symbol).upper(),
+
+        "order_symbol":
+            str(order_symbol).upper(),
+    }
+
+
+# ============================================================
+# DPC 10
+# INDEPENDENT ACTIVE POSITION SELECTION
+#
+# LONG AND SHORT REMAIN SEPARATE.
+# ============================================================
+
+def dpc_select_active_position(
+    context,
+    position_snapshot,
+    order_symbol,
+    direction
+):
+
+    if position_snapshot.get(
+        "positions_received"
+    ) is not True:
+
+        raise RuntimeError(
+            "POSITION_SNAPSHOT_UNAVAILABLE"
+        )
+
+    if position_snapshot.get(
+        "account_id"
+    ) != context["account_id"]:
+
+        raise RuntimeError(
+            "POSITION_ACCOUNT_MISMATCH"
+        )
+
+    matches = []
+
+    for position in position_snapshot.get(
+        "open_positions",
+        []
+    ):
+
+        symbol = str(
+            position.get(
+                "symbol",
+                position.get(
+                    "order_symbol",
+                    ""
+                )
+            )
+        ).upper()
+
+        side = str(
+            position.get(
+                "direction",
+                ""
+            )
+        ).upper()
+
+        quantity = abs(
+            dpc_decimal(
+                position.get(
+                    "size",
+                    position.get(
+                        "quantity",
+                        0
+                    )
+                )
+            )
+        )
+
+        if (
+            symbol == order_symbol.upper()
+
+            and side == direction.upper()
+
+            and quantity > 0
+        ):
+
+            matches.append({
+                **position,
+
+                "size":
+                    quantity,
+            })
+
+    if not matches:
+
+        return None
+
+    if len(matches) > 1:
+
+        raise RuntimeError(
+            "AMBIGUOUS_POSITION_IDENTITY"
+        )
+
+    return matches[0]
+
+
+# ============================================================
+# DPC 11
+# CURRENT CONTRACT SPECIFICATIONS
+# ============================================================
+
+def dpc_contract(
+    market_symbol,
+    contracts
+):
+
+    contract = contracts.get(
+        market_symbol
+    )
+
+    if not isinstance(
+        contract,
+        dict
+    ):
+
+        contract = (
+            unit_8_contract_specifications(
+                market_symbol
+            )
+        )
+
+    if not isinstance(
+        contract,
+        dict
+    ):
+
+        raise RuntimeError(
+            "CONTRACT_SPECIFICATIONS_UNAVAILABLE"
+        )
+
+    step = dpc_decimal(
+        contract["quantity_step"]
+    )
+
+    minimum = dpc_decimal(
+        contract["minimum_quantity"]
+    )
+
+    multiplier = dpc_decimal(
+        contract.get(
+            "contract_multiplier",
+            1
+        )
+    )
+
+    minimum_notional = dpc_decimal(
+        contract.get(
+            "minimum_notional",
+            0
+        ) or 0
+    )
+
+    maximum = contract.get(
+        "maximum_quantity"
+    )
+
+    return {
+
+        "market_symbol":
+            market_symbol,
+
+        "quantity_step":
+            step,
+
+        "minimum_quantity":
+            minimum,
+
+        "maximum_quantity": (
+            dpc_decimal(maximum)
+            if maximum is not None
+            else None
+        ),
+
+        "contract_multiplier":
+            multiplier,
+
+        "minimum_notional":
+            minimum_notional,
+
+        "raw":
+            contract,
+    }
+
+
+# ============================================================
+# DPC 12
+# CURRENT MARKET PRICE
+# ============================================================
+
+def dpc_market_price(
+    config,
+    market_symbol,
+    market_data
+):
+
+    snapshot = market_data.get(
+        market_symbol,
+        {}
+    )
+
+    price = snapshot.get(
+        "mark_price"
+    )
+
+    if price is None:
+
+        price = snapshot.get(
+            "price"
+        )
+
+    if price is None:
+
+        fresh = weex_mark_price(
+            symbol=market_symbol,
+            config=config
+        )
+
+        price = fresh.get(
+            "price"
+        )
+
+    price = dpc_decimal(
+        price
+    )
+
+    if price <= 0:
+
+        raise RuntimeError(
+            "INVALID_MARK_PRICE"
+        )
+
+    return price
+
+
+# ============================================================
+# DPC 13
+# DIRECTIONAL LEVERAGE
+#
+# USE RENDER LEVERAGE CONFIGURATION.
+# DO NOT CHANGE EXCHANGE LEVERAGE.
+# ============================================================
+
+def dpc_leverage(
+    config,
+    direction,
+    existing_position=None
+):
+
+    if existing_position:
+
+        value = existing_position.get(
+            "leverage"
+        )
+
+        if value is not None:
+
+            leverage = dpc_decimal(
+                value
+            )
+
+            if leverage > 0:
+
+                return leverage
+
+    values = unit_8_render_leverages(
+        config
+    )
+
+    if direction == "LONG":
+
+        value = values.get(
+            "long_leverage",
+            values.get("LONG")
+        )
+
+    else:
+
+        value = values.get(
+            "short_leverage",
+            values.get("SHORT")
+        )
+
+    leverage = dpc_decimal(
+        value
+    )
+
+    if leverage <= 0:
+
+        raise RuntimeError(
+            "INVALID_LEVERAGE"
+        )
+
+    return leverage
+
+
+# ============================================================
+# DPC 14
+# MANUAL OPEN QUANTITY
+#
+# EXPLICIT QUANTITY OR MARGIN.
+#
+# NO STRATEGY QUALIFICATION.
+# NO ENTRY ROI FLOOR GATE.
+# NO FEE COVERAGE SIGNAL GATE.
+# ============================================================
+
+def dpc_open_quantity(
+    settings,
+    contract,
+    mark_price,
+    leverage
+):
+
+    explicit = settings.get(
+        "quantity"
+    )
+
+    margin = settings.get(
+        "margin_usdt"
+    )
+
+    step = contract[
+        "quantity_step"
+    ]
+
+    multiplier = contract[
+        "contract_multiplier"
+    ]
+
+    if explicit is not None:
+
+        raw_quantity = (
+            dpc_decimal(explicit)
+        )
+
+        source = "EXPLICIT_QUANTITY"
+
+    elif margin is not None:
+
+        margin = dpc_decimal(
+            margin
+        )
+
+        raw_quantity = (
+            margin * leverage
+        ) / (
+            mark_price * multiplier
+        )
+
+        source = "MANUAL_MARGIN"
+
+    else:
+
+        raise ValueError(
+            "MANUAL_MARGIN_OR_QUANTITY_REQUIRED"
+        )
+
+    quantity = dpc_floor(
+        raw_quantity,
+        step
+    )
+
+    if quantity <= 0:
+
+        raise ValueError(
+            "MANUAL_QUANTITY_NOT_POSITIVE"
+        )
+
+    return {
+
+        "quantity":
+            quantity,
+
+        "raw_quantity":
+            raw_quantity,
+
+        "quantity_source":
+            source,
+
+        "estimated_margin": (
+            quantity
+            * mark_price
+            * multiplier
+            / leverage
+        ),
+
+        "quantity_step":
+            step,
+
+        "leverage":
+            leverage,
+
+        "mark_price":
+            mark_price,
+    }
+
+
+# ============================================================
+# DPC 15
+# MANUAL CLOSE QUANTITY
+#
+# CLOSE ACTUAL SELECTED POSITION.
+#
+# NEVER USE LONG + SHORT
+# CUMULATIVE QUANTITY.
+# ============================================================
+
+def dpc_close_quantity(
+    settings,
+    position,
+    contract
+):
+
+    if position is None:
+
+        return Decimal("0")
+
+    physical = abs(
+        dpc_decimal(
+            position["size"]
+        )
+    )
+
+    requested = settings.get(
+        "quantity"
+    )
+
+    if requested is None:
+
+        return physical
+
+    requested = dpc_decimal(
+        requested
+    )
+
+    if requested <= 0:
+
+        raise ValueError(
+            "INVALID_CLOSE_QUANTITY"
+        )
+
+    if requested >= physical:
+
+        return physical
+
+    return dpc_floor(
+        requested,
+        contract["quantity_step"]
+    )
+
+
+# ============================================================
+# DPC 16
+# INDEPENDENT COMMAND DIRECTIONS
+# ============================================================
+
+def dpc_command_directions(command):
+
+    if command == "CLOSE_ALL":
+
+        return (
+            "LONG",
+            "SHORT"
+        )
+
+    if command in (
+        "OPEN_LONG",
+        "CLOSE_LONG"
+    ):
+
+        return ("LONG",)
+
+    if command in (
+        "OPEN_SHORT",
+        "CLOSE_SHORT"
+    ):
+
+        return ("SHORT",)
+
+    return ()
+
+
+def dpc_command_action(command):
+
+    if command.startswith("OPEN_"):
+
+        return "OPEN"
+
+    if command.startswith("CLOSE_"):
+
+        return "CLOSE"
+
+    return None
+
+
+# ============================================================
+# DPC 17
+# MANUAL COMMAND PLAN
+# ============================================================
+
+def dpc_plan(
+    config,
+    context,
+    settings,
+    symbols,
+    direction,
+    position_snapshot,
+    market_data,
+    contracts
+):
+
+    command = settings[
+        "command"
+    ]
+
+    action = dpc_command_action(
+        command
+    )
+
+    market_symbol = symbols[
+        "market_symbol"
+    ]
+
+    order_symbol = symbols[
+        "order_symbol"
+    ]
+
+    position = dpc_select_active_position(
+        context,
+        position_snapshot,
+        order_symbol,
+        direction
+    )
+
+    if (
+        action == "CLOSE"
+
+        and position is None
+    ):
+
+        return {
+
+            "command":
+                command,
+
+            "direction":
+                direction,
+
+            "action":
+                action,
+
+            "market_symbol":
+                market_symbol,
+
+            "order_symbol":
+                order_symbol,
+
+            "target_quantity":
+                Decimal("0"),
+
+            "status":
+                "NO_POSITION",
+        }
+
+    contract = dpc_contract(
+        market_symbol,
+        contracts
+    )
+
+    if action == "OPEN":
+
+        price = dpc_market_price(
+            config,
+            market_symbol,
+            market_data
+        )
+
+        leverage = dpc_leverage(
+            config,
+            direction,
+            position
+        )
+
+        sizing = dpc_open_quantity(
+            settings,
+            contract,
+            price,
+            leverage
+        )
+
+        quantity = sizing[
+            "quantity"
+        ]
+
+    elif action == "CLOSE":
+
+        quantity = dpc_close_quantity(
+            settings,
+            position,
+            contract
+        )
+
+        leverage = position.get(
+            "leverage"
+        )
+
+        sizing = {}
+
+    else:
+
+        raise ValueError(
+            "UNKNOWN_MANUAL_ACTION"
+        )
+
+    return {
+
+        "command":
+            command,
+
+        "direction":
+            direction,
+
+        "action":
+            action,
+
+        "market_symbol":
+            market_symbol,
+
+        "order_symbol":
+            order_symbol,
+
+        "target_quantity":
+            quantity,
+
+        "actual_leverage":
+            leverage,
+
+        "contract":
+            contract,
+
+        "position":
+            position,
+
+        "sizing":
+            sizing,
+
+        "status":
+            "PREPARED",
+    }
+
+
+# ============================================================
+# DPC 18
+# PERSISTENT COMMAND CLAIM
+#
+# CLAIM BEFORE ORDER SUBMISSION.
+# DO NOT REPLACE EXISTING COMMANDS.
+# ============================================================
+
+def dpc_claim_command(
+    context,
+    settings,
+    plan
+):
+
+    command_key = dpc_command_key(
+        context,
+        settings["command_id"],
+        plan["direction"]
+    )
+
+    db = dpc_db()
+
+    try:
+
+        db.execute(
+            "BEGIN IMMEDIATE"
+        )
+
+        existing = db.execute(
+            """
+            SELECT *
+
+            FROM dpc_commands
+
+            WHERE command_key = ?
+            """,
+            (command_key,)
+        ).fetchone()
+
+        if existing is not None:
+
+            db.commit()
+
+            return {
+
+                "new_command":
+                    False,
+
+                "command":
+                    dict(existing),
+            }
+
+        now = dpc_now()
+
+        status = plan[
+            "status"
+        ]
+
+        completed_at = (
+            now
+            if status == "NO_POSITION"
+            else None
+        )
+
+        db.execute(
+            """
+            INSERT INTO dpc_commands (
+
+                command_key,
+
+                command_id,
+
+                account_id,
+
+                execution_environment,
+
+                command,
+
+                market_symbol,
+
+                order_symbol,
+
+                direction,
+
+                action,
+
+                requested_margin,
+
+                requested_quantity,
+
+                target_quantity,
+
+                actual_leverage,
+
+                status,
+
+                created_at,
+
+                updated_at,
+
+                completed_at
+
+            )
+
+            VALUES (
+
+                ?, ?, ?, ?, ?, ?,
+
+                ?, ?, ?, ?, ?, ?,
+
+                ?, ?, ?, ?, ?
+
+            )
+            """,
+            (
+                command_key,
+
+                settings["command_id"],
+
+                context["account_id"],
+
+                context[
+                    "execution_environment"
+                ],
+
+                plan["command"],
+
+                plan["market_symbol"],
+
+                plan["order_symbol"],
+
+                plan["direction"],
+
+                plan["action"],
+
+                (
+                    dpc_amount(
+                        settings["margin_usdt"]
+                    )
+                    if settings["margin_usdt"]
+                    is not None
+                    else None
+                ),
+
+                (
+                    dpc_amount(
+                        settings["quantity"]
+                    )
+                    if settings["quantity"]
+                    is not None
+                    else None
+                ),
+
+                dpc_amount(
+                    plan["target_quantity"]
+                ),
+
+                (
+                    dpc_amount(
+                        plan["actual_leverage"]
+                    )
+                    if plan.get(
+                        "actual_leverage"
+                    ) is not None
+                    else None
+                ),
+
+                status,
+
+                now,
+
+                now,
+
+                completed_at
+            )
+        )
+
+        dpc_event(
+            db,
+            command_key,
+            "COMMAND_CLAIMED",
+            plan
+        )
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+    return {
+
+        "new_command":
+            True,
+
+        "command":
+            dpc_get_command(
+                command_key
+            ),
+    }
+
+
+# ============================================================
+# DPC 19
+# COMMAND STATUS UPDATE
+# ============================================================
+
+def dpc_update_command(
+    command_key,
+    status,
+    error=None,
+    completed=False
+):
+
+    db = dpc_db()
+
+    try:
+
+        db.execute(
+            "BEGIN IMMEDIATE"
+        )
+
+        now = dpc_now()
+
+        db.execute(
+            """
+            UPDATE dpc_commands
+
+            SET status = ?,
+
+                last_error = ?,
+
+                updated_at = ?,
+
+                completed_at = CASE
+
+                    WHEN ? = 1 THEN ?
+
+                    ELSE completed_at
+
+                END
+
+            WHERE command_key = ?
+            """,
+            (
+                status,
+
+                error,
+
+                now,
+
+                int(completed),
+
+                now,
+
+                command_key
+            )
+        )
+
+        dpc_event(
+            db,
+            command_key,
+            "COMMAND_STATUS",
+            {
+                "status": status,
+                "error": error,
+            }
+        )
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+    return dpc_get_command(
+        command_key
+    )
+
+
+# ============================================================
+# DPC 20
+# CURRENT COMMAND OUTSTANDING QUANTITY
+# ============================================================
+
+def dpc_outstanding_quantity(command):
+
+    target = dpc_decimal(
+        command.get(
+            "target_quantity",
+            0
+        )
+    )
+
+    confirmed = dpc_decimal(
+        command.get(
+            "confirmed_quantity",
+            0
+        )
+    )
+
+    return max(
+        Decimal("0"),
+        target - confirmed
+    )
+
+
+# ============================================================
+# DPC 21
+# MANUAL POSITION INSPECTION
+#
+# READ ONLY.
+# NO ORDER SUBMISSION.
+# ============================================================
+
+def dpc_inspect(
+    context,
+    position_snapshot
+):
+
+    positions = []
+
+    for position in position_snapshot.get(
+        "open_positions",
+        []
+    ):
+
+        positions.append({
+
+            "symbol":
+                position.get("symbol"),
+
+            "direction":
+                position.get("direction"),
+
+            "quantity":
+                position.get("size"),
+
+            "entry_price":
+                position.get(
+                    "entry_price",
+                    position.get("entry")
+                ),
+
+            "mark_price":
+                position.get(
+                    "mark_price",
+                    position.get("mark")
+                ),
+
+            "leverage":
+                position.get("leverage"),
+
+            "liquidation_price":
+                position.get(
+                    "liquidation_price",
+                    position.get("liquidation")
+                ),
+        })
+
+    pending = dpc_pending_orders(
+        context["account_id"]
+    )
+
+    commands = dpc_pending_commands(
+        context["account_id"]
+    )
+
+    result = {
+
+        "version":
+            DPC_VERSION,
+
+        "account_id":
+            context["account_id"],
+
+        "execution_environment":
+            context[
+                "execution_environment"
+            ],
+
+        "positions_received":
+            position_snapshot.get(
+                "positions_received"
+            ),
+
+        "positions":
+            positions,
+
+        "position_count":
+            len(positions),
+
+        "pending_commands":
+            commands,
+
+        "pending_orders":
+            pending,
+
+        "exchange_write":
+            False,
+    }
+
+    return result
+
+
+# ============================================================
+# DPC 22
+# OPTIONAL PART 1 LOCAL TEST
+#
+# NO NETWORK REQUEST.
+# NO EXCHANGE WRITE.
+# NO DATABASE MUTATION.
+# ============================================================
+
+def dpc_part1_local_test():
+
+    context = {
+        "account_id": "TEST_ACCOUNT",
+        "execution_environment": "DEMO",
+    }
+
+    contract = {
+
+        "quantity_step":
+            Decimal("0.1"),
+
+        "minimum_quantity":
+            Decimal("0.1"),
+
+        "contract_multiplier":
+            Decimal("1"),
+
+        "minimum_notional":
+            Decimal("0"),
+    }
+
+    settings = {
+
+        "quantity": None,
+
+        "margin_usdt":
+            Decimal("8"),
+    }
+
+    sizing = dpc_open_quantity(
+        settings,
+        contract,
+        Decimal("2"),
+        Decimal("5")
+    )
+
+    snapshot = {
+
+        "account_id":
+            "TEST_ACCOUNT",
+
+        "positions_received":
+            True,
+
+        "open_positions": [
+
+            {
+                "symbol": "TESTSUSDT",
+                "direction": "LONG",
+                "size": "13",
+            },
+
+            {
+                "symbol": "TESTSUSDT",
+                "direction": "SHORT",
+                "size": "6.5",
+            },
+        ],
+    }
+
+    long_position = (
+        dpc_select_active_position(
+            context,
+            snapshot,
+            "TESTSUSDT",
+            "LONG"
+        )
+    )
+
+    short_position = (
+        dpc_select_active_position(
+            context,
+            snapshot,
+            "TESTSUSDT",
+            "SHORT"
+        )
+    )
+
+    key1 = dpc_command_key(
+        context,
+        "TEST001",
+        "LONG"
+    )
+
+    key2 = dpc_command_key(
+        context,
+        "TEST001",
+        "LONG"
+    )
+
+    key3 = dpc_command_key(
+        context,
+        "TEST001",
+        "SHORT"
+    )
+
+    tests = {
+
+        "MARGIN_SIZING":
+
+            sizing["quantity"]
+            == Decimal("20"),
+
+        "LONG_INDEPENDENT":
+
+            long_position["size"]
+            == Decimal("13"),
+
+        "SHORT_INDEPENDENT":
+
+            short_position["size"]
+            == Decimal("6.5"),
+
+        "COMMAND_ID_PERSISTENT":
+
+            key1 == key2,
+
+        "DIRECTION_IDENTITY_SEPARATE":
+
+            key1 != key3,
+
+        "CLOSE_ALL_DIRECTIONS":
+
+            dpc_command_directions(
+                "CLOSE_ALL"
+            ) == (
+                "LONG",
+                "SHORT"
+            ),
+
+        "FULL_LONG_CLOSE":
+
+            dpc_close_quantity(
+                {"quantity": None},
+                long_position,
+                contract
+            ) == Decimal("13"),
+
+        "FULL_SHORT_CLOSE":
+
+            dpc_close_quantity(
+                {"quantity": None},
+                short_position,
+                contract
+            ) == Decimal("6.5"),
+
+        "PARTIAL_CLOSE":
+
+            dpc_close_quantity(
+                {"quantity": "3.5"},
+                long_position,
+                contract
+            ) == Decimal("3.5"),
+
+        "OUTSTANDING_QUANTITY":
+
+            dpc_outstanding_quantity({
+                "target_quantity": "13",
+                "confirmed_quantity": "6.5",
+            }) == Decimal("6.5"),
+    }
+
+    return {
+
+        "version":
+            DPC_VERSION,
+
+        "tests":
+            tests,
+
+        "passed":
+            sum(
+                bool(value)
+                for value in tests.values()
+            ),
+
+        "total":
+            len(tests),
+
+        "all_pass":
+            all(tests.values()),
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# END COMPLETE MANUAL DEMO CONTROLLER V4
+# PART 1 OF 3
+#
+# ZERO INDENTATION
+# ============================================================
