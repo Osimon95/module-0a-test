@@ -47299,32 +47299,118 @@ def fresh_reconstruction_unit_13(
             )
         )
 
-        for discovered in discovered_positions:
+                for discovered in discovered_positions:
 
-            print(
-                "UNIT 13 INDEPENDENT POSITION =",
-                discovered["order_symbol"],
-                discovered["direction"],
-                flush=True
-            )
+            try:
 
-            print(
-                "UNIT 13 EXCHANGE QUANTITY =",
-                discovered["exchange_quantity"],
-                flush=True
-            )
+                position = discovered["position"]
 
-            print(
-                "UNIT 13 ACCOUNTED QUANTITY =",
-                discovered["accounted_quantity"],
-                flush=True
-            )
+                symbol = discovered["order_symbol"]
 
-            print(
-                "UNIT 13 INHERITABLE QUANTITY =",
-                discovered["unassigned_quantity"],
-                flush=True
-            )
+                direction = discovered["direction"]
+
+                unassigned = Decimal(
+                    str(discovered["unassigned_quantity"])
+                )
+
+                if unassigned <= 0:
+                    continue
+
+                if discovered["active_lots"]:
+                    continue
+
+                if any(
+                    h.get("order_symbol") == symbol
+                    and h.get("direction") == direction
+                    for h in (
+                        existing_position_handovers or []
+                    )
+                ):
+                    continue
+
+                if unit_14_active_cycles(
+                    account_id,
+                    symbol
+                ):
+                    continue
+
+                if unit_13_pending_orders(
+                    account_id,
+                    symbol,
+                    direction
+                ):
+                    continue
+
+                market_symbol = (
+                    scan_position_market_symbol(
+                        config,
+                        position
+                    )
+                )
+
+                lot_id = (
+                    unit_13_inherited_position_identity(
+                        context,
+                        position
+                    )
+                )
+
+                if unit_13_get_lot(lot_id) is not None:
+                    continue
+
+                ownership = {
+                    "lot_id": lot_id,
+                    "position_type": "E0",
+                    "ownership_confirmed": True,
+                    "owned_quantity": unassigned,
+                    "entry_price": position["entry_price"],
+                    "source": "EXCHANGE_POSITION_DISCOVERY",
+                }
+
+                lot = unit_13_adopt_existing_position(
+                    config,
+                    context,
+                    position,
+                    market_symbol,
+                    ownership,
+                    contracts.get(market_symbol)
+                )
+
+                adopted.append(lot)
+
+                log(
+                    f"UNIT 13 POSITION REGISTERED = "
+                    f"{symbol} {direction}"
+                )
+
+                log(
+                    f"UNIT 13 REGISTERED LOT ID = "
+                    f"{lot_id}"
+                )
+
+                log(
+                    f"UNIT 13 REGISTERED QUANTITY = "
+                    f"{unassigned}"
+                )
+
+            except Exception as exc:
+
+                errors.append({
+                    "section":
+                        "DISCOVERED_POSITION_REGISTRATION",
+                    "order_symbol":
+                        discovered.get("order_symbol"),
+                    "direction":
+                        discovered.get("direction"),
+                    "error":
+                        str(exc),
+                })
+
+                log(
+                    "UNIT 13 REGISTRATION ERROR = "
+                    + str(exc)
+                )
+                
         for handover in (
 
             existing_position_handovers or []
