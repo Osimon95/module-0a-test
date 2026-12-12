@@ -3103,3 +3103,526 @@ except Exception as exc:
 # UNIT 5 FOLLOWS
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# START COMPLETE UNIT 5 V9
+# ADJUSTABLE HYBRID STRATEGY CLASSIFICATION
+# BASELINE: ORIGINAL 37278-LINE WORKING MODEL
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 5.1 NUMERIC AND DIRECTION HELPERS
+# ============================================================
+
+def unit_5_number(value, name):
+
+    if isinstance(value, bool):
+        raise ValueError(
+            "UNIT 5 INVALID " + name
+        )
+
+    try:
+        value = float(value)
+
+    except (
+        TypeError,
+        ValueError,
+        OverflowError
+    ) as exc:
+
+        raise ValueError(
+            "UNIT 5 INVALID " + name
+        ) from exc
+
+    if not math.isfinite(value):
+
+        raise ValueError(
+            "UNIT 5 NONFINITE " + name
+        )
+
+    return value
+
+
+def unit_5_direction(value):
+
+    if value > 0:
+        return "LONG"
+
+    if value < 0:
+        return "SHORT"
+
+    return "NONE"
+
+
+def unit_5_side_matches(value, side):
+
+    return (
+        value > 0 if side == "LONG"
+        else value < 0 if side == "SHORT"
+        else False
+    )
+
+
+# ============================================================
+# 5.2 STRATEGY CLASSIFICATION
+#
+# EXPLICIT CONFIGURATION AND MARKET ANALYSIS INPUTS.
+#
+# NO GLOBAL CONFIGURATION DEPENDENCY.
+# NO UNIT READINESS DEPENDENCY.
+# NO VERSION MATCHING REQUIREMENT.
+# NO EXCHANGE PERMISSION CHECK.
+# ============================================================
+
+def fresh_reconstruction_unit_5(
+    unit_2_config,
+    unit_4_snapshot
+):
+
+    config = unit_2_config
+    analysis = unit_4_snapshot
+
+    qualification = config["qualification"]
+
+    common = qualification["common"]
+    b = qualification["breakout"]
+    s = qualification["structure"]
+    p = qualification["scalp"]
+
+    def n(key):
+
+        return unit_5_number(
+            analysis[key],
+            key
+        )
+
+    def flag(key):
+
+        return bool(
+            analysis[key]
+        )
+
+    def setting_number(
+        section,
+        key,
+        fallback=None
+    ):
+
+        return unit_5_number(
+            section.get(key, fallback),
+            key
+        )
+
+    def setting_bool(
+        section,
+        key,
+        fallback=None
+    ):
+
+        return bool(
+            section.get(key, fallback)
+        )
+
+    # ========================================================
+    # 5.3 MARKET INPUTS
+    # ========================================================
+
+    exchange_ms = n(
+        "exchange_time_ms"
+    )
+
+    close_ms = n(
+        "latest_close_time_ms"
+    )
+
+    candle_age = (
+        exchange_ms - close_ms
+    ) / 1000.0
+
+    live_price = n(
+        "live_mark_price"
+    )
+
+    previous_close = n(
+        "previous_close"
+    )
+
+    latest_close = n(
+        "latest_close"
+    )
+
+    ema19 = n("ema19")
+    ema50 = n("ema50")
+    ema200 = n("ema200")
+
+    atr14 = n("atr14")
+
+    separation = abs(
+        n("ema19_50_separation_pct")
+    )
+
+    if min(
+
+        live_price,
+        previous_close,
+        latest_close,
+        ema19,
+        ema50,
+        ema200,
+        atr14
+
+    ) <= 0:
+
+        raise ValueError(
+            "UNIT 5 INVALID MARKET INDICATOR"
+        )
+
+    periods = (
+        1, 5, 15, 30, 60, 120
+    )
+
+    moves = {
+
+        period: n(
+            "move_%dm_pct" % period
+        )
+
+        for period in periods
+    }
+
+    directions = {
+
+        period: unit_5_direction(
+            moves[period]
+        )
+
+        for period in periods
+    }
+
+    short_move = n(
+        "short_term_move_pct"
+    )
+
+    ema_structure = str(
+        analysis.get(
+            "ema_structure",
+            "MIXED"
+        )
+    ).upper()
+
+    # --------------------------------------------------------
+    # ORIGINAL EMA DIRECTION CLASSIFICATION
+    #
+    # DIAGNOSTIC ONLY.
+    # DOES NOT OVERRIDE EARLY STRUCTURE MODE.
+    # --------------------------------------------------------
+
+    bullish = (
+        ema19 > ema50 > ema200
+    )
+
+    bearish = (
+        ema19 < ema50 < ema200
+    )
+
+    ema_direction = (
+
+        "LONG" if bullish
+
+        else "SHORT" if bearish
+
+        else "NONE"
+    )
+
+    direction_evidence = str(
+        analysis.get(
+            "direction_evidence",
+            "NONE"
+        )
+    ).upper()
+
+    long_votes = n(
+        "direction_long_votes"
+    )
+
+    short_votes = n(
+        "direction_short_votes"
+    )
+
+    # ========================================================
+    # 5.4 DIRECTIONAL VOTING
+    # ========================================================
+
+    def votes_pass(side, section):
+
+        if side not in (
+            "LONG",
+            "SHORT"
+        ):
+
+            return False
+
+        required = setting_number(
+
+            section,
+
+            "direction_votes_required",
+
+            common.get(
+                "direction_votes_required",
+                2
+            )
+        )
+
+        actual = (
+
+            long_votes
+
+            if side == "LONG"
+
+            else short_votes
+        )
+
+        return actual >= required
+
+    # ========================================================
+    # 5.5 MOMENTUM CONFIRMATION
+    # ========================================================
+
+    def momentum_pass(side, section):
+
+        if side not in (
+            "LONG",
+            "SHORT"
+        ):
+
+            return False
+
+        fast = int(
+            setting_number(
+                section,
+                "fast_momentum_minutes",
+                5
+            )
+        )
+
+        slow = int(
+            setting_number(
+                section,
+                "slow_momentum_minutes",
+                15
+            )
+        )
+
+        require_fast = setting_bool(
+            section,
+            "require_fast_momentum",
+            True
+        )
+
+        require_slow = setting_bool(
+            section,
+            "require_slow_momentum",
+            True
+        )
+
+        return (
+
+            (
+                not require_fast
+
+                or unit_5_side_matches(
+                    moves[fast],
+                    side
+                )
+            )
+
+            and
+
+            (
+                not require_slow
+
+                or unit_5_side_matches(
+                    moves[slow],
+                    side
+                )
+            )
+        )
+
+    # ========================================================
+    # 5.6 ORIGINAL STRATEGY EVIDENCE
+    # ========================================================
+
+    b_long = flag(
+        "breakout_confirmed_long"
+    )
+
+    b_short = flag(
+        "breakout_confirmed_short"
+    )
+
+    bd_long = flag(
+        "breakout_developing_long"
+    )
+
+    bd_short = flag(
+        "breakout_developing_short"
+    )
+
+    sd_long = flag(
+        "structure_developing_long"
+    )
+
+    sd_short = flag(
+        "structure_developing_short"
+    )
+
+    sideways_evidence = flag(
+        "sideways_candidate"
+    )
+
+    overextended = flag(
+        "price_overextended"
+    )
+
+    structure_trend = str(
+
+        analysis.get(
+            "structure_trend_direction",
+            "NONE"
+        )
+
+    ).upper()
+
+    structure_ema_mode = str(
+
+        analysis.get(
+            "structure_ema_alignment_mode",
+            "EARLY"
+        )
+
+    ).upper()
+
+    # ========================================================
+    # 5.7 ORIGINAL HYBRID CLASSIFIER
+    # ========================================================
+
+    scalp_direction = "NONE"
+
+    if (
+        ema19 > ema50
+        and moves[5] > 0
+    ):
+
+        scalp_direction = "LONG"
+
+    elif (
+        ema19 < ema50
+        and moves[5] < 0
+    ):
+
+        scalp_direction = "SHORT"
+
+    scalp_move = abs(
+        moves[5]
+    )
+
+    scalp_1m_support = (
+
+        scalp_direction in (
+            "LONG",
+            "SHORT"
+        )
+
+        and directions[1]
+        == scalp_direction
+    )
+
+    # --------------------------------------------------------
+    # ORIGINAL STRUCTURE CLASSIFIER
+    # --------------------------------------------------------
+
+    structure_direction = "NONE"
+
+    if (
+
+        ema_direction != "NONE"
+
+        and directions[15]
+        == ema_direction
+
+    ):
+
+        structure_direction = (
+            ema_direction
+        )
+
+    structure_move = abs(
+        moves[15]
+    )
+
+    # --------------------------------------------------------
+    # ORIGINAL BREAKOUT CLASSIFIER
+    # --------------------------------------------------------
+
+    breakout_primary = (
+        directions[30]
+    )
+
+    breakout_fast_support = (
+
+        breakout_primary != "NONE"
+
+        and breakout_primary in (
+
+            directions[5],
+
+            directions[15]
+        )
+    )
+
+    breakout_direction = "NONE"
+
+    if (
+
+        breakout_primary == "LONG"
+
+        and breakout_fast_support
+
+        and ema19 > ema50
+
+        and latest_close > ema19
+
+        and latest_close > ema200
+
+    ):
+
+        breakout_direction = "LONG"
+
+    elif (
+
+        breakout_primary == "SHORT"
+
+        and breakout_fast_support
+
+        and ema19 < ema50
+
+        and latest_close < ema19
+
+        and latest_close < ema200
+
+    ):
+
+        breakout_direction = "SHORT"
+
+    breakout_move = abs(
+        moves[30]
+    )
+
+    # ========================================================
+    # END UNIT 5 V9 - PART 1
+    # PART 2 CONTINUES INSIDE THIS FUNCTION
+    # ========================================================
