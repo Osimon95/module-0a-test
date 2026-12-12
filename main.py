@@ -36590,3 +36590,2635 @@ def unit_12_local_test():
 # ============================================================
 
 
+# ============================================================
+# START COMPLETE UNIT 13 V11
+# PART 1 OF 3
+#
+# INDEPENDENT VIRTUAL POSITION FOUNDATION
+# INDEPENDENT ACTIVE POSITION SELECTION
+# PERSISTENT LOT AND TRANSACTION ACCOUNTING
+#
+# ZERO INDENTATION
+# ============================================================
+
+UNIT_13_VERSION = "UNIT13_V11"
+
+UNIT_13_DB_PATH = (
+    "/var/data/unit13_execution_v11.sqlite3"
+)
+
+UNIT_13_LOCK = threading.RLock()
+
+UNIT_13_LAST_RESULT = None
+
+UNIT_13_POSITION_TYPES = (
+    "E0",
+    "B1",
+    "B2",
+    "B3",
+    "B4",
+    "B5",
+)
+
+UNIT_13_PENDING_STATES = (
+    "SUBMITTING",
+    "ACK_UNKNOWN",
+    "ACKNOWLEDGED",
+    "PARTIALLY_FILLED",
+)
+
+UNIT_13_TERMINAL_STATES = (
+    "FILLED",
+    "REJECTED",
+    "CANCELED",
+    "EXPIRED",
+)
+
+
+# ============================================================
+# 13.1 DECIMAL QUANTITY ACCOUNTING
+# ============================================================
+
+def unit_13_v4_D(
+    value,
+    name="NUMBER",
+    allow_zero=False
+):
+
+    if value is None or isinstance(value, bool):
+
+        raise ValueError(
+            name + " UNAVAILABLE"
+        )
+
+    number = Decimal(str(value))
+
+    if not number.is_finite():
+
+        raise ValueError(
+            name + " NOT FINITE"
+        )
+
+    if number < 0:
+
+        raise ValueError(
+            name + " NEGATIVE"
+        )
+
+    if number == 0 and not allow_zero:
+
+        raise ValueError(
+            name + " ZERO"
+        )
+
+    return number
+
+
+def unit_13_floor(quantity, step):
+
+    quantity = unit_13_v4_D(
+        quantity,
+        allow_zero=True
+    )
+
+    step = unit_13_v4_D(step)
+
+    return (
+
+        quantity / step
+
+    ).to_integral_value(
+
+        rounding=ROUND_DOWN
+
+    ) * step
+
+
+def unit_13_ceil(quantity, step):
+
+    quantity = unit_13_v4_D(
+        quantity,
+        allow_zero=True
+    )
+
+    step = unit_13_v4_D(step)
+
+    return (
+
+        quantity / step
+
+    ).to_integral_value(
+
+        rounding=ROUND_UP
+
+    ) * step
+
+
+def unit_13_amount(value):
+
+    return format(
+        Decimal(str(value)),
+        "f"
+    )
+
+
+def unit_13_json(value):
+
+    return json.dumps(
+
+        value,
+
+        separators=(",", ":"),
+
+        default=unit_12_json_default
+    )
+
+
+def unit_13_now():
+
+    return time.time()
+
+
+# ============================================================
+# 13.2 ORIGINAL STEP-AWARE TP ALLOCATION
+#
+# DEFAULT:
+#
+# TP1 = 10%
+# TP2 = 20%
+# TP3 = REMAINING QUANTITY
+#
+# SMALL EXISTING POSITIONS ARE NOT
+# EXCLUDED FROM MANAGEMENT.
+# ============================================================
+
+def unit_13_v4_allocation(
+    total,
+    step,
+    pct1=10,
+    pct2=20,
+    minimum=None
+):
+
+    D = unit_13_v4_D
+
+    total = D(
+        total,
+        allow_zero=True
+    )
+
+    step = D(step)
+
+    pct1 = D(pct1)
+
+    pct2 = D(pct2)
+
+    if pct1 + pct2 >= Decimal("100"):
+
+        raise ValueError(
+            "INVALID TP ALLOCATION"
+        )
+
+    minimum = (
+
+        D(minimum)
+
+        if minimum is not None
+
+        else step
+    )
+
+    total_steps = int(
+        total / step
+    )
+
+    minimum_steps = max(
+
+        1,
+
+        int(
+
+            (minimum / step).to_integral_value(
+
+                rounding=ROUND_UP
+            )
+        )
+    )
+
+    tp1_steps = 0
+
+    tp2_steps = 0
+
+    tp3_steps = total_steps
+
+    if total_steps >= 3 * minimum_steps:
+
+        tp1_steps = max(
+
+            minimum_steps,
+
+            int(
+
+                Decimal(total_steps)
+
+                * pct1
+
+                / Decimal("100")
+            )
+        )
+
+        tp1_steps = min(
+
+            tp1_steps,
+
+            total_steps - 2 * minimum_steps
+        )
+
+        tp2_steps = max(
+
+            minimum_steps,
+
+            int(
+
+                Decimal(total_steps)
+
+                * pct2
+
+                / Decimal("100")
+            )
+        )
+
+        tp2_steps = min(
+
+            tp2_steps,
+
+            total_steps
+
+            - tp1_steps
+
+            - minimum_steps
+        )
+
+        tp3_steps = (
+
+            total_steps
+
+            - tp1_steps
+
+            - tp2_steps
+        )
+
+    elif total_steps >= 2 * minimum_steps:
+
+        tp1_steps = minimum_steps
+
+        tp2_steps = (
+
+            total_steps - tp1_steps
+        )
+
+        tp3_steps = 0
+
+    elif total_steps >= minimum_steps:
+
+        tp1_steps = total_steps
+
+        tp2_steps = 0
+
+        tp3_steps = 0
+
+    return (
+
+        Decimal(tp1_steps) * step,
+
+        Decimal(tp2_steps) * step,
+
+        Decimal(tp3_steps) * step,
+    )
+
+
+# ============================================================
+# 13.3 INDEPENDENT SQLITE FOUNDATION
+#
+# NO DELETION OF PREVIOUS DATABASES.
+#
+# EACH LOT HAS ITS OWN:
+#
+# ENTRY PRICE
+# ORIGINAL QUANTITY
+# REMAINING QUANTITY
+# TP1
+# TP2
+# TP3
+# BREAK EVEN
+# TRAILING PROFIT
+# REALIZED PROFIT
+# ============================================================
+
+def unit_13_db():
+
+    Path(
+        UNIT_13_DB_PATH
+    ).parent.mkdir(
+
+        parents=True,
+
+        exist_ok=True
+    )
+
+    db = sqlite3.connect(
+
+        UNIT_13_DB_PATH,
+
+        timeout=30
+    )
+
+    db.row_factory = sqlite3.Row
+
+    db.execute(
+        "PRAGMA journal_mode=WAL"
+    )
+
+    db.execute(
+        "PRAGMA synchronous=FULL"
+    )
+
+    db.execute(
+        "PRAGMA busy_timeout=30000"
+    )
+
+    db.execute(
+        "PRAGMA foreign_keys=ON"
+    )
+
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS unit13_lots (
+
+            lot_id TEXT PRIMARY KEY,
+
+            account_id TEXT NOT NULL,
+
+            execution_environment TEXT NOT NULL,
+
+            market_symbol TEXT NOT NULL,
+
+            order_symbol TEXT NOT NULL,
+
+            direction TEXT NOT NULL,
+
+            position_type TEXT NOT NULL,
+
+            parent_cycle_id TEXT,
+
+            source_transaction_id TEXT,
+
+            source_order_id TEXT,
+
+            exchange_position_id TEXT,
+
+            entry_price TEXT NOT NULL,
+
+            original_quantity TEXT NOT NULL,
+
+            remaining_quantity TEXT NOT NULL,
+
+            tp_closed_quantity TEXT NOT NULL
+                DEFAULT '0',
+
+            external_closed_quantity TEXT NOT NULL
+                DEFAULT '0',
+
+            restored_quantity TEXT NOT NULL
+                DEFAULT '0',
+
+            leverage TEXT NOT NULL,
+
+            contract_multiplier TEXT NOT NULL
+                DEFAULT '1',
+
+            quantity_step TEXT NOT NULL,
+
+            minimum_quantity TEXT NOT NULL,
+
+            price_step TEXT NOT NULL,
+
+            minimum_notional TEXT NOT NULL
+                DEFAULT '0',
+
+            tp1_percent TEXT NOT NULL,
+
+            tp2_percent TEXT NOT NULL,
+
+            tp3_percent TEXT NOT NULL,
+
+            tp1_floor TEXT NOT NULL,
+
+            tp2_floor TEXT NOT NULL,
+
+            tp1_quantity TEXT NOT NULL,
+
+            tp2_quantity TEXT NOT NULL,
+
+            tp3_quantity TEXT NOT NULL,
+
+            tp1_filled TEXT NOT NULL
+                DEFAULT '0',
+
+            tp2_filled TEXT NOT NULL
+                DEFAULT '0',
+
+            tp3_filled TEXT NOT NULL
+                DEFAULT '0',
+
+            break_even_filled TEXT NOT NULL
+                DEFAULT '0',
+
+            tp1_completed INTEGER NOT NULL
+                DEFAULT 0,
+
+            tp2_completed INTEGER NOT NULL
+                DEFAULT 0,
+
+            tp3_armed INTEGER NOT NULL
+                DEFAULT 0,
+
+            break_even_armed INTEGER NOT NULL
+                DEFAULT 0,
+
+            break_even_price TEXT,
+
+            trailing_peak TEXT,
+
+            trailing_price TEXT,
+
+            estimated_realized_pnl TEXT NOT NULL
+                DEFAULT '0',
+
+            confirmed_realized_pnl TEXT,
+
+            confirmed_fees TEXT,
+
+            entry_order_terminal INTEGER NOT NULL
+                DEFAULT 0,
+
+            status TEXT NOT NULL,
+
+            source TEXT NOT NULL,
+
+            created_at REAL NOT NULL,
+
+            updated_at REAL NOT NULL,
+
+            closed_at REAL
+        );
+
+        CREATE INDEX IF NOT EXISTS
+        unit13_active_lot_index
+
+        ON unit13_lots (
+
+            account_id,
+
+            order_symbol,
+
+            direction,
+
+            status
+        );
+
+        CREATE TABLE IF NOT EXISTS unit13_orders (
+
+            client_order_id TEXT PRIMARY KEY,
+
+            lot_id TEXT NOT NULL,
+
+            account_id TEXT NOT NULL,
+
+            order_symbol TEXT NOT NULL,
+
+            direction TEXT NOT NULL,
+
+            stage TEXT NOT NULL,
+
+            requested_quantity TEXT NOT NULL,
+
+            confirmed_quantity TEXT NOT NULL
+                DEFAULT '0',
+
+            accounted_quantity TEXT NOT NULL
+                DEFAULT '0',
+
+            average_fill_price TEXT,
+
+            exchange_order_id TEXT,
+
+            status TEXT NOT NULL,
+
+            request_payload TEXT NOT NULL,
+
+            exchange_response TEXT,
+
+            last_error TEXT,
+
+            created_at REAL NOT NULL,
+
+            updated_at REAL NOT NULL,
+
+            FOREIGN KEY (lot_id)
+
+                REFERENCES unit13_lots(lot_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS
+        unit13_pending_order_index
+
+        ON unit13_orders (
+
+            account_id,
+
+            order_symbol,
+
+            direction,
+
+            status
+        );
+
+        CREATE TABLE IF NOT EXISTS
+        unit13_external_movements (
+
+            movement_id TEXT PRIMARY KEY,
+
+            lot_id TEXT NOT NULL,
+
+            account_id TEXT NOT NULL,
+
+            movement_type TEXT NOT NULL,
+
+            quantity TEXT NOT NULL,
+
+            execution_price TEXT,
+
+            source_transaction_id TEXT,
+
+            created_at REAL NOT NULL,
+
+            FOREIGN KEY (lot_id)
+
+                REFERENCES unit13_lots(lot_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS unit13_events (
+
+            event_id INTEGER PRIMARY KEY
+                AUTOINCREMENT,
+
+            lot_id TEXT NOT NULL,
+
+            event_type TEXT NOT NULL,
+
+            event_data TEXT,
+
+            created_at REAL NOT NULL
+        );
+        """
+    )
+
+    db.commit()
+
+    return db
+
+
+# ============================================================
+# 13.4 PERSISTENT LOT ACCESS
+# ============================================================
+
+def unit_13_get_lot(lot_id):
+
+    db = unit_13_db()
+
+    try:
+
+        row = db.execute(
+            """
+            SELECT *
+
+            FROM unit13_lots
+
+            WHERE lot_id = ?
+            """,
+
+            (lot_id,)
+        ).fetchone()
+
+        return dict(row) if row else None
+
+    finally:
+
+        db.close()
+
+
+def unit_13_active_lots(
+    account_id,
+    order_symbol=None,
+    direction=None
+):
+
+    conditions = [
+
+        "account_id = ?",
+
+        "status IN ('ACTIVE', 'SUSPENDED')"
+    ]
+
+    parameters = [account_id]
+
+    if order_symbol is not None:
+
+        conditions.append(
+            "order_symbol = ?"
+        )
+
+        parameters.append(
+            order_symbol
+        )
+
+    if direction is not None:
+
+        conditions.append(
+            "direction = ?"
+        )
+
+        parameters.append(
+            direction
+        )
+
+    sql = (
+
+        "SELECT * FROM unit13_lots WHERE "
+
+        + " AND ".join(conditions)
+
+        + " ORDER BY created_at, lot_id"
+    )
+
+    db = unit_13_db()
+
+    try:
+
+        rows = db.execute(
+
+            sql,
+
+            parameters
+
+        ).fetchall()
+
+        return [
+
+            dict(row)
+
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+def unit_13_event(
+    db,
+    lot_id,
+    event_type,
+    event_data=None
+):
+
+    db.execute(
+        """
+        INSERT INTO unit13_events (
+
+            lot_id,
+
+            event_type,
+
+            event_data,
+
+            created_at
+        )
+
+        VALUES (?, ?, ?, ?)
+        """,
+
+        (
+
+            lot_id,
+
+            event_type,
+
+            unit_13_json(event_data),
+
+            unit_13_now()
+        )
+    )
+
+
+# ============================================================
+# 13.5 ACCEPTED TP CONFIGURATION
+#
+# USE ACCEPTED VALUES.
+#
+# NO DIRECT ACCEPTANCE OF UNVALIDATED
+# RENDER TP INPUT.
+#
+# UNIT 8 OWNS ACCEPTANCE AND REJECTION.
+# ============================================================
+
+def unit_13_tp_configuration(config):
+
+    strategy = config.get(
+        "strategy", {}
+    )
+
+    allocation = (
+
+        strategy.get(
+            "tp_allocation_percent"
+        )
+
+        or strategy.get(
+            "tp_allocation"
+        )
+
+        or {}
+    )
+
+    floors = (
+
+        strategy.get(
+            "accepted_tp_roi"
+        )
+
+        or strategy.get(
+            "tp_net_roi_floor_percent"
+        )
+
+        or {}
+    )
+
+    pct1 = unit_13_v4_D(
+
+        allocation.get(
+
+            "TP1",
+
+            allocation.get(
+
+                "tp1_percent",
+
+                strategy.get(
+                    "tp1_allocation_percent",
+                    10
+                )
+            )
+        )
+    )
+
+    pct2 = unit_13_v4_D(
+
+        allocation.get(
+
+            "TP2",
+
+            allocation.get(
+
+                "tp2_percent",
+
+                strategy.get(
+                    "tp2_allocation_percent",
+                    20
+                )
+            )
+        )
+    )
+
+    pct3 = (
+
+        Decimal("100")
+
+        - pct1
+
+        - pct2
+    )
+
+    if pct3 <= 0:
+
+        raise ValueError(
+            "INVALID TP ALLOCATION"
+        )
+
+    floor1 = unit_13_v4_D(
+
+        floors.get(
+
+            "TP1",
+
+            floors.get(
+
+                "tp1",
+
+                strategy.get(
+                    "tp1_net_roi_floor_percent",
+                    20
+                )
+            )
+        )
+    )
+
+    floor2 = unit_13_v4_D(
+
+        floors.get(
+
+            "TP2",
+
+            floors.get(
+
+                "tp2",
+
+                strategy.get(
+                    "tp2_net_roi_floor_percent",
+                    40
+                )
+            )
+        )
+    )
+
+    if floor2 <= floor1:
+
+        raise ValueError(
+            "INVALID ACCEPTED TP ROI FLOORS"
+        )
+
+    return {
+
+        "tp1_percent":
+            pct1,
+
+        "tp2_percent":
+            pct2,
+
+        "tp3_percent":
+            pct3,
+
+        "tp1_floor":
+            floor1,
+
+        "tp2_floor":
+            floor2,
+    }
+
+
+# ============================================================
+# 13.6 INDEPENDENT CONTRACT DETAILS
+#
+# EACH LOT USES ITS OWN MARKET SYMBOL.
+#
+# NO DEPENDENCY ON THE CURRENT
+# ENTRY CANDIDATE SYMBOL.
+# ============================================================
+
+def unit_13_contract_details(
+    market_symbol,
+    contract=None
+):
+
+    if contract is None:
+
+        contract = (
+            unit_8_contract_specifications(
+                market_symbol
+            )
+        )
+
+    reported_symbol = (
+
+        contract.get("market_symbol")
+
+        or contract.get("symbol")
+    )
+
+    if reported_symbol != market_symbol:
+
+        raise ValueError(
+            "LOT CONTRACT SYMBOL CONFLICT"
+        )
+
+    return {
+
+        "quantity_step":
+
+            unit_13_v4_D(
+
+                contract["quantity_step"]
+            ),
+
+        "minimum_quantity":
+
+            unit_13_v4_D(
+
+                contract["minimum_quantity"]
+            ),
+
+        "price_step":
+
+            unit_13_v4_D(
+
+                contract["price_step"]
+            ),
+
+        "contract_multiplier":
+
+            unit_13_v4_D(
+
+                contract.get(
+                    "contract_multiplier",
+                    1
+                )
+            ),
+
+        "minimum_notional":
+
+            unit_13_v4_D(
+
+                contract.get(
+                    "minimum_notional",
+                    0
+                ),
+
+                allow_zero=True
+            ),
+    }
+
+
+# ============================================================
+# 13.7 ACTUAL REMAINING LOT QUANTITY
+#
+# REMAINING =
+#
+# CONFIRMED ORIGINAL FILLS
+# + CONFIRMED RESTORATIONS
+# - CONFIRMED TP CLOSES
+# - CONFIRMED EXTERNAL CLOSES
+#
+# NEVER USE CUMULATIVE EXCHANGE SIZE
+# AS THE INDEPENDENT LOT SIZE.
+# ============================================================
+
+def unit_13_remaining_quantity(
+    original_quantity,
+    tp_closed_quantity=0,
+    external_closed_quantity=0,
+    restored_quantity=0
+):
+
+    D = unit_13_v4_D
+
+    original = D(
+
+        original_quantity,
+
+        allow_zero=True
+    )
+
+    tp_closed = D(
+
+        tp_closed_quantity,
+
+        allow_zero=True
+    )
+
+    external_closed = D(
+
+        external_closed_quantity,
+
+        allow_zero=True
+    )
+
+    restored = D(
+
+        restored_quantity,
+
+        allow_zero=True
+    )
+
+    remaining = (
+
+        original
+
+        + restored
+
+        - tp_closed
+
+        - external_closed
+    )
+
+    if remaining < 0:
+
+        raise ValueError(
+            "LOT QUANTITY ACCOUNTING CONFLICT"
+        )
+
+    return remaining
+
+
+# ============================================================
+# 13.8 REGISTER INDEPENDENT CONFIRMED LOT
+#
+# E0 FROM UNIT 12.
+#
+# B1-B5 FROM UNIT 14.
+#
+# NO REQUESTED QUANTITY SUBSTITUTION.
+# NO MARK PRICE SUBSTITUTION.
+#
+# SAME LOT ID UPDATES THE EXISTING LOT.
+# ============================================================
+
+def unit_13_register_lot(
+    config,
+    handover,
+    contract=None
+):
+
+    if handover.get(
+        "fill_confirmed"
+    ) is not True:
+
+        raise ValueError(
+            "ACTUAL LOT FILL REQUIRED"
+        )
+
+    lot_id = str(
+
+        handover["lot_id"]
+    )
+
+    account_id = handover[
+        "account_id"
+    ]
+
+    environment = handover[
+        "execution_environment"
+    ]
+
+    market_symbol = handover[
+        "market_symbol"
+    ]
+
+    order_symbol = handover[
+        "order_symbol"
+    ]
+
+    direction = str(
+
+        handover["direction"]
+
+    ).upper()
+
+    position_type = str(
+
+        handover.get(
+
+            "position_type",
+
+            handover.get(
+                "entry_type",
+                "E0"
+            )
+        )
+
+    ).upper()
+
+    if direction not in (
+        "LONG", "SHORT"
+    ):
+
+        raise ValueError(
+            "INVALID LOT DIRECTION"
+        )
+
+    if position_type not in (
+        UNIT_13_POSITION_TYPES
+    ):
+
+        raise ValueError(
+            "INVALID INDEPENDENT LOT TYPE"
+        )
+
+    quantity = unit_13_v4_D(
+
+        handover[
+            "confirmed_quantity"
+        ]
+    )
+
+    entry = unit_13_v4_D(
+
+        handover[
+            "entry_price"
+        ]
+    )
+
+    leverage = unit_13_v4_D(
+
+        handover.get(
+
+            "actual_leverage",
+
+            handover.get(
+                "selected_leverage"
+            )
+        )
+    )
+
+    terminal = int(
+
+        handover.get(
+            "entry_order_terminal",
+            False
+        )
+    )
+
+    existing = unit_13_get_lot(
+        lot_id
+    )
+
+    # --------------------------------------------------------
+    # EXISTING LOT USES PERSISTED
+    # CONTRACT AND TP CONFIGURATION.
+    # --------------------------------------------------------
+
+    if existing:
+
+        details = {
+
+            key: Decimal(existing[key])
+
+            for key in (
+
+                "quantity_step",
+
+                "minimum_quantity",
+
+                "price_step",
+
+                "contract_multiplier",
+
+                "minimum_notional"
+            )
+        }
+
+        tp = {
+
+            key: Decimal(existing[key])
+
+            for key in (
+
+                "tp1_percent",
+
+                "tp2_percent",
+
+                "tp3_percent",
+
+                "tp1_floor",
+
+                "tp2_floor"
+            )
+        }
+
+    else:
+
+        details = unit_13_contract_details(
+
+            market_symbol,
+
+            contract
+        )
+
+        tp = unit_13_tp_configuration(
+            config
+        )
+
+    q1, q2, q3 = unit_13_v4_allocation(
+
+        quantity,
+
+        details["quantity_step"],
+
+        tp["tp1_percent"],
+
+        tp["tp2_percent"],
+
+        details["minimum_quantity"]
+    )
+
+    db = unit_13_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        row = db.execute(
+            """
+            SELECT *
+
+            FROM unit13_lots
+
+            WHERE lot_id = ?
+            """,
+
+            (lot_id,)
+        ).fetchone()
+
+        now = unit_13_now()
+
+        if row:
+
+            old = dict(row)
+
+            identity = {
+
+                "account_id":
+                    account_id,
+
+                "execution_environment":
+                    environment,
+
+                "market_symbol":
+                    market_symbol,
+
+                "order_symbol":
+                    order_symbol,
+
+                "direction":
+                    direction,
+
+                "position_type":
+                    position_type,
+            }
+
+            for key, value in identity.items():
+
+                if old[key] != value:
+
+                    raise ValueError(
+
+                        "LOT IDENTITY CONFLICT: "
+
+                        + key
+                    )
+
+            old_quantity = Decimal(
+
+                old["original_quantity"]
+            )
+
+            # Ignore stale cumulative fill snapshots.
+
+            if quantity < old_quantity:
+
+                db.commit()
+
+                return old
+
+            # Do not resurrect completed lots
+            # from historical Unit 12 handovers.
+
+            if old["status"] == "CLOSED":
+
+                if quantity > old_quantity:
+
+                    unit_13_event(
+
+                        db,
+
+                        lot_id,
+
+                        "LATE_FILL_AFTER_LOT_CLOSE",
+
+                        {
+
+                            "old_quantity":
+                                old_quantity,
+
+                            "new_quantity":
+                                quantity,
+                        }
+                    )
+
+                db.commit()
+
+                return old
+
+            # Preserve TP allocations after
+            # execution has already started.
+
+            execution_started = (
+
+                Decimal(
+                    old["tp_closed_quantity"]
+                ) > 0
+
+                or Decimal(
+                    old["external_closed_quantity"]
+                ) > 0
+
+                or old["tp1_completed"]
+
+                or old["tp2_completed"]
+            )
+
+            if execution_started:
+
+                q1 = Decimal(
+                    old["tp1_quantity"]
+                )
+
+                q2 = Decimal(
+                    old["tp2_quantity"]
+                )
+
+                q3 = max(
+
+                    Decimal("0"),
+
+                    quantity - q1 - q2
+                )
+
+            remaining = (
+                unit_13_remaining_quantity(
+
+                    quantity,
+
+                    old["tp_closed_quantity"],
+
+                    old["external_closed_quantity"],
+
+                    old["restored_quantity"]
+                )
+            )
+
+            changed = (
+
+                quantity != old_quantity
+
+                or entry != Decimal(
+                    old["entry_price"]
+                )
+
+                or terminal > old[
+                    "entry_order_terminal"
+                ]
+            )
+
+            if changed:
+
+                db.execute(
+                    """
+                    UPDATE unit13_lots
+
+                    SET
+
+                        original_quantity = ?,
+
+                        remaining_quantity = ?,
+
+                        entry_price = ?,
+
+                        tp1_quantity = ?,
+
+                        tp2_quantity = ?,
+
+                        tp3_quantity = ?,
+
+                        entry_order_terminal = ?,
+
+                        updated_at = ?
+
+                    WHERE lot_id = ?
+                    """,
+
+                    (
+
+                        unit_13_amount(quantity),
+
+                        unit_13_amount(remaining),
+
+                        unit_13_amount(entry),
+
+                        unit_13_amount(q1),
+
+                        unit_13_amount(q2),
+
+                        unit_13_amount(q3),
+
+                        max(
+
+                            terminal,
+
+                            old["entry_order_terminal"]
+                        ),
+
+                        now,
+
+                        lot_id
+                    )
+                )
+
+                unit_13_event(
+
+                    db,
+
+                    lot_id,
+
+                    "CUMULATIVE_FILL_UPDATED",
+
+                    {
+
+                        "original_quantity":
+                            quantity,
+
+                        "remaining_quantity":
+                            remaining,
+
+                        "entry_price":
+                            entry,
+                    }
+                )
+
+        else:
+
+            values = {
+
+                "lot_id":
+                    lot_id,
+
+                "account_id":
+                    account_id,
+
+                "execution_environment":
+                    environment,
+
+                "market_symbol":
+                    market_symbol,
+
+                "order_symbol":
+                    order_symbol,
+
+                "direction":
+                    direction,
+
+                "position_type":
+                    position_type,
+
+                "parent_cycle_id":
+
+                    handover.get(
+                        "parent_cycle_id"
+                    ),
+
+                "source_transaction_id":
+
+                    handover.get(
+                        "transaction_id"
+                    ),
+
+                "source_order_id":
+
+                    handover.get(
+                        "exchange_order_id"
+                    ),
+
+                "exchange_position_id":
+
+                    handover.get(
+                        "exchange_position_id"
+                    ),
+
+                "entry_price":
+                    unit_13_amount(entry),
+
+                "original_quantity":
+                    unit_13_amount(quantity),
+
+                "remaining_quantity":
+                    unit_13_amount(quantity),
+
+                "leverage":
+                    unit_13_amount(leverage),
+
+                "tp1_quantity":
+                    unit_13_amount(q1),
+
+                "tp2_quantity":
+                    unit_13_amount(q2),
+
+                "tp3_quantity":
+                    unit_13_amount(q3),
+
+                "entry_order_terminal":
+                    terminal,
+
+                "status":
+                    "ACTIVE",
+
+                "source":
+
+                    handover.get(
+
+                        "source",
+
+                        "CONFIRMED_EXCHANGE_FILL"
+                    ),
+
+                "created_at":
+                    now,
+
+                "updated_at":
+                    now,
+            }
+
+            values.update({
+
+                key: unit_13_amount(value)
+
+                for key, value in details.items()
+            })
+
+            values.update({
+
+                key: unit_13_amount(value)
+
+                for key, value in tp.items()
+            })
+
+            columns = tuple(
+                values.keys()
+            )
+
+            placeholders = ",".join(
+
+                "?"
+
+                for _ in columns
+            )
+
+            db.execute(
+
+                "INSERT INTO unit13_lots ("
+
+                + ",".join(columns)
+
+                + ") VALUES ("
+
+                + placeholders
+
+                + ")",
+
+                tuple(
+
+                    values[key]
+
+                    for key in columns
+                )
+            )
+
+            unit_13_event(
+
+                db,
+
+                lot_id,
+
+                "INDEPENDENT_LOT_REGISTERED",
+
+                {
+
+                    "position_type":
+                        position_type,
+
+                    "quantity":
+                        quantity,
+
+                    "entry_price":
+                        entry,
+
+                    "tp1_quantity":
+                        q1,
+
+                    "tp2_quantity":
+                        q2,
+
+                    "tp3_quantity":
+                        q3,
+                }
+            )
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+    return unit_13_get_lot(
+        lot_id
+    )
+
+
+# ============================================================
+# 13.9 UNIT 12 CONFIRMED E0 HANDOVER
+#
+# HISTORICAL RECORDS ARE NOT AUTOMATICALLY
+# ASSUMED TO BE ACTIVE POSITIONS.
+#
+# EXISTING REGISTERED LOTS ARE UPDATED.
+#
+# NEW LOTS REQUIRE CURRENT OWNERSHIP
+# ESTABLISHED BY THE MANAGEMENT SCAN.
+# ============================================================
+
+def unit_13_import_entry_fills(
+    config,
+    unit_12_result,
+    active_lot_ids=None,
+    contracts=None
+):
+
+    contracts = contracts or {}
+
+    active_lot_ids = set(
+        active_lot_ids or []
+    )
+
+    imported = []
+
+    errors = []
+
+    handovers = (
+
+        unit_12_result.get(
+            "confirmed_fill_handovers"
+        )
+
+        or []
+    )
+
+    for handover in handovers:
+
+        lot_id = handover.get(
+            "lot_id"
+        )
+
+        existing = unit_13_get_lot(
+            lot_id
+        )
+
+        if (
+
+            existing is None
+
+            and lot_id not in active_lot_ids
+        ):
+
+            continue
+
+        try:
+
+            market_symbol = handover[
+                "market_symbol"
+            ]
+
+            lot = unit_13_register_lot(
+
+                config,
+
+                handover,
+
+                contracts.get(
+                    market_symbol
+                )
+            )
+
+            imported.append(lot)
+
+        except Exception as exc:
+
+            errors.append({
+
+                "lot_id":
+                    lot_id,
+
+                "error":
+                    str(exc),
+            })
+
+    return {
+
+        "imported_lots":
+            imported,
+
+        "import_errors":
+            errors,
+    }
+
+
+# ============================================================
+# 13.10 UNIT 14 INDEPENDENT BACKUP HANDOVER
+#
+# EACH BACKUP HAS ITS OWN LOT ID.
+#
+# NO MERGING B1 WITH E0.
+# NO MERGING B2 WITH B1.
+# NO MERGING B3 WITH B2.
+# NO MERGING B4 WITH B3.
+# NO MERGING B5 WITH B4.
+# ============================================================
+
+def unit_13_register_backup_fill(
+    config,
+    handover,
+    contract=None
+):
+
+    position_type = str(
+
+        handover.get(
+
+            "position_type",
+
+            handover.get(
+                "entry_type",
+                ""
+            )
+        )
+
+    ).upper()
+
+    if position_type not in (
+
+        "B1",
+
+        "B2",
+
+        "B3",
+
+        "B4",
+
+        "B5"
+    ):
+
+        raise ValueError(
+            "INVALID BACKUP LOT TYPE"
+        )
+
+    if not handover.get(
+        "parent_cycle_id"
+    ):
+
+        raise ValueError(
+            "BACKUP PARENT CYCLE UNAVAILABLE"
+        )
+
+    return unit_13_register_lot(
+
+        config,
+
+        handover,
+
+        contract
+    )
+
+
+# ============================================================
+# 13.11 CONFIRMED EXTERNAL LOT MOVEMENTS
+#
+# UNIT 14 HEDGE CLOSE:
+# REDUCE ORIGINAL LOT REMAINING QUANTITY.
+#
+# UNIT 14 RECOVERY OPEN:
+# RESTORE CONFIRMED LOT QUANTITY.
+#
+# MOVEMENT ID MUST IDENTIFY THE
+# ACTUAL INCREMENTAL CONFIRMED FILL.
+#
+# SAME MOVEMENT CANNOT BE COUNTED TWICE.
+# ============================================================
+
+def unit_13_apply_external_movement(
+    lot_id,
+    movement_id,
+    movement_type,
+    quantity,
+    execution_price=None,
+    source_transaction_id=None
+):
+
+    movement_type = str(
+        movement_type
+    ).upper()
+
+    if movement_type not in (
+
+        "HEDGE_CLOSE",
+
+        "RECOVERY_OPEN",
+
+        "EXTERNAL_CLOSE"
+    ):
+
+        raise ValueError(
+            "INVALID LOT MOVEMENT"
+        )
+
+    quantity = unit_13_v4_D(
+        quantity
+    )
+
+    db = unit_13_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        existing = db.execute(
+            """
+            SELECT *
+
+            FROM unit13_external_movements
+
+            WHERE movement_id = ?
+            """,
+
+            (movement_id,)
+        ).fetchone()
+
+        if existing:
+
+            if (
+
+                existing["lot_id"] != lot_id
+
+                or existing["movement_type"]
+                != movement_type
+
+                or Decimal(
+                    existing["quantity"]
+                ) != quantity
+            ):
+
+                raise ValueError(
+                    "MOVEMENT ID CONFLICT"
+                )
+
+            db.commit()
+
+            return unit_13_get_lot(
+                lot_id
+            )
+
+        row = db.execute(
+            """
+            SELECT *
+
+            FROM unit13_lots
+
+            WHERE lot_id = ?
+            """,
+
+            (lot_id,)
+        ).fetchone()
+
+        if row is None:
+
+            raise ValueError(
+                "MOVEMENT LOT NOT FOUND"
+            )
+
+        lot = dict(row)
+
+        if lot["status"] == "CLOSED":
+
+            raise ValueError(
+                "MOVEMENT TARGET LOT CLOSED"
+            )
+
+        external_closed = Decimal(
+
+            lot["external_closed_quantity"]
+        )
+
+        restored = Decimal(
+
+            lot["restored_quantity"]
+        )
+
+        if movement_type in (
+
+            "HEDGE_CLOSE",
+
+            "EXTERNAL_CLOSE"
+        ):
+
+            external_closed += quantity
+
+        else:
+
+            restored += quantity
+
+        remaining = (
+            unit_13_remaining_quantity(
+
+                lot["original_quantity"],
+
+                lot["tp_closed_quantity"],
+
+                external_closed,
+
+                restored
+            )
+        )
+
+        now = unit_13_now()
+
+        status = "ACTIVE"
+
+        closed_at = None
+
+        if remaining == 0:
+
+            if movement_type == "HEDGE_CLOSE":
+
+                status = "SUSPENDED"
+
+            else:
+
+                status = "CLOSED"
+
+                closed_at = now
+
+        db.execute(
+            """
+            INSERT INTO
+            unit13_external_movements (
+
+                movement_id,
+
+                lot_id,
+
+                account_id,
+
+                movement_type,
+
+                quantity,
+
+                execution_price,
+
+                source_transaction_id,
+
+                created_at
+            )
+
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+
+            (
+
+                movement_id,
+
+                lot_id,
+
+                lot["account_id"],
+
+                movement_type,
+
+                unit_13_amount(quantity),
+
+                (
+
+                    unit_13_amount(
+                        execution_price
+                    )
+
+                    if execution_price is not None
+
+                    else None
+                ),
+
+                source_transaction_id,
+
+                now
+            )
+        )
+
+        db.execute(
+            """
+            UPDATE unit13_lots
+
+            SET
+
+                external_closed_quantity = ?,
+
+                restored_quantity = ?,
+
+                remaining_quantity = ?,
+
+                status = ?,
+
+                updated_at = ?,
+
+                closed_at = ?
+
+            WHERE lot_id = ?
+            """,
+
+            (
+
+                unit_13_amount(
+                    external_closed
+                ),
+
+                unit_13_amount(restored),
+
+                unit_13_amount(remaining),
+
+                status,
+
+                now,
+
+                closed_at,
+
+                lot_id
+            )
+        )
+
+        unit_13_event(
+
+            db,
+
+            lot_id,
+
+            movement_type,
+
+            {
+
+                "movement_id":
+                    movement_id,
+
+                "quantity":
+                    quantity,
+
+                "remaining_quantity":
+                    remaining,
+            }
+        )
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+    return unit_13_get_lot(
+        lot_id
+    )
+
+
+# ============================================================
+# 13.12 PENDING TP ORDER ACCOUNTING
+#
+# PERSISTENT RESERVATIONS ARE USED TO
+# PREVENT DUPLICATE CLOSE ORDERS.
+#
+# NO AVAILABLE BALANCE DEPENDENCY.
+# ============================================================
+
+def unit_13_pending_orders(
+    account_id,
+    order_symbol=None,
+    direction=None,
+    lot_id=None
+):
+
+    conditions = [
+
+        "account_id = ?",
+
+        """
+
+        status IN (
+
+            'SUBMITTING',
+
+            'ACK_UNKNOWN',
+
+            'ACKNOWLEDGED',
+
+            'PARTIALLY_FILLED'
+        )
+
+        """
+    ]
+
+    parameters = [account_id]
+
+    for key, value in (
+
+        ("order_symbol", order_symbol),
+
+        ("direction", direction),
+
+        ("lot_id", lot_id)
+    ):
+
+        if value is not None:
+
+            conditions.append(
+                key + " = ?"
+            )
+
+            parameters.append(value)
+
+    sql = (
+
+        "SELECT * FROM unit13_orders WHERE "
+
+        + " AND ".join(conditions)
+
+        + " ORDER BY created_at"
+    )
+
+    db = unit_13_db()
+
+    try:
+
+        rows = db.execute(
+
+            sql,
+
+            parameters
+
+        ).fetchall()
+
+        return [
+
+            dict(row)
+
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+def unit_13_pending_close_quantity(
+    account_id,
+    order_symbol,
+    direction,
+    lot_id=None
+):
+
+    pending = unit_13_pending_orders(
+
+        account_id,
+
+        order_symbol,
+
+        direction,
+
+        lot_id
+    )
+
+    reserved = Decimal("0")
+
+    for order in pending:
+
+        requested = Decimal(
+
+            order["requested_quantity"]
+        )
+
+        confirmed = Decimal(
+
+            order["confirmed_quantity"]
+        )
+
+        reserved += max(
+
+            Decimal("0"),
+
+            requested - confirmed
+        )
+
+    return reserved
+
+
+# ============================================================
+# 13.13 INDEPENDENT ACTIVE POSITION SELECTION
+#
+# SELECT ACTUAL ACCOUNT POSITION BY:
+#
+# ACCOUNT
+# SYMBOL
+# DIRECTION
+#
+# NEVER BY THE CURRENT ENTRY SIGNAL.
+# ============================================================
+
+def unit_13_select_active_position(
+    position_snapshot,
+    account_id,
+    order_symbol,
+    direction
+):
+
+    if position_snapshot.get(
+        "positions_received"
+    ) is not True:
+
+        raise ValueError(
+            "EXCHANGE POSITION STATE UNAVAILABLE"
+        )
+
+    if position_snapshot.get(
+        "account_id"
+    ) != account_id:
+
+        raise ValueError(
+            "POSITION ACCOUNT CONFLICT"
+        )
+
+    positions = position_snapshot.get(
+
+        "open_positions",
+
+        []
+    )
+
+    selected = []
+
+    for position in positions:
+
+        symbol = (
+
+            position.get("order_symbol")
+
+            or position.get("symbol")
+        )
+
+        side = str(
+
+            position.get(
+
+                "direction",
+
+                position.get("side", "")
+            )
+
+        ).upper()
+
+        if symbol != order_symbol:
+
+            continue
+
+        if side != direction:
+
+            continue
+
+        quantity = unit_13_v4_D(
+
+            position["size"],
+
+            allow_zero=True
+        )
+
+        if quantity > 0:
+
+            selected.append(position)
+
+    if not selected:
+
+        return None
+
+    if len(selected) != 1:
+
+        raise ValueError(
+            "MULTIPLE MATCHING EXCHANGE POSITIONS"
+        )
+
+    return selected[0]
+
+
+# ============================================================
+# 13.14 INDEPENDENT LOT EXECUTABLE CAPACITY
+#
+# LOT REMAINING QUANTITY IS INDEPENDENT.
+#
+# ACTUAL EXCHANGE SIZE IS ONLY THE
+# PHYSICAL CLOSING CAPACITY.
+#
+# DO NOT CLOSE QUANTITY OWNED BY
+# ANOTHER INDEPENDENT LOT.
+# ============================================================
+
+def unit_13_lot_close_capacity(
+    lot,
+    position_snapshot,
+    external_pending_quantity=0
+):
+
+    D = unit_13_v4_D
+
+    remaining = D(
+
+        lot["remaining_quantity"],
+
+        allow_zero=True
+    )
+
+    position = (
+        unit_13_select_active_position(
+
+            position_snapshot,
+
+            lot["account_id"],
+
+            lot["order_symbol"],
+
+            lot["direction"]
+        )
+    )
+
+    exchange_size = (
+
+        D(
+
+            position["size"],
+
+            allow_zero=True
+        )
+
+        if position is not None
+
+        else Decimal("0")
+    )
+
+    all_lots = unit_13_active_lots(
+
+        lot["account_id"],
+
+        lot["order_symbol"],
+
+        lot["direction"]
+    )
+
+    total_owned = sum(
+
+        (
+
+            Decimal(
+                item["remaining_quantity"]
+            )
+
+            for item in all_lots
+        ),
+
+        Decimal("0")
+    )
+
+    total_pending = (
+        unit_13_pending_close_quantity(
+
+            lot["account_id"],
+
+            lot["order_symbol"],
+
+            lot["direction"]
+        )
+    )
+
+    lot_pending = (
+        unit_13_pending_close_quantity(
+
+            lot["account_id"],
+
+            lot["order_symbol"],
+
+            lot["direction"],
+
+            lot["lot_id"]
+        )
+    )
+
+    external_pending = D(
+
+        external_pending_quantity,
+
+        allow_zero=True
+    )
+
+    exchange_available = max(
+
+        Decimal("0"),
+
+        exchange_size
+
+        - total_pending
+
+        - external_pending
+    )
+
+    lot_available = max(
+
+        Decimal("0"),
+
+        remaining - lot_pending
+    )
+
+    ownership_shortfall = max(
+
+        Decimal("0"),
+
+        total_owned - exchange_size
+    )
+
+    # An unexplained ownership shortfall
+    # must not be assigned arbitrarily
+    # to E0 or any backup lot.
+
+    executable = (
+
+        min(
+
+            exchange_available,
+
+            lot_available
+        )
+
+        if ownership_shortfall == 0
+
+        else Decimal("0")
+    )
+
+    executable = unit_13_floor(
+
+        executable,
+
+        lot["quantity_step"]
+    )
+
+    return {
+
+        "lot_id":
+
+            lot["lot_id"],
+
+        "position_type":
+
+            lot["position_type"],
+
+        "lot_remaining_quantity":
+            remaining,
+
+        "exchange_position_quantity":
+            exchange_size,
+
+        "total_owned_quantity":
+            total_owned,
+
+        "ownership_shortfall":
+            ownership_shortfall,
+
+        "unassigned_exchange_quantity":
+
+            max(
+
+                Decimal("0"),
+
+                exchange_size - total_owned
+            ),
+
+        "total_pending_close_quantity":
+            total_pending,
+
+        "lot_pending_close_quantity":
+            lot_pending,
+
+        "external_pending_quantity":
+            external_pending,
+
+        "executable_close_quantity":
+            executable,
+
+        "exchange_position":
+            position,
+
+        "reason":
+
+            "OWNERSHIP_RECONCILIATION_REQUIRED"
+
+            if ownership_shortfall > 0
+
+            else "CAPACITY_CALCULATED",
+    }
+
+
+# ============================================================
+# 13.15 INDEPENDENT LOT REPORT
+# ============================================================
+
+def unit_13_lot_report(lot):
+
+    log("-" * 72)
+
+    fields = (
+
+        ("LOT ID", "lot_id"),
+
+        ("POSITION TYPE", "position_type"),
+
+        ("MARKET SYMBOL", "market_symbol"),
+
+        ("ORDER SYMBOL", "order_symbol"),
+
+        ("DIRECTION", "direction"),
+
+        ("ENTRY PRICE", "entry_price"),
+
+        ("ORIGINAL QUANTITY", "original_quantity"),
+
+        ("REMAINING QUANTITY", "remaining_quantity"),
+
+        ("LEVERAGE", "leverage"),
+
+        ("TP1 QUANTITY", "tp1_quantity"),
+
+        ("TP2 QUANTITY", "tp2_quantity"),
+
+        ("TP3 QUANTITY", "tp3_quantity"),
+
+        ("TP1 FILLED", "tp1_filled"),
+
+        ("TP2 FILLED", "tp2_filled"),
+
+        ("TP3 FILLED", "tp3_filled"),
+
+        ("TP1 COMPLETED", "tp1_completed"),
+
+        ("TP2 COMPLETED", "tp2_completed"),
+
+        ("BREAK EVEN ARMED", "break_even_armed"),
+
+        ("TP3 ARMED", "tp3_armed"),
+
+        ("STATUS", "status"),
+    )
+
+    for label, key in fields:
+
+        log(
+
+            "UNIT 13 "
+
+            + label
+
+            + " = "
+
+            + str(lot.get(key))
+        )
+
+
+# ============================================================
+# END UNIT 13 V11
+# PART 1 OF 3
+#
+# INDEPENDENT E0 AND B1-B5 LOTS.
+# PERSISTENT ACTUAL FILL ACCOUNTING.
+# INDEPENDENT TP ALLOCATION.
+# INDEPENDENT ACTIVE POSITION SELECTION.
+# IDEMPOTENT EXTERNAL MOVEMENT ACCOUNTING.
+#
+# PART 2 STARTS AT ZERO INDENTATION.
+# ============================================================
+
+
