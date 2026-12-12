@@ -60223,3 +60223,4618 @@ def unit15_part1_local_test():
 #
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# COMPLETE UNIT 15 V9
+# PART 2 OF 3
+#
+# READ-ONLY EXECUTION DATA EXTRACTION
+# INDEPENDENT E0 AND B1-B5 ACCOUNTING
+# TP1 / TP2 / TP3 / BREAK EVEN
+# H1 / H2 / R1 / R2
+# EXCHANGE HISTORY
+# CONFIRMED AND ESTIMATED PNL
+# PERFORMANCE ANALYSIS
+# REPORT GENERATION
+#
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 15.33 REPORTING SOURCE DATABASES
+#
+# USE CURRENT EXECUTION DATABASE PATHS.
+# NO DUPLICATE HARDCODED EXECUTION PATHS.
+# ============================================================
+
+def unit15_execution_databases():
+
+    return {
+        12: globals().get(
+            "UNIT_12_DB_PATH"
+        ),
+
+        13: globals().get(
+            "UNIT_13_DB_PATH"
+        ),
+
+        14: globals().get(
+            "UNIT_14_DB_PATH"
+        ),
+    }
+
+
+# ============================================================
+# 15.34 READ-ONLY SQLITE CONNECTION
+#
+# NEVER CREATE AN EXECUTION DATABASE
+# FROM THE REPORTING UNIT.
+# ============================================================
+
+def unit15_readonly_db(path):
+
+    if not path:
+
+        raise ValueError(
+            "EXECUTION DATABASE PATH UNAVAILABLE"
+        )
+
+    if not os.path.isfile(path):
+
+        raise FileNotFoundError(
+            str(path)
+        )
+
+    uri = (
+        Path(path).resolve().as_uri()
+        + "?mode=ro"
+    )
+
+    db = sqlite3.connect(
+        uri,
+        uri=True,
+        timeout=5
+    )
+
+    db.row_factory = sqlite3.Row
+
+    db.execute(
+        "PRAGMA query_only=ON"
+    )
+
+    db.execute(
+        "PRAGMA busy_timeout=5000"
+    )
+
+    return db
+
+
+# ============================================================
+# 15.35 DATABASE TABLE DISCOVERY
+# ============================================================
+
+def unit15_database_tables(db):
+
+    rows = db.execute(
+        """
+        SELECT name
+        FROM sqlite_master
+        WHERE type = 'table'
+        """
+    ).fetchall()
+
+    return {
+        row["name"]
+        for row in rows
+    }
+
+
+def unit15_table_columns(
+    db,
+    table
+):
+
+    if table not in unit15_database_tables(
+        db
+    ):
+
+        return set()
+
+    if not re.fullmatch(
+        r"[A-Za-z0-9_]+",
+        table
+    ):
+
+        raise ValueError(
+            "INVALID TABLE NAME"
+        )
+
+    rows = db.execute(
+        "PRAGMA table_info(" + table + ")"
+    ).fetchall()
+
+    return {
+        row["name"]
+        for row in rows
+    }
+
+
+# ============================================================
+# 15.36 READ ACCOUNT-SPECIFIC RECORDS
+#
+# NO CROSS-ACCOUNT ATTRIBUTION.
+# ============================================================
+
+def unit15_read_account_rows(
+    db,
+    table,
+    account_id
+):
+
+    columns = unit15_table_columns(
+        db,
+        table
+    )
+
+    if not columns:
+
+        raise ValueError(
+            "REPORTING TABLE UNAVAILABLE: "
+            + table
+        )
+
+    if "account_id" not in columns:
+
+        raise ValueError(
+            "ACCOUNT IDENTITY UNAVAILABLE: "
+            + table
+        )
+
+    rows = db.execute(
+        "SELECT * FROM "
+        + table
+        + " WHERE account_id = ?",
+        (account_id,)
+    ).fetchall()
+
+    return [
+        dict(row)
+        for row in rows
+    ]
+
+
+# ============================================================
+# 15.37 REPORTING RECORD IDENTITY
+#
+# SAME EXECUTION RECORD RETAINS
+# SAME REPORTING ID THROUGH RESTARTS.
+# ============================================================
+
+def unit15_execution_record_id(
+    account_id,
+    source_unit,
+    transaction_id
+):
+
+    raw = "|".join(
+        (
+            str(account_id),
+            str(source_unit),
+            str(transaction_id)
+        )
+    )
+
+    return (
+        "U15E-"
+        + hashlib.sha256(
+            raw.encode("utf-8")
+        ).hexdigest()
+    )
+
+
+# ============================================================
+# 15.38 NORMALIZE EXECUTION DIRECTION
+# ============================================================
+
+def unit15_direction(value):
+
+    direction = str(
+        value or ""
+    ).strip().upper()
+
+    if direction in (
+        "LONG",
+        "SHORT"
+    ):
+
+        return direction
+
+    return None
+
+
+# ============================================================
+# 15.39 NORMALIZE EXECUTION STAGE
+# ============================================================
+
+def unit15_stage(value):
+
+    stage = str(
+        value or ""
+    ).strip().upper()
+
+    aliases = {
+        "EO": "E0",
+        "ENTRY": "E0",
+        "ORIGINAL_ENTRY": "E0",
+        "TP3-C": "TP3",
+        "TP3-B": "TP3",
+        "TP3-A": "TP3",
+        "BE": "BREAK_EVEN",
+        "BREAKEVEN": "BREAK_EVEN",
+        "BREAK-EVEN": "BREAK_EVEN",
+    }
+
+    stage = aliases.get(
+        stage,
+        stage
+    )
+
+    if stage in UNIT_15_STAGE_NAMES:
+
+        return stage
+
+    for prefix in (
+        "H1",
+        "H2",
+        "R1",
+        "R2",
+        "B1",
+        "B2",
+        "B3",
+        "B4",
+        "B5"
+    ):
+
+        if stage.startswith(
+            prefix + "-"
+        ):
+
+            return prefix
+
+    return stage or "UNKNOWN"
+
+
+# ============================================================
+# 15.40 NORMALIZED EXECUTION RECORD
+#
+# CONFIRMED PNL AND ESTIMATED PNL
+# ARE DIFFERENT REPORTING FIELDS.
+# ============================================================
+
+def unit15_execution_record(
+    context,
+    source_unit,
+    transaction_id,
+    record,
+    stage,
+    action,
+    quantity,
+    execution_price=None,
+    execution_time=None,
+    lot_id=None,
+    cycle_id=None,
+    position_type=None
+):
+
+    quantity = unit15_num(
+        quantity
+    )
+
+    if quantity is None or quantity <= 0:
+
+        return None
+
+    if not transaction_id:
+
+        return None
+
+    return {
+
+        "record_id":
+            unit15_execution_record_id(
+                context["account_id"],
+                source_unit,
+                transaction_id
+            ),
+
+        "account_id":
+            context["account_id"],
+
+        "execution_environment":
+            context["execution_environment"],
+
+        "source_unit":
+            source_unit,
+
+        "source_transaction_id":
+            str(transaction_id),
+
+        "exchange_order_id":
+            unit15_value(
+                record,
+                "exchange_order_id",
+                "orderId"
+            ),
+
+        "client_order_id":
+            unit15_value(
+                record,
+                "client_order_id",
+                "clientOrderId",
+                "newClientOrderId"
+            ),
+
+        "cycle_id":
+            cycle_id,
+
+        "lot_id":
+            lot_id,
+
+        "position_type":
+            position_type,
+
+        "market_symbol":
+            record.get("market_symbol"),
+
+        "order_symbol":
+            unit15_value(
+                record,
+                "order_symbol",
+                "symbol"
+            ),
+
+        "direction":
+            unit15_direction(
+                record.get("direction")
+            ),
+
+        "stage":
+            unit15_stage(stage),
+
+        "action":
+            str(action).upper(),
+
+        "confirmed_quantity":
+            unit15_amount(quantity),
+
+        "average_fill_price":
+            unit15_amount(
+                execution_price
+            ),
+
+        "confirmed_realized_pnl":
+            unit15_amount(
+                record.get(
+                    "confirmed_realized_pnl"
+                )
+            ),
+
+        "confirmed_fee":
+            unit15_amount(
+                unit15_value(
+                    record,
+                    "confirmed_fee",
+                    "confirmed_fees"
+                )
+            ),
+
+        "estimated_realized_pnl":
+            unit15_amount(
+                record.get(
+                    "estimated_realized_pnl"
+                )
+            ),
+
+        "execution_time":
+            unit15_ms(execution_time),
+
+        "source":
+            "UNIT_" + str(source_unit),
+
+        "raw_record":
+            unit15_json(record),
+
+        "updated_at":
+            unit15_now_ms(),
+    }
+
+
+# ============================================================
+# 15.41 PERSIST NORMALIZED EXECUTION
+#
+# UPSERT CUMULATIVE ORDER RECORDS.
+# DO NOT ADD SAME ORDER TWICE.
+# ============================================================
+
+def unit15_save_execution_record(
+    record
+):
+
+    if record is None:
+
+        return False
+
+    columns = (
+        "record_id",
+        "account_id",
+        "execution_environment",
+        "source_unit",
+        "source_transaction_id",
+        "exchange_order_id",
+        "client_order_id",
+        "cycle_id",
+        "lot_id",
+        "position_type",
+        "market_symbol",
+        "order_symbol",
+        "direction",
+        "stage",
+        "action",
+        "confirmed_quantity",
+        "average_fill_price",
+        "confirmed_realized_pnl",
+        "confirmed_fee",
+        "estimated_realized_pnl",
+        "execution_time",
+        "source",
+        "raw_record",
+        "updated_at",
+    )
+
+    immutable = {
+        "record_id",
+        "account_id",
+        "execution_environment",
+        "source_unit",
+        "source_transaction_id",
+    }
+
+    update_columns = [
+        column
+        for column in columns
+        if column not in immutable
+    ]
+
+    placeholders = ",".join(
+        "?"
+        for _ in columns
+    )
+
+    assignments = ",".join(
+        column
+        + "=COALESCE(excluded."
+        + column
+        + ",unit15_execution_records."
+        + column
+        + ")"
+
+        for column in update_columns
+    )
+
+    sql = (
+        "INSERT INTO unit15_execution_records ("
+        + ",".join(columns)
+        + ") VALUES ("
+        + placeholders
+        + ") ON CONFLICT(record_id) "
+        + "DO UPDATE SET "
+        + assignments
+    )
+
+    db = unit15_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        previous = db.execute(
+            """
+            SELECT confirmed_quantity
+            FROM unit15_execution_records
+            WHERE record_id = ?
+            """,
+            (record["record_id"],)
+        ).fetchone()
+
+        if previous is not None:
+
+            old_quantity = unit15_num(
+                previous["confirmed_quantity"]
+            )
+
+            new_quantity = unit15_num(
+                record["confirmed_quantity"]
+            )
+
+            if (
+                old_quantity is not None
+                and new_quantity is not None
+                and new_quantity < old_quantity
+            ):
+
+                db.commit()
+
+                return False
+
+        db.execute(
+            sql,
+            tuple(
+                record.get(column)
+                for column in columns
+            )
+        )
+
+        db.commit()
+
+        return True
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.42 UNIT 12 CONFIRMED E0 EXTRACTION
+#
+# IGNORE UNFILLED ENTRY REQUESTS.
+# INCLUDE CONFIRMED PARTIAL FILLS.
+# ============================================================
+
+def unit15_extract_unit12(
+    context
+):
+
+    path = unit15_execution_databases()[12]
+
+    db = unit15_readonly_db(
+        path
+    )
+
+    try:
+
+        rows = unit15_read_account_rows(
+            db,
+            "unit12_transactions",
+            context["account_id"]
+        )
+
+    finally:
+
+        db.close()
+
+    records = []
+
+    for row in rows:
+
+        if (
+            row.get("execution_environment")
+            != context["execution_environment"]
+        ):
+
+            continue
+
+        quantity = unit15_num(
+            row.get("confirmed_quantity")
+        )
+
+        if quantity is None or quantity <= 0:
+
+            continue
+
+        transaction_id = row.get(
+            "transaction_id"
+        )
+
+        if not transaction_id:
+
+            continue
+
+        lot_id = (
+            "E0-" + str(transaction_id)
+        )
+
+        record = unit15_execution_record(
+            context=context,
+            source_unit=12,
+            transaction_id=transaction_id,
+            record=row,
+            stage="E0",
+            action="OPEN",
+            quantity=quantity,
+            execution_price=row.get(
+                "average_fill_price"
+            ),
+            execution_time=row.get(
+                "confirmed_at"
+            ),
+            lot_id=lot_id,
+            cycle_id=lot_id,
+            position_type="E0"
+        )
+
+        if record is not None:
+
+            records.append(record)
+
+    return records
+
+
+# ============================================================
+# 15.43 UNIT 13 INDEPENDENT LOT EXTRACTION
+#
+# E0 AND B1-B5 REMAIN SEPARATE.
+# ============================================================
+
+def unit15_extract_unit13_lots(
+    context
+):
+
+    path = unit15_execution_databases()[13]
+
+    db = unit15_readonly_db(
+        path
+    )
+
+    try:
+
+        rows = unit15_read_account_rows(
+            db,
+            "unit13_lots",
+            context["account_id"]
+        )
+
+    finally:
+
+        db.close()
+
+    return [
+
+        row
+
+        for row in rows
+
+        if (
+            row.get("execution_environment")
+            == context["execution_environment"]
+        )
+    ]
+
+
+# ============================================================
+# 15.44 UNIT 13 CONFIRMED TP EXTRACTION
+#
+# NO ESTIMATION OF FILLED QUANTITY
+# FROM TARGET QUANTITY.
+# ============================================================
+
+def unit15_extract_unit13(
+    context
+):
+
+    path = unit15_execution_databases()[13]
+
+    db = unit15_readonly_db(
+        path
+    )
+
+    try:
+
+        lots = unit15_read_account_rows(
+            db,
+            "unit13_lots",
+            context["account_id"]
+        )
+
+        orders = unit15_read_account_rows(
+            db,
+            "unit13_orders",
+            context["account_id"]
+        )
+
+    finally:
+
+        db.close()
+
+    lot_map = {
+        lot["lot_id"]: lot
+        for lot in lots
+    }
+
+    records = []
+
+    for order in orders:
+
+        quantity = unit15_num(
+            order.get(
+                "confirmed_quantity"
+            )
+        )
+
+        if quantity is None or quantity <= 0:
+
+            continue
+
+        lot = lot_map.get(
+            order.get("lot_id")
+        )
+
+        if lot is None:
+
+            continue
+
+        if (
+            lot.get("execution_environment")
+            != context["execution_environment"]
+        ):
+
+            continue
+
+        merged = dict(order)
+
+        merged["market_symbol"] = lot.get(
+            "market_symbol"
+        )
+
+        merged["order_symbol"] = lot.get(
+            "order_symbol"
+        )
+
+        merged["direction"] = lot.get(
+            "direction"
+        )
+
+        # Do not copy cumulative lot PNL
+        # into every individual TP order.
+
+        stage = unit15_stage(
+            order.get("stage")
+        )
+
+        record = unit15_execution_record(
+            context=context,
+            source_unit=13,
+            transaction_id=order.get(
+                "client_order_id"
+            ),
+            record=merged,
+            stage=stage,
+            action="CLOSE",
+            quantity=quantity,
+            execution_price=order.get(
+                "average_fill_price"
+            ),
+            execution_time=unit15_value(
+                order,
+                "execution_time",
+                "filled_at",
+                "confirmed_at"
+            ),
+            lot_id=lot["lot_id"],
+            cycle_id=(
+                lot.get("parent_cycle_id")
+                or lot["lot_id"]
+            ),
+            position_type=lot.get(
+                "position_type"
+            )
+        )
+
+        if record is not None:
+
+            records.append(record)
+
+    return records
+
+
+# ============================================================
+# 15.45 UNIT 14 PROTECTION CYCLE EXTRACTION
+# ============================================================
+
+def unit15_extract_unit14_cycles(
+    context
+):
+
+    path = unit15_execution_databases()[14]
+
+    db = unit15_readonly_db(
+        path
+    )
+
+    try:
+
+        rows = unit15_read_account_rows(
+            db,
+            "unit14_cycles",
+            context["account_id"]
+        )
+
+    finally:
+
+        db.close()
+
+    return [
+
+        row
+
+        for row in rows
+
+        if (
+            row.get("execution_environment")
+            == context["execution_environment"]
+        )
+    ]
+
+
+# ============================================================
+# 15.46 UNIT 14 TRANSACTION EXTRACTION
+#
+# H1-C / H1-H
+# H2-C / H2-H
+# R1-C / R1-O
+# R2-C / R2-O
+# B1 / B2 / B3 / B4 / B5
+#
+# EACH INCREMENTAL TRANSACTION
+# RETAINS ITS OWN IDENTITY.
+# ============================================================
+
+def unit15_extract_unit14(
+    context
+):
+
+    path = unit15_execution_databases()[14]
+
+    db = unit15_readonly_db(
+        path
+    )
+
+    try:
+
+        cycles = unit15_read_account_rows(
+            db,
+            "unit14_cycles",
+            context["account_id"]
+        )
+
+        cycle_map = {
+            cycle["cycle_id"]: cycle
+
+            for cycle in cycles
+
+            if (
+                cycle.get(
+                    "execution_environment"
+                )
+                == context[
+                    "execution_environment"
+                ]
+            )
+        }
+
+        rows = db.execute(
+            """
+            SELECT t.*
+            FROM unit14_transactions t
+
+            JOIN unit14_cycles c
+            ON c.cycle_id = t.cycle_id
+
+            WHERE c.account_id = ?
+            """,
+            (context["account_id"],)
+        ).fetchall()
+
+        backups = db.execute(
+            """
+            SELECT b.*
+            FROM unit14_backups b
+
+            JOIN unit14_cycles c
+            ON c.cycle_id = b.cycle_id
+
+            WHERE c.account_id = ?
+            """,
+            (context["account_id"],)
+        ).fetchall()
+
+        orders = unit15_read_account_rows(
+            db,
+            "unit14_orders",
+            context["account_id"]
+        )
+
+    finally:
+
+        db.close()
+
+    backup_map = {
+
+        (
+            row["cycle_id"],
+            row["stage"]
+        ): dict(row)
+
+        for row in backups
+    }
+
+    order_map = {
+        row["client_order_id"]: row
+        for row in orders
+    }
+
+    records = []
+
+    for raw in rows:
+
+        row = dict(raw)
+
+        cycle = cycle_map.get(
+            row["cycle_id"]
+        )
+
+        if cycle is None:
+
+            continue
+
+        quantity = unit15_num(
+            row.get("quantity")
+        )
+
+        if quantity is None or quantity <= 0:
+
+            continue
+
+        stage = unit15_stage(
+            row.get("stage")
+        )
+
+        action = str(
+            row.get("action") or ""
+        ).upper()
+
+        if action not in (
+            "OPEN",
+            "CLOSE"
+        ):
+
+            continue
+
+        merged = dict(row)
+
+        merged["market_symbol"] = cycle.get(
+            "market_symbol"
+        )
+
+        merged["order_symbol"] = cycle.get(
+            "order_symbol"
+        )
+
+        order = order_map.get(
+            row.get("client_order_id"),
+            {}
+        )
+
+        merged["exchange_order_id"] = (
+            order.get("exchange_order_id")
+        )
+
+        lot_id = cycle.get(
+            "lot_id"
+        )
+
+        position_type = "E0"
+
+        if stage in (
+            "B1",
+            "B2",
+            "B3",
+            "B4",
+            "B5"
+        ):
+
+            backup = backup_map.get(
+                (
+                    cycle["cycle_id"],
+                    stage
+                )
+            )
+
+            lot_id = (
+                backup.get("lot_id")
+                if backup
+                else None
+            )
+
+            position_type = stage
+
+        record = unit15_execution_record(
+            context=context,
+            source_unit=14,
+            transaction_id=row.get(
+                "transaction_id"
+            ),
+            record=merged,
+            stage=stage,
+            action=action,
+            quantity=quantity,
+            execution_price=row.get(
+                "execution_price"
+            ),
+            execution_time=row.get(
+                "created_at"
+            ),
+            lot_id=lot_id,
+            cycle_id=cycle["cycle_id"],
+            position_type=position_type
+        )
+
+        if record is not None:
+
+            records.append(record)
+
+    return records
+
+
+# ============================================================
+# 15.47 INDEPENDENT SOURCE SYNCHRONIZATION
+#
+# UNIT 12 FAILURE DOES NOT PREVENT
+# UNIT 13 OR UNIT 14 REPORTING.
+# ============================================================
+
+def unit15_sync_execution_sources(
+    context
+):
+
+    account_id = context["account_id"]
+
+    sources = (
+        (12, unit15_extract_unit12),
+        (13, unit15_extract_unit13),
+        (14, unit15_extract_unit14),
+    )
+
+    result = {
+        "sources": {},
+        "records_processed": 0,
+        "errors": [],
+        "exchange_write": False,
+    }
+
+    for source_unit, reader in sources:
+
+        component = (
+            "UNIT_" + str(source_unit)
+        )
+
+        try:
+
+            records = reader(
+                context
+            )
+
+            processed = 0
+
+            for record in records:
+
+                if unit15_save_execution_record(
+                    record
+                ):
+
+                    processed += 1
+
+                unit15_register_symbol(
+                    context,
+                    record.get(
+                        "market_symbol"
+                    ),
+                    record.get(
+                        "order_symbol"
+                    )
+                )
+
+            result["sources"][
+                source_unit
+            ] = {
+                "status": "OK",
+                "records": len(records),
+                "processed": processed,
+            }
+
+            result[
+                "records_processed"
+            ] += processed
+
+            unit15_health_set(
+                account_id,
+                component
+            )
+
+        except Exception as exc:
+
+            error = {
+                "source_unit": source_unit,
+                "error": str(exc),
+            }
+
+            result["errors"].append(
+                error
+            )
+
+            result["sources"][
+                source_unit
+            ] = {
+                "status": "ERROR",
+                "error": str(exc),
+            }
+
+            unit15_health_set(
+                account_id,
+                component,
+                str(exc)
+            )
+
+    return result
+
+
+# ============================================================
+# 15.48 EXCHANGE HISTORY DATABASE
+#
+# EXCHANGE HISTORY IS STORED SEPARATELY.
+#
+# DO NOT COUNT EXCHANGE HISTORY AND
+# LOCAL EXECUTION RECORDS AS TWO TRADES.
+# ============================================================
+
+def unit15_history_db():
+
+    db = unit15_db()
+
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS
+        unit15_exchange_history (
+
+            account_id TEXT NOT NULL,
+
+            order_symbol TEXT NOT NULL,
+
+            exchange_order_id TEXT NOT NULL,
+
+            client_order_id TEXT,
+
+            direction TEXT,
+
+            order_status TEXT,
+
+            confirmed_quantity TEXT,
+
+            average_fill_price TEXT,
+
+            realized_pnl TEXT,
+
+            fee TEXT,
+
+            execution_time INTEGER,
+
+            raw_record TEXT,
+
+            updated_at INTEGER NOT NULL,
+
+            PRIMARY KEY (
+                account_id,
+                order_symbol,
+                exchange_order_id
+            )
+
+        );
+
+
+        CREATE INDEX IF NOT EXISTS
+        unit15_history_client_index
+
+        ON unit15_exchange_history (
+            account_id,
+            client_order_id
+        );
+        """
+    )
+
+    db.commit()
+
+    return db
+
+
+# ============================================================
+# 15.49 EXCHANGE HISTORY NORMALIZATION
+#
+# PRESERVE RAW EXCHANGE PNL AND FEE.
+# DO NOT ASSUME PNL IS NET OF FEES.
+# ============================================================
+
+def unit15_normalize_history(
+    context,
+    order_symbol,
+    row
+):
+
+    order_id = unit15_value(
+        row,
+        "orderId",
+        "order_id"
+    )
+
+    if order_id is None:
+
+        return None
+
+    quantity = unit15_num(
+        unit15_value(
+            row,
+            "executedQty",
+            "filledQty",
+            "filledSize",
+            "executedQuantity"
+        )
+    )
+
+    if quantity is None or quantity <= 0:
+
+        return None
+
+    actual_symbol = unit15_value(
+        row,
+        "symbol",
+        "order_symbol"
+    )
+
+    if (
+        actual_symbol is not None
+        and actual_symbol != order_symbol
+    ):
+
+        return None
+
+    return {
+
+        "account_id":
+            context["account_id"],
+
+        "order_symbol":
+            order_symbol,
+
+        "exchange_order_id":
+            str(order_id),
+
+        "client_order_id":
+            unit15_value(
+                row,
+                "clientOrderId",
+                "newClientOrderId",
+                "client_order_id"
+            ),
+
+        "direction":
+            unit15_direction(
+                unit15_value(
+                    row,
+                    "positionSide",
+                    "direction"
+                )
+            ),
+
+        "order_status":
+            str(
+                row.get("status") or ""
+            ).upper(),
+
+        "confirmed_quantity":
+            unit15_amount(quantity),
+
+        "average_fill_price":
+            unit15_amount(
+                unit15_value(
+                    row,
+                    "avgPrice",
+                    "averagePrice",
+                    "avgFillPrice",
+                    "averageFillPrice"
+                )
+            ),
+
+        "realized_pnl":
+            unit15_amount(
+                unit15_value(
+                    row,
+                    "realizedPnl",
+                    "realizedProfit",
+                    "realizedPNL"
+                )
+            ),
+
+        "fee":
+            unit15_amount(
+                unit15_value(
+                    row,
+                    "fee",
+                    "commission",
+                    "totalFee"
+                )
+            ),
+
+        "execution_time":
+            unit15_ms(
+                unit15_value(
+                    row,
+                    "tradeTime",
+                    "filledTime",
+                    "updateTime"
+                )
+            ),
+
+        "raw_record":
+            unit15_json(row),
+
+        "updated_at":
+            unit15_now_ms(),
+    }
+
+
+# ============================================================
+# 15.50 SAVE EXCHANGE HISTORY
+# ============================================================
+
+def unit15_save_exchange_history(
+    records
+):
+
+    db = unit15_history_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        for record in records:
+
+            db.execute(
+                """
+                INSERT INTO
+                unit15_exchange_history (
+
+                    account_id,
+                    order_symbol,
+                    exchange_order_id,
+                    client_order_id,
+                    direction,
+                    order_status,
+                    confirmed_quantity,
+                    average_fill_price,
+                    realized_pnl,
+                    fee,
+                    execution_time,
+                    raw_record,
+                    updated_at
+
+                )
+                VALUES (
+                    ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?
+                )
+
+                ON CONFLICT (
+                    account_id,
+                    order_symbol,
+                    exchange_order_id
+                )
+                DO UPDATE SET
+
+                    client_order_id =
+                        COALESCE(
+                            excluded.client_order_id,
+                            client_order_id
+                        ),
+
+                    order_status =
+                        excluded.order_status,
+
+                    confirmed_quantity =
+                        excluded.confirmed_quantity,
+
+                    average_fill_price =
+                        COALESCE(
+                            excluded.average_fill_price,
+                            average_fill_price
+                        ),
+
+                    realized_pnl =
+                        COALESCE(
+                            excluded.realized_pnl,
+                            realized_pnl
+                        ),
+
+                    fee =
+                        COALESCE(
+                            excluded.fee,
+                            fee
+                        ),
+
+                    execution_time =
+                        COALESCE(
+                            excluded.execution_time,
+                            execution_time
+                        ),
+
+                    raw_record =
+                        excluded.raw_record,
+
+                    updated_at =
+                        excluded.updated_at
+                """,
+                (
+                    record["account_id"],
+                    record["order_symbol"],
+                    record["exchange_order_id"],
+                    record["client_order_id"],
+                    record["direction"],
+                    record["order_status"],
+                    record["confirmed_quantity"],
+                    record["average_fill_price"],
+                    record["realized_pnl"],
+                    record["fee"],
+                    record["execution_time"],
+                    record["raw_record"],
+                    record["updated_at"]
+                )
+            )
+
+        db.commit()
+
+        return len(records)
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.51 READ EXCHANGE HISTORY PAGE
+#
+# REUSE UNIT 12 SIGNED REQUEST.
+# GET REQUEST ONLY.
+#
+# NO NEW EXCHANGE CREDENTIALS.
+# ============================================================
+
+def unit15_exchange_history_page(
+    context,
+    order_symbol,
+    page=0,
+    limit=100
+):
+
+    endpoint = unit_12_endpoint(
+        context,
+        "history"
+    )
+
+    response = unit_12_signed_request(
+        context,
+        "GET",
+        endpoint,
+        params={
+            "symbol": order_symbol,
+            "limit": int(limit),
+            "page": int(page),
+        }
+    )
+
+    if not isinstance(response, dict):
+
+        raise RuntimeError(
+            "INVALID HISTORY RESPONSE"
+        )
+
+    status = response.get(
+        "http_status"
+    )
+
+    if status is not None:
+
+        if not 200 <= int(status) < 300:
+
+            raise RuntimeError(
+                "HISTORY HTTP ERROR "
+                + str(status)
+            )
+
+    payload = response.get(
+        "response",
+        response
+    )
+
+    if isinstance(payload, dict):
+
+        if payload.get("success") is False:
+
+            raise RuntimeError(
+                "EXCHANGE HISTORY REJECTED"
+            )
+
+        code = payload.get("code")
+
+        if (
+            code is not None
+            and str(code) not in (
+                "0",
+                "00000",
+                "200"
+            )
+        ):
+
+            raise RuntimeError(
+                "EXCHANGE HISTORY CODE "
+                + str(code)
+            )
+
+    records = unit_12_history_records(
+        payload
+    )
+
+    if not isinstance(records, list):
+
+        raise RuntimeError(
+            "HISTORY RECORD FORMAT UNKNOWN"
+        )
+
+    return records
+
+
+# ============================================================
+# 15.52 PAGINATED SYMBOL HISTORY
+#
+# RETAIN PARTIAL HISTORY WHEN A
+# LATER PAGE FAILS.
+# ============================================================
+
+def unit15_sync_symbol_history(
+    context,
+    order_symbol,
+    start_ms=None,
+    max_pages=20,
+    limit=100
+):
+
+    processed = 0
+
+    pages_read = 0
+
+    page_signatures = set()
+
+    coverage = "PAGE_LIMIT_REACHED"
+
+    error = None
+
+    for page in range(max_pages):
+
+        try:
+
+            rows = unit15_exchange_history_page(
+                context,
+                order_symbol,
+                page,
+                limit
+            )
+
+        except Exception as exc:
+
+            coverage = "INCOMPLETE"
+
+            error = str(exc)
+
+            break
+
+        pages_read += 1
+
+        if not rows:
+
+            coverage = "END_OF_HISTORY"
+
+            break
+
+        signature = hashlib.sha256(
+            unit15_json(rows).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+
+        if signature in page_signatures:
+
+            coverage = (
+                "REPEATED_HISTORY_PAGE"
+            )
+
+            break
+
+        page_signatures.add(
+            signature
+        )
+
+        normalized = []
+
+        for row in rows:
+
+            if not isinstance(row, dict):
+
+                continue
+
+            record = unit15_normalize_history(
+                context,
+                order_symbol,
+                row
+            )
+
+            if record is not None:
+
+                normalized.append(
+                    record
+                )
+
+        processed += (
+            unit15_save_exchange_history(
+                normalized
+            )
+        )
+
+        # Do not stop solely because one
+        # record predates the report window.
+        # Page ordering may not be guaranteed.
+
+        if len(rows) < limit:
+
+            coverage = "SHORT_PAGE"
+
+            break
+
+    return {
+        "order_symbol": order_symbol,
+        "pages_read": pages_read,
+        "records_processed": processed,
+        "coverage": coverage,
+        "requested_start_time": start_ms,
+        "error": error,
+        "exchange_write": False,
+    }
+
+
+# ============================================================
+# 15.53 ACCOUNT HISTORY SYNCHRONIZATION
+#
+# INCLUDE PREVIOUSLY REGISTERED SYMBOLS.
+# ============================================================
+
+def unit15_sync_exchange_history(
+    config,
+    context,
+    start_ms=None
+):
+
+    unit15_register_active_symbols(
+        config,
+        context
+    )
+
+    symbols = unit15_registered_symbols(
+        context["account_id"]
+    )
+
+    results = []
+
+    errors = []
+
+    for symbol in symbols:
+
+        order_symbol = symbol[
+            "order_symbol"
+        ]
+
+        try:
+
+            result = (
+                unit15_sync_symbol_history(
+                    context,
+                    order_symbol,
+                    start_ms
+                )
+            )
+
+            results.append(
+                result
+            )
+
+            if result["error"]:
+
+                errors.append({
+                    "order_symbol":
+                        order_symbol,
+                    "error":
+                        result["error"],
+                })
+
+            if result["coverage"] not in (
+                "END_OF_HISTORY",
+                "SHORT_PAGE"
+            ):
+
+                errors.append({
+                    "order_symbol":
+                        order_symbol,
+                    "error":
+                        result["coverage"],
+                })
+
+        except Exception as exc:
+
+            errors.append({
+                "order_symbol":
+                    order_symbol,
+                "error":
+                    str(exc),
+            })
+
+    unit15_health_set(
+        context["account_id"],
+        "EXCHANGE_HISTORY",
+        unit15_json(errors)
+        if errors
+        else None
+    )
+
+    return {
+        "symbols": len(symbols),
+        "results": results,
+        "errors": errors,
+        "exchange_write": False,
+    }
+
+
+# ============================================================
+# 15.54 MATCH LOCAL ORDER TO EXCHANGE
+#
+# MATCH EXACT ORDER ID OR CLIENT ID.
+#
+# NEVER MATCH ONLY BY QUANTITY,
+# PRICE OR SYMBOL.
+# ============================================================
+
+def unit15_match_exchange_history(
+    db,
+    record
+):
+
+    order_id = record.get(
+        "exchange_order_id"
+    )
+
+    client_id = record.get(
+        "client_order_id"
+    )
+
+    if not order_id and not client_id:
+
+        return None
+
+    rows = db.execute(
+        """
+        SELECT *
+        FROM unit15_exchange_history
+
+        WHERE account_id = ?
+
+        AND order_symbol = ?
+
+        AND (
+            exchange_order_id = ?
+            OR client_order_id = ?
+        )
+        """,
+        (
+            record["account_id"],
+            record["order_symbol"],
+            str(order_id)
+            if order_id
+            else None,
+            str(client_id)
+            if client_id
+            else None
+        )
+    ).fetchall()
+
+    if len(rows) != 1:
+
+        return None
+
+    history = dict(
+        rows[0]
+    )
+
+    if order_id is not None:
+
+        if (
+            str(order_id)
+            != history["exchange_order_id"]
+        ):
+
+            return None
+
+    if (
+        client_id is not None
+        and history["client_order_id"]
+        is not None
+        and str(client_id)
+        != str(
+            history["client_order_id"]
+        )
+    ):
+
+        return None
+
+    return history
+
+
+# ============================================================
+# 15.55 EXCHANGE PNL ENRICHMENT
+#
+# ONLY ATTACH WHOLE-ORDER PNL TO
+# A COMPLETE WHOLE-ORDER RECORD.
+#
+# DO NOT COPY WHOLE-ORDER PNL INTO
+# MULTIPLE UNIT 14 PARTIAL FILLS.
+# ============================================================
+
+def unit15_enrich_execution_records(
+    context
+):
+
+    db = unit15_history_db()
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT *
+            FROM unit15_execution_records
+
+            WHERE account_id = ?
+            """,
+            (context["account_id"],)
+        ).fetchall()
+
+        enriched = 0
+
+        for raw in rows:
+
+            record = dict(raw)
+
+            history = (
+                unit15_match_exchange_history(
+                    db,
+                    record
+                )
+            )
+
+            if history is None:
+
+                continue
+
+            local_quantity = unit15_num(
+                record["confirmed_quantity"]
+            )
+
+            exchange_quantity = unit15_num(
+                history["confirmed_quantity"]
+            )
+
+            if (
+                local_quantity
+                != exchange_quantity
+            ):
+
+                continue
+
+            if history["order_status"] not in (
+                "FILLED",
+                "CANCELED",
+                "CANCELLED",
+                "EXPIRED"
+            ):
+
+                continue
+
+            related = db.execute(
+                """
+                SELECT COUNT(*) AS count
+                FROM unit15_execution_records
+
+                WHERE account_id = ?
+
+                AND order_symbol = ?
+
+                AND (
+                    exchange_order_id = ?
+                    OR client_order_id = ?
+                )
+                """,
+                (
+                    context["account_id"],
+                    record["order_symbol"],
+                    history["exchange_order_id"],
+                    history["client_order_id"]
+                )
+            ).fetchone()
+
+            if related["count"] != 1:
+
+                continue
+
+            db.execute(
+                """
+                UPDATE unit15_execution_records
+
+                SET
+
+                    exchange_order_id =
+                        COALESCE(
+                            exchange_order_id,
+                            ?
+                        ),
+
+                    average_fill_price =
+                        COALESCE(
+                            average_fill_price,
+                            ?
+                        ),
+
+                    confirmed_realized_pnl =
+                        COALESCE(
+                            confirmed_realized_pnl,
+                            ?
+                        ),
+
+                    confirmed_fee =
+                        COALESCE(
+                            confirmed_fee,
+                            ?
+                        ),
+
+                    updated_at = ?
+
+                WHERE record_id = ?
+                """,
+                (
+                    history["exchange_order_id"],
+                    history["average_fill_price"],
+                    (
+                        history["realized_pnl"]
+                        if record["action"] == "CLOSE"
+                        else None
+                    ),
+                    history["fee"],
+                    unit15_now_ms(),
+                    record["record_id"]
+                )
+            )
+
+            enriched += 1
+
+        db.commit()
+
+        return {
+            "enriched_records": enriched,
+            "exchange_write": False,
+        }
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.56 PERIOD EXECUTION RECORDS
+#
+# START EXCLUSIVE.
+# END INCLUSIVE.
+#
+# ADJACENT REPORTS DO NOT OVERLAP.
+# ============================================================
+
+def unit15_period_records(
+    account_id,
+    start_ms,
+    end_ms
+):
+
+    db = unit15_db()
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT *
+            FROM unit15_execution_records
+
+            WHERE account_id = ?
+
+            AND execution_time > ?
+
+            AND execution_time <= ?
+
+            ORDER BY execution_time,
+                     record_id
+            """,
+            (
+                account_id,
+                start_ms,
+                end_ms
+            )
+        ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.57 ALL EXECUTION RECORDS
+#
+# USED FOR COMPLETE CYCLE LIFECYCLE.
+# ============================================================
+
+def unit15_all_execution_records(
+    account_id,
+    end_ms=None
+):
+
+    db = unit15_db()
+
+    try:
+
+        if end_ms is None:
+
+            rows = db.execute(
+                """
+                SELECT *
+                FROM unit15_execution_records
+
+                WHERE account_id = ?
+
+                ORDER BY execution_time,
+                         record_id
+                """,
+                (account_id,)
+            ).fetchall()
+
+        else:
+
+            rows = db.execute(
+                """
+                SELECT *
+                FROM unit15_execution_records
+
+                WHERE account_id = ?
+
+                AND execution_time <= ?
+
+                ORDER BY execution_time,
+                         record_id
+                """,
+                (
+                    account_id,
+                    end_ms
+                )
+            ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.58 REPORTING COVERAGE
+#
+# UNKNOWN EXECUTION TIMES ARE NOT
+# SILENTLY ASSIGNED TO CURRENT PERIOD.
+# ============================================================
+
+def unit15_coverage(
+    account_id
+):
+
+    db = unit15_db()
+
+    try:
+
+        row = db.execute(
+            """
+            SELECT
+
+                COUNT(*) AS total,
+
+                SUM(
+                    CASE
+                    WHEN execution_time IS NULL
+                    THEN 1
+                    ELSE 0
+                    END
+                ) AS missing_time,
+
+                SUM(
+                    CASE
+                    WHEN action = 'CLOSE'
+                    AND confirmed_realized_pnl
+                        IS NULL
+                    THEN 1
+                    ELSE 0
+                    END
+                ) AS missing_pnl,
+
+                SUM(
+                    CASE
+                    WHEN confirmed_fee IS NULL
+                    THEN 1
+                    ELSE 0
+                    END
+                ) AS missing_fee
+
+            FROM unit15_execution_records
+
+            WHERE account_id = ?
+            """,
+            (account_id,)
+        ).fetchone()
+
+        return {
+            "total_records":
+                row["total"] or 0,
+
+            "missing_execution_time":
+                row["missing_time"] or 0,
+
+            "missing_realized_pnl":
+                row["missing_pnl"] or 0,
+
+            "missing_fee":
+                row["missing_fee"] or 0,
+
+            "health_errors":
+                unit15_health_errors(
+                    account_id
+                ),
+        }
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.59 EXECUTION STAGE ANALYSIS
+#
+# COUNT ACTUAL FILLED ORDERS.
+# DISTINGUISH OPEN AND CLOSE LEGS.
+# ============================================================
+
+def unit15_stage_analysis(
+    records
+):
+
+    stages = {}
+
+    for record in records:
+
+        stage = unit15_stage(
+            record["stage"]
+        )
+
+        if stage not in stages:
+
+            stages[stage] = {
+                "records": 0,
+                "open_orders": set(),
+                "close_orders": set(),
+                "quantities_by_symbol": {},
+                "confirmed_pnl": Decimal("0"),
+                "confirmed_pnl_records": 0,
+                "missing_pnl_records": 0,
+            }
+
+        item = stages[stage]
+
+        item["records"] += 1
+
+        order_id = (
+            record.get(
+                "exchange_order_id"
+            )
+            or record.get(
+                "client_order_id"
+            )
+            or record["record_id"]
+        )
+
+        order_key = (
+            record.get("order_symbol"),
+            str(order_id)
+        )
+
+        action = record["action"]
+
+        if action == "OPEN":
+
+            item["open_orders"].add(
+                order_key
+            )
+
+        elif action == "CLOSE":
+
+            item["close_orders"].add(
+                order_key
+            )
+
+        symbol = (
+            record.get("order_symbol")
+            or "UNKNOWN"
+        )
+
+        if symbol not in item[
+            "quantities_by_symbol"
+        ]:
+
+            item["quantities_by_symbol"][
+                symbol
+            ] = {
+                "opened": Decimal("0"),
+                "closed": Decimal("0"),
+            }
+
+        quantity = (
+            unit15_num(
+                record[
+                    "confirmed_quantity"
+                ]
+            )
+            or Decimal("0")
+        )
+
+        if action == "OPEN":
+
+            item["quantities_by_symbol"][
+                symbol
+            ]["opened"] += quantity
+
+        elif action == "CLOSE":
+
+            item["quantities_by_symbol"][
+                symbol
+            ]["closed"] += quantity
+
+            pnl = unit15_num(
+                record.get(
+                    "confirmed_realized_pnl"
+                )
+            )
+
+            if pnl is None:
+
+                item[
+                    "missing_pnl_records"
+                ] += 1
+
+            else:
+
+                item[
+                    "confirmed_pnl"
+                ] += pnl
+
+                item[
+                    "confirmed_pnl_records"
+                ] += 1
+
+    for item in stages.values():
+
+        item["open_order_count"] = len(
+            item.pop("open_orders")
+        )
+
+        item["close_order_count"] = len(
+            item.pop("close_orders")
+        )
+
+    return stages
+
+
+# ============================================================
+# 15.60 CONFIRMED PERIOD PNL
+#
+# EXCHANGE PNL FIELD SEMANTICS
+# MUST NOT BE ASSUMED.
+#
+# REPORT FEES SEPARATELY.
+# ============================================================
+
+def unit15_pnl_analysis(
+    records
+):
+
+    confirmed_pnl = Decimal("0")
+
+    estimated_pnl = Decimal("0")
+
+    confirmed_fees = Decimal("0")
+
+    close_records = 0
+
+    confirmed_pnl_records = 0
+
+    estimated_pnl_records = 0
+
+    fee_records = 0
+
+    missing_pnl = 0
+
+    missing_fees = 0
+
+    for record in records:
+
+        fee = unit15_num(
+            record.get(
+                "confirmed_fee"
+            )
+        )
+
+        if fee is None:
+
+            missing_fees += 1
+
+        else:
+
+            confirmed_fees += fee
+
+            fee_records += 1
+
+        if record["action"] != "CLOSE":
+
+            continue
+
+        close_records += 1
+
+        pnl = unit15_num(
+            record.get(
+                "confirmed_realized_pnl"
+            )
+        )
+
+        estimate = unit15_num(
+            record.get(
+                "estimated_realized_pnl"
+            )
+        )
+
+        if pnl is None:
+
+            missing_pnl += 1
+
+        else:
+
+            confirmed_pnl += pnl
+
+            confirmed_pnl_records += 1
+
+        if estimate is not None:
+
+            estimated_pnl += estimate
+
+            estimated_pnl_records += 1
+
+    return {
+
+        "confirmed_realized_pnl": (
+            confirmed_pnl
+            if confirmed_pnl_records
+            else None
+        ),
+
+        "estimated_realized_pnl": (
+            estimated_pnl
+            if estimated_pnl_records
+            else None
+        ),
+
+        "confirmed_fees": (
+            confirmed_fees
+            if fee_records
+            else None
+        ),
+
+        "close_records":
+            close_records,
+
+        "confirmed_pnl_records":
+            confirmed_pnl_records,
+
+        "estimated_pnl_records":
+            estimated_pnl_records,
+
+        "missing_pnl_records":
+            missing_pnl,
+
+        "missing_fee_records":
+            missing_fees,
+
+        "pnl_complete":
+            missing_pnl == 0,
+
+        "fees_complete":
+            missing_fees == 0,
+
+        "net_pnl":
+            None,
+
+        "net_pnl_reason":
+            "EXCHANGE_FEE_SEMANTICS_NOT_VERIFIED",
+    }
+
+
+# ============================================================
+# 15.61 INDEPENDENT LOT STATUS
+#
+# DO NOT CLASSIFY PARTIAL TP AS
+# A COMPLETED TRADING CYCLE.
+# ============================================================
+
+def unit15_lot_status(
+    lot
+):
+
+    remaining = unit15_num(
+        lot.get(
+            "remaining_quantity"
+        )
+    )
+
+    status = str(
+        lot.get("status") or ""
+    ).upper()
+
+    completed = (
+        status == "CLOSED"
+        and remaining == 0
+        and unit15_ms(
+            lot.get("closed_at")
+        ) is not None
+    )
+
+    return {
+        "lot_id":
+            lot["lot_id"],
+
+        "position_type":
+            lot.get("position_type"),
+
+        "direction":
+            lot.get("direction"),
+
+        "market_symbol":
+            lot.get("market_symbol"),
+
+        "order_symbol":
+            lot.get("order_symbol"),
+
+        "parent_cycle_id":
+            lot.get("parent_cycle_id"),
+
+        "entry_price":
+            unit15_num(
+                lot.get("entry_price")
+            ),
+
+        "original_quantity":
+            unit15_num(
+                lot.get(
+                    "original_quantity"
+                )
+            ),
+
+        "remaining_quantity":
+            remaining,
+
+        "tp1_completed":
+            bool(
+                lot.get("tp1_completed")
+            ),
+
+        "tp2_completed":
+            bool(
+                lot.get("tp2_completed")
+            ),
+
+        "tp3_armed":
+            bool(
+                lot.get("tp3_armed")
+            ),
+
+        "status":
+            status,
+
+        "completed":
+            completed,
+
+        "created_at":
+            unit15_ms(
+                lot.get("created_at")
+            ),
+
+        "closed_at":
+            unit15_ms(
+                lot.get("closed_at")
+            ),
+    }
+
+
+# ============================================================
+# 15.62 INDEPENDENT LOT PERFORMANCE
+#
+# LOT PNL IS NOT NECESSARILY
+# COMPLETE PARENT CYCLE PNL.
+#
+# E0 HEDGE LOSSES AND RECOVERY COSTS
+# REQUIRE PARENT CYCLE ACCOUNTING.
+# ============================================================
+
+def unit15_lot_performance(
+    lots,
+    records,
+    start_ms,
+    end_ms
+):
+
+    record_map = {}
+
+    for record in records:
+
+        lot_id = record.get(
+            "lot_id"
+        )
+
+        if lot_id:
+
+            record_map.setdefault(
+                lot_id,
+                []
+            ).append(record)
+
+    active = []
+
+    completed = []
+
+    by_type = {}
+
+    for lot in lots:
+
+        state = unit15_lot_status(
+            lot
+        )
+
+        position_type = (
+            state["position_type"]
+            or "UNKNOWN"
+        )
+
+        if position_type not in by_type:
+
+            by_type[position_type] = {
+                "active": 0,
+                "completed": 0,
+            }
+
+        if not state["completed"]:
+
+            if state["status"] in (
+                "ACTIVE",
+                "SUSPENDED"
+            ):
+
+                active.append(state)
+
+                by_type[
+                    position_type
+                ]["active"] += 1
+
+            continue
+
+        closed_at = state[
+            "closed_at"
+        ]
+
+        if not (
+            start_ms < closed_at <= end_ms
+        ):
+
+            continue
+
+        related = record_map.get(
+            state["lot_id"],
+            []
+        )
+
+        # Unit 13 owns independent
+        # TP and break-even executions.
+
+        tp_records = [
+
+            record
+
+            for record in related
+
+            if record["source_unit"] == 13
+        ]
+
+        state["tp_performance"] = (
+            unit15_pnl_analysis(
+                tp_records
+            )
+        )
+
+        completed.append(
+            state
+        )
+
+        by_type[
+            position_type
+        ]["completed"] += 1
+
+    return {
+        "active_lots": active,
+        "completed_lots": completed,
+        "active_count": len(active),
+        "completed_count": len(completed),
+        "by_position_type": by_type,
+    }
+
+
+# ============================================================
+# 15.63 COMPLETE PARENT CYCLE MEMBERSHIP
+#
+# ORIGINAL E0 + HEDGE + RECOVERY
+# + ALL RELATED B1-B5.
+#
+# NO DUPLICATE TRANSACTION COUNTING.
+# ============================================================
+
+def unit15_cycle_records(
+    cycle,
+    lots,
+    records
+):
+
+    cycle_id = cycle[
+        "cycle_id"
+    ]
+
+    original_lot_id = cycle.get(
+        "lot_id"
+    )
+
+    lot_ids = {
+        original_lot_id
+    }
+
+    for lot in lots:
+
+        if lot.get(
+            "parent_cycle_id"
+        ) == cycle_id:
+
+            lot_ids.add(
+                lot["lot_id"]
+            )
+
+    lot_ids.discard(None)
+
+    selected = {}
+
+    for record in records:
+
+        if (
+            record.get("cycle_id")
+            == cycle_id
+
+            or record.get("lot_id")
+            in lot_ids
+        ):
+
+            selected[
+                record["record_id"]
+            ] = record
+
+    return list(
+        selected.values()
+    )
+
+
+# ============================================================
+# 15.64 VERIFIED NET PNL
+#
+# DO NOT GUESS WHETHER EXCHANGE
+# REALIZED PNL ALREADY INCLUDES FEES.
+#
+# UNTIL VERIFIED, NET PNL REMAINS
+# UNAVAILABLE.
+# ============================================================
+
+def unit15_verified_net_pnl(
+    records
+):
+
+    analysis = unit15_pnl_analysis(
+        records
+    )
+
+    return {
+        "net_pnl": None,
+        "verified": False,
+        "reason":
+            "NET_PNL_SEMANTICS_UNVERIFIED",
+        "analysis": analysis,
+    }
+
+
+# ============================================================
+# 15.65 COMPLETED CYCLE ANALYSIS
+#
+# A WIN OR LOSS REQUIRES
+# COMPLETE CYCLE ACCOUNTING.
+#
+# TP1 PROFIT ALONE DOES NOT
+# ESTABLISH A WINNING CYCLE.
+# ============================================================
+
+def unit15_cycle_performance(
+    cycles,
+    lots,
+    records,
+    start_ms,
+    end_ms
+):
+
+    completed = []
+
+    wins = 0
+
+    losses = 0
+
+    breakeven = 0
+
+    unclassified = 0
+
+    verified_net_total = Decimal("0")
+
+    for cycle in cycles:
+
+        status = str(
+            cycle.get("status") or ""
+        ).upper()
+
+        if status != "CLOSED":
+
+            continue
+
+        closed_at = unit15_ms(
+            cycle.get("closed_at")
+        )
+
+        if closed_at is None:
+
+            continue
+
+        if not (
+            start_ms < closed_at <= end_ms
+        ):
+
+            continue
+
+        related = unit15_cycle_records(
+            cycle,
+            lots,
+            records
+        )
+
+        pnl = unit15_verified_net_pnl(
+            related
+        )
+
+        outcome = "UNCLASSIFIED"
+
+        if pnl["verified"]:
+
+            net = pnl["net_pnl"]
+
+            verified_net_total += net
+
+            if net > 0:
+
+                outcome = "WIN"
+
+                wins += 1
+
+            elif net < 0:
+
+                outcome = "LOSS"
+
+                losses += 1
+
+            else:
+
+                outcome = "BREAK_EVEN"
+
+                breakeven += 1
+
+        else:
+
+            unclassified += 1
+
+        completed.append({
+            "cycle_id":
+                cycle["cycle_id"],
+
+            "direction":
+                cycle.get("direction"),
+
+            "market_symbol":
+                cycle.get("market_symbol"),
+
+            "closed_at":
+                closed_at,
+
+            "outcome":
+                outcome,
+
+            "pnl":
+                pnl,
+        })
+
+    classified = (
+        wins + losses + breakeven
+    )
+
+    decisive = (
+        wins + losses
+    )
+
+    win_rate = None
+
+    if decisive > 0:
+
+        win_rate = (
+            Decimal(wins)
+            / Decimal(decisive)
+            * 100
+        )
+
+    return {
+        "completed_cycles": len(
+            completed
+        ),
+
+        "classified_cycles":
+            classified,
+
+        "wins":
+            wins,
+
+        "losses":
+            losses,
+
+        "break_even":
+            breakeven,
+
+        "unclassified":
+            unclassified,
+
+        "win_rate":
+            win_rate,
+
+        "verified_net_pnl": (
+            verified_net_total
+            if classified
+            else None
+        ),
+
+        "cycles":
+            completed,
+    }
+
+
+# ============================================================
+# 15.66 CURRENT ACCOUNT STATUS
+#
+# USE CURRENT UNIT 8 DATA.
+# REPORTING DOES NOT SET LEVERAGE.
+# ============================================================
+
+def unit15_current_account(
+    context,
+    balance=None,
+    positions=None
+):
+
+    errors = []
+
+    if balance is None:
+
+        try:
+
+            balance = unit_8_account_balance(
+                context
+            )
+
+        except Exception as exc:
+
+            balance = {}
+
+            errors.append({
+                "component": "BALANCE",
+                "error": str(exc),
+            })
+
+    if positions is None:
+
+        try:
+
+            positions = unit_8_account_positions(
+                context
+            )
+
+        except Exception as exc:
+
+            positions = {}
+
+            errors.append({
+                "component": "POSITIONS",
+                "error": str(exc),
+            })
+
+    open_positions = positions.get(
+        "open_positions",
+        []
+    )
+
+    received = positions.get(
+        "positions_received"
+    ) is True
+
+    return {
+        "available_balance":
+            unit15_num(
+                unit15_value(
+                    balance,
+                    "available_balance",
+                    "available"
+                )
+            ),
+
+        "wallet_balance":
+            unit15_num(
+                unit15_value(
+                    balance,
+                    "wallet_balance",
+                    "wallet"
+                )
+            ),
+
+        "account_equity":
+            unit15_num(
+                unit15_value(
+                    balance,
+                    "account_equity",
+                    "equity"
+                )
+            ),
+
+        "unrealized_pnl":
+            unit15_num(
+                unit15_value(
+                    balance,
+                    "unrealized_pnl",
+                    "unrealized_profit"
+                )
+            ),
+
+        "positions_received":
+            received,
+
+        "open_position_count": (
+            len(open_positions)
+            if received
+            else None
+        ),
+
+        "long_positions": (
+            sum(
+                position.get("direction")
+                == "LONG"
+
+                for position
+                in open_positions
+            )
+            if received
+            else None
+        ),
+
+        "short_positions": (
+            sum(
+                position.get("direction")
+                == "SHORT"
+
+                for position
+                in open_positions
+            )
+            if received
+            else None
+        ),
+
+        "open_positions":
+            open_positions,
+
+        "errors":
+            errors,
+    }
+
+
+# ============================================================
+# 15.67 COMPLETE REPORT ANALYSIS
+#
+# REPORTING WINDOW AND CURRENT
+# ACCOUNT STATUS ARE SEPARATE.
+# ============================================================
+
+def unit15_analyze_report(
+    config,
+    context,
+    report,
+    balance=None,
+    positions=None
+):
+
+    account_id = context[
+        "account_id"
+    ]
+
+    start_ms = report[
+        "start_time"
+    ]
+
+    end_ms = report[
+        "end_time"
+    ]
+
+    period_records = unit15_period_records(
+        account_id,
+        start_ms,
+        end_ms
+    )
+
+    all_records = (
+        unit15_all_execution_records(
+            account_id,
+            end_ms
+        )
+    )
+
+    errors = []
+
+    try:
+
+        lots = unit15_extract_unit13_lots(
+            context
+        )
+
+    except Exception as exc:
+
+        lots = []
+
+        errors.append({
+            "component": "LOT_HISTORY",
+            "error": str(exc),
+        })
+
+    try:
+
+        cycles = (
+            unit15_extract_unit14_cycles(
+                context
+            )
+        )
+
+    except Exception as exc:
+
+        cycles = []
+
+        errors.append({
+            "component": "CYCLE_HISTORY",
+            "error": str(exc),
+        })
+
+    account = unit15_current_account(
+        context,
+        balance,
+        positions
+    )
+
+    errors.extend(
+        account["errors"]
+    )
+
+    equity = unit15_equity_change(
+        account_id,
+        start_ms,
+        end_ms
+    )
+
+    pnl = unit15_pnl_analysis(
+        period_records
+    )
+
+    stages = unit15_stage_analysis(
+        period_records
+    )
+
+    lot_performance = (
+        unit15_lot_performance(
+            lots,
+            all_records,
+            start_ms,
+            end_ms
+        )
+    )
+
+    cycle_performance = (
+        unit15_cycle_performance(
+            cycles,
+            lots,
+            all_records,
+            start_ms,
+            end_ms
+        )
+    )
+
+    coverage = unit15_coverage(
+        account_id
+    )
+
+    return {
+        "version":
+            UNIT_15_VERSION,
+
+        "report_key":
+            report["report_key"],
+
+        "report_type":
+            report["report_type"],
+
+        "period_hours":
+            report["period_hours"],
+
+        "start_time":
+            start_ms,
+
+        "end_time":
+            end_ms,
+
+        "generated_at":
+            unit15_now_ms(),
+
+        "account_id":
+            account_id,
+
+        "execution_environment":
+            context["execution_environment"],
+
+        "asset":
+            context.get("asset"),
+
+        "symbols":
+            unit15_active_symbols(
+                config
+            ),
+
+        "bot_mode":
+            config.get(
+                "bot_mode",
+                os.getenv(
+                    "BOT_MODE",
+                    "RUN"
+                )
+            ),
+
+        "account":
+            account,
+
+        "equity":
+            equity,
+
+        "pnl":
+            pnl,
+
+        "stages":
+            stages,
+
+        "lots":
+            lot_performance,
+
+        "cycles":
+            cycle_performance,
+
+        "coverage":
+            coverage,
+
+        "execution_record_count":
+            len(period_records),
+
+        "errors":
+            errors,
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# 15.68 REPORT NUMBER FORMATTING
+# ============================================================
+
+def unit15_display_number(
+    value,
+    precision=4,
+    signed=False
+):
+
+    number = unit15_num(
+        value
+    )
+
+    if number is None:
+
+        return "N/A"
+
+    precision = int(
+        precision
+    )
+
+    if signed:
+
+        return format(
+            number,
+            "+,." + str(precision) + "f"
+        )
+
+    return format(
+        number,
+        ",." + str(precision) + "f"
+    )
+
+
+def unit15_display_quantity(value):
+
+    number = unit15_num(
+        value
+    )
+
+    if number is None:
+
+        return "N/A"
+
+    text = format(
+        number,
+        "f"
+    )
+
+    if "." in text:
+
+        text = text.rstrip(
+            "0"
+        ).rstrip(".")
+
+    return text
+
+
+# ============================================================
+# 15.69 STAGE REPORT FORMATTING
+#
+# QUANTITIES REMAIN SYMBOL-SPECIFIC.
+# ============================================================
+
+def unit15_stage_report_lines(
+    stages
+):
+
+    lines = []
+
+    for stage in UNIT_15_STAGE_NAMES:
+
+        item = stages.get(
+            stage
+        )
+
+        if item is None:
+
+            lines.append(
+                stage + ": 0"
+            )
+
+            continue
+
+        lines.append(
+            stage
+            + ": OPEN "
+            + str(
+                item["open_order_count"]
+            )
+            + " | CLOSE "
+            + str(
+                item["close_order_count"]
+            )
+        )
+
+        for symbol, quantities in sorted(
+            item[
+                "quantities_by_symbol"
+            ].items()
+        ):
+
+            lines.append(
+                "  "
+                + symbol
+                + " O:"
+                + unit15_display_quantity(
+                    quantities["opened"]
+                )
+                + " C:"
+                + unit15_display_quantity(
+                    quantities["closed"]
+                )
+            )
+
+    return lines
+
+
+# ============================================================
+# 15.70 INDEPENDENT LOT REPORT
+# ============================================================
+
+def unit15_lot_report_lines(
+    performance
+):
+
+    lines = []
+
+    by_type = performance[
+        "by_position_type"
+    ]
+
+    for position_type in (
+        "E0",
+        "B1",
+        "B2",
+        "B3",
+        "B4",
+        "B5"
+    ):
+
+        item = by_type.get(
+            position_type,
+            {
+                "active": 0,
+                "completed": 0,
+            }
+        )
+
+        lines.append(
+            position_type
+            + ": ACTIVE "
+            + str(item["active"])
+            + " | CLOSED IN PERIOD "
+            + str(item["completed"])
+        )
+
+    return lines
+
+
+# ============================================================
+# 15.71 CURRENT POSITION REPORT
+# ============================================================
+
+def unit15_position_report_lines(
+    account
+):
+
+    if not account[
+        "positions_received"
+    ]:
+
+        return [
+            "Position data unavailable."
+        ]
+
+    positions = account[
+        "open_positions"
+    ]
+
+    if not positions:
+
+        return [
+            "No open exchange positions."
+        ]
+
+    lines = []
+
+    for position in positions:
+
+        symbol = unit15_value(
+            position,
+            "order_symbol",
+            "symbol"
+        )
+
+        direction = position.get(
+            "direction"
+        )
+
+        quantity = unit15_value(
+            position,
+            "size",
+            "quantity"
+        )
+
+        entry = unit15_value(
+            position,
+            "entry_price",
+            "average_entry_price"
+        )
+
+        mark = position.get(
+            "mark_price"
+        )
+
+        leverage = position.get(
+            "leverage"
+        )
+
+        lines.extend(
+            (
+                str(symbol)
+                + " "
+                + str(direction),
+
+                "  Qty: "
+                + unit15_display_quantity(
+                    quantity
+                )
+                + " | Leverage: "
+                + unit15_display_quantity(
+                    leverage
+                )
+                + "x",
+
+                "  Entry: "
+                + unit15_display_quantity(
+                    entry
+                )
+                + " | Mark: "
+                + unit15_display_quantity(
+                    mark
+                ),
+            )
+        )
+
+    return lines
+
+
+# ============================================================
+# 15.72 COMPLETE TELEGRAM REPORT TEXT
+#
+# PLAIN TEXT.
+# NO MARKDOWN PARSING DEPENDENCY.
+# ============================================================
+
+def unit15_format_report(
+    analysis
+):
+
+    account = analysis[
+        "account"
+    ]
+
+    equity = analysis[
+        "equity"
+    ]
+
+    pnl = analysis[
+        "pnl"
+    ]
+
+    cycles = analysis[
+        "cycles"
+    ]
+
+    lots = analysis[
+        "lots"
+    ]
+
+    coverage = analysis[
+        "coverage"
+    ]
+
+    asset = (
+        analysis.get("asset")
+        or "ACCOUNT ASSET"
+    )
+
+    lines = [
+
+        "WEEX "
+        + analysis[
+            "execution_environment"
+        ]
+        + " UNIT 15 V9",
+
+        str(
+            analysis["period_hours"]
+        )
+        + "H TRADING REPORT",
+
+        "",
+
+        "From: "
+        + unit15_format_time(
+            analysis["start_time"]
+        ),
+
+        "To: "
+        + unit15_format_time(
+            analysis["end_time"]
+        ),
+
+        "Generated: "
+        + unit15_format_time(
+            analysis["generated_at"]
+        ),
+
+        "BOT_MODE: "
+        + str(
+            analysis["bot_mode"]
+        ),
+
+        "Market: "
+        + str(
+            analysis["symbols"][
+                "market_symbol"
+            ]
+        ),
+
+        "Order symbol: "
+        + str(
+            analysis["symbols"][
+                "order_symbol"
+            ]
+        ),
+
+        "",
+
+        "CURRENT ACCOUNT STATUS",
+
+        "Available: "
+        + unit15_display_number(
+            account["available_balance"]
+        )
+        + " "
+        + asset,
+
+        "Wallet: "
+        + unit15_display_number(
+            account["wallet_balance"]
+        ),
+
+        "Equity: "
+        + unit15_display_number(
+            account["account_equity"]
+        ),
+
+        "Unrealized PNL: "
+        + unit15_display_number(
+            account["unrealized_pnl"],
+            signed=True
+        ),
+
+        "Open exchange positions: "
+        + str(
+            account["open_position_count"]
+            if account["open_position_count"]
+            is not None
+            else "N/A"
+        ),
+
+        "",
+
+        "PERIOD PERFORMANCE",
+
+        "Completed cycles: "
+        + str(
+            cycles["completed_cycles"]
+        ),
+
+        "Wins: "
+        + str(cycles["wins"]),
+
+        "Losses: "
+        + str(cycles["losses"]),
+
+        "Break-even cycles: "
+        + str(cycles["break_even"]),
+
+        "Unclassified cycles: "
+        + str(cycles["unclassified"]),
+
+        "Win rate: "
+        + (
+            unit15_display_number(
+                cycles["win_rate"],
+                2
+            ) + "%"
+            if cycles["win_rate"]
+            is not None
+            else "N/A"
+        ),
+
+        "Confirmed realized PNL: "
+        + unit15_display_number(
+            pnl["confirmed_realized_pnl"],
+            signed=True
+        ),
+
+        "Reported fees: "
+        + unit15_display_number(
+            pnl["confirmed_fees"]
+        ),
+
+        "Verified net PNL: "
+        + unit15_display_number(
+            pnl["net_pnl"],
+            signed=True
+        ),
+
+        "Estimated realized PNL: "
+        + unit15_display_number(
+            pnl["estimated_realized_pnl"],
+            signed=True
+        ),
+
+        "Confirmed execution records: "
+        + str(
+            analysis[
+                "execution_record_count"
+            ]
+        ),
+
+        "",
+
+        "EQUITY PERFORMANCE",
+
+        "Opening equity: "
+        + unit15_display_number(
+            equity["opening_equity"]
+        ),
+
+        "Closing equity: "
+        + unit15_display_number(
+            equity["closing_equity"]
+        ),
+
+        "Equity change: "
+        + unit15_display_number(
+            equity["equity_change"],
+            signed=True
+        ),
+
+        "Equity change %: "
+        + (
+            unit15_display_number(
+                equity[
+                    "equity_change_percent"
+                ],
+                4,
+                signed=True
+            ) + "%"
+            if equity[
+                "equity_change_percent"
+            ] is not None
+            else "N/A"
+        ),
+
+        "",
+
+        "INDEPENDENT POSITION LIFECYCLE",
+
+        "Current active virtual lots: "
+        + str(lots["active_count"]),
+
+        "Lots closed in period: "
+        + str(lots["completed_count"]),
+
+    ]
+
+    lines.extend(
+        unit15_lot_report_lines(
+            lots
+        )
+    )
+
+    lines.extend(
+        (
+            "",
+            "CONFIRMED EXECUTION STAGES",
+        )
+    )
+
+    lines.extend(
+        unit15_stage_report_lines(
+            analysis["stages"]
+        )
+    )
+
+    lines.extend(
+        (
+            "",
+            "CURRENT EXCHANGE POSITIONS",
+        )
+    )
+
+    lines.extend(
+        unit15_position_report_lines(
+            account
+        )
+    )
+
+    lines.extend(
+        (
+            "",
+            "REPORTING COVERAGE",
+
+            "Records missing execution time: "
+            + str(
+                coverage[
+                    "missing_execution_time"
+                ]
+            ),
+
+            "Period close records missing PNL: "
+            + str(
+                pnl[
+                    "missing_pnl_records"
+                ]
+            ),
+
+            "Period records missing fees: "
+            + str(
+                pnl[
+                    "missing_fee_records"
+                ]
+            ),
+        )
+    )
+
+    if not pnl["pnl_complete"]:
+
+        lines.append(
+            "Confirmed PNL is a partial total."
+        )
+
+    if pnl["net_pnl"] is None:
+
+        lines.append(
+            "Net PNL unavailable: "
+            "fee treatment not verified."
+        )
+
+    if not equity["available"]:
+
+        lines.append(
+            "Historical equity boundary "
+            "data incomplete."
+        )
+
+    for error in coverage[
+        "health_errors"
+    ]:
+
+        lines.append(
+            "Source warning: "
+            + str(error["component"])
+            + " - "
+            + str(error["error"])[:180]
+        )
+
+    for error in analysis[
+        "errors"
+    ]:
+
+        lines.append(
+            "Report warning: "
+            + str(error["component"])
+            + " - "
+            + str(error["error"])[:180]
+        )
+
+    lines.extend(
+        (
+            "",
+            "Reporting independent of BOT_MODE.",
+            "Exchange order submission: NONE.",
+        )
+    )
+
+    return "\n".join(lines)
+
+
+# ============================================================
+# 15.73 REPORT MESSAGE SPLITTING
+#
+# TELEGRAM MESSAGE LIMIT.
+# PRESERVE LINE BOUNDARIES WHERE POSSIBLE.
+# ============================================================
+
+def unit15_split_message(
+    message,
+    maximum=3500
+):
+
+    maximum = int(
+        maximum
+    )
+
+    if maximum < 100:
+
+        raise ValueError(
+            "MESSAGE LIMIT TOO SMALL"
+        )
+
+    chunks = []
+
+    current = ""
+
+    for line in str(
+        message
+    ).splitlines():
+
+        while len(line) > maximum:
+
+            if current:
+
+                chunks.append(
+                    current
+                )
+
+                current = ""
+
+            chunks.append(
+                line[:maximum]
+            )
+
+            line = line[maximum:]
+
+        candidate = (
+            current + "\n" + line
+            if current
+            else line
+        )
+
+        if len(candidate) > maximum:
+
+            chunks.append(
+                current
+            )
+
+            current = line
+
+        else:
+
+            current = candidate
+
+    if current:
+
+        chunks.append(
+            current
+        )
+
+    total = len(chunks)
+
+    if total > 1:
+
+        chunks = [
+
+            "REPORT PART "
+            + str(index)
+            + "/"
+            + str(total)
+            + "\n\n"
+            + chunk
+
+            for index, chunk in enumerate(
+                chunks,
+                start=1
+            )
+        ]
+
+    return chunks
+
+
+# ============================================================
+# 15.74 ATOMIC REPORT AND OUTBOX REGISTRATION
+#
+# ALL MESSAGE PARTS MUST BE STORED
+# BEFORE ANY PART IS SENT.
+#
+# PREVENT PREMATURE REPORT COMPLETION.
+# ============================================================
+
+def unit15_persist_report_message(
+    context,
+    report,
+    message
+):
+
+    telegram = (
+        unit15_telegram_configuration()
+    )
+
+    if not telegram["configured"]:
+
+        return {
+            "queued": False,
+            "reason":
+                "TELEGRAM_NOT_CONFIGURED",
+        }
+
+    chunks = unit15_split_message(
+        message
+    )
+
+    if not chunks:
+
+        raise ValueError(
+            "EMPTY REPORT"
+        )
+
+    report_key = report[
+        "report_key"
+    ]
+
+    now = unit15_now_ms()
+
+    db = unit15_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        current = db.execute(
+            """
+            SELECT *
+            FROM unit15_reports
+            WHERE report_key = ?
+            """,
+            (report_key,)
+        ).fetchone()
+
+        if current is None:
+
+            raise ValueError(
+                "REPORT NOT REGISTERED"
+            )
+
+        if current["status"] in (
+            "QUEUED",
+            "DELIVERED"
+        ):
+
+            db.commit()
+
+            return {
+                "queued": False,
+                "reason":
+                    "REPORT_ALREADY_REGISTERED",
+                "report_key":
+                    report_key,
+            }
+
+        for index, chunk in enumerate(
+            chunks,
+            start=1
+        ):
+
+            notification_id = (
+                report_key
+                + ":"
+                + str(index).zfill(4)
+            )
+
+            db.execute(
+                """
+                INSERT OR IGNORE INTO
+                unit15_notifications (
+
+                    notification_id,
+
+                    account_id,
+
+                    bot_scope,
+
+                    chat_id,
+
+                    notification_type,
+
+                    report_key,
+
+                    message,
+
+                    status,
+
+                    created_at,
+
+                    updated_at
+
+                )
+                VALUES (
+                    ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?
+                )
+                """,
+                (
+                    notification_id,
+                    context["account_id"],
+                    telegram["bot_scope"],
+                    telegram["chat_id"],
+                    "REPORT",
+                    report_key,
+                    chunk,
+                    "PENDING",
+                    now,
+                    now
+                )
+            )
+
+        db.execute(
+            """
+            UPDATE unit15_reports
+
+            SET report_text = ?,
+
+                status = 'QUEUED',
+
+                updated_at = ?
+
+            WHERE report_key = ?
+            """,
+            (
+                message,
+                now,
+                report_key
+            )
+        )
+
+        db.commit()
+
+        return {
+            "queued": True,
+            "report_key": report_key,
+            "message_parts": len(chunks),
+            "reason": "REPORT_QUEUED",
+        }
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.75 REPORT BUILD RETRY
+#
+# A REPORT FAILURE DOES NOT
+# INVALIDATE EXECUTED TRADES.
+# ============================================================
+
+def unit15_report_build_retry(
+    report_key,
+    error
+):
+
+    db = unit15_db()
+
+    try:
+
+        db.execute(
+            """
+            UPDATE unit15_reports
+
+            SET status = 'BUILD_RETRY',
+
+                updated_at = ?
+
+            WHERE report_key = ?
+
+            AND status IN (
+                'PENDING',
+                'BUILD_RETRY'
+            )
+            """,
+            (
+                unit15_now_ms(),
+                report_key
+            )
+        )
+
+        db.commit()
+
+    finally:
+
+        db.close()
+
+    log(
+        "UNIT 15 REPORT BUILD ERROR = "
+        + str(error)
+    )
+
+
+# ============================================================
+# 15.76 BUILD SINGLE REPORT
+# ============================================================
+
+def unit15_build_report(
+    config,
+    context,
+    report,
+    balance=None,
+    positions=None
+):
+
+    try:
+
+        analysis = unit15_analyze_report(
+            config,
+            context,
+            report,
+            balance,
+            positions
+        )
+
+        message = unit15_format_report(
+            analysis
+        )
+
+        queued = (
+            unit15_persist_report_message(
+                context,
+                report,
+                message
+            )
+        )
+
+        return {
+            "report_key":
+                report["report_key"],
+
+            "status": (
+                "QUEUED"
+                if queued["queued"]
+                else queued["reason"]
+            ),
+
+            "analysis":
+                analysis,
+
+            "notification":
+                queued,
+
+            "exchange_write":
+                False,
+        }
+
+    except Exception as exc:
+
+        unit15_report_build_retry(
+            report["report_key"],
+            str(exc)
+        )
+
+        return {
+            "report_key":
+                report["report_key"],
+
+            "status":
+                "BUILD_RETRY",
+
+            "error":
+                str(exc),
+
+            "exchange_write":
+                False,
+        }
+
+
+# ============================================================
+# 15.77 BUILD PENDING REPORTS
+#
+# SYNC EXECUTION DATA ONCE PER BATCH.
+# NO DUPLICATE HISTORY REQUEST
+# FOR EVERY REPORT.
+# ============================================================
+
+def unit15_build_pending_reports(
+    config,
+    context,
+    balance=None,
+    positions=None,
+    limit=5
+):
+
+    pending = unit15_pending_reports(
+        context["account_id"],
+        limit
+    )
+
+    if not pending:
+
+        return {
+            "pending_reports": 0,
+            "results": [],
+            "exchange_write": False,
+        }
+
+    synchronization = (
+        unit15_sync_execution_sources(
+            context
+        )
+    )
+
+    start_ms = min(
+        report["start_time"]
+        for report in pending
+    )
+
+    history = unit15_sync_exchange_history(
+        config,
+        context,
+        start_ms
+    )
+
+    enrichment = (
+        unit15_enrich_execution_records(
+            context
+        )
+    )
+
+    results = []
+
+    for report in pending:
+
+        result = unit15_build_report(
+            config,
+            context,
+            report,
+            balance,
+            positions
+        )
+
+        results.append(
+            result
+        )
+
+    return {
+        "pending_reports":
+            len(pending),
+
+        "synchronization":
+            synchronization,
+
+        "exchange_history":
+            history,
+
+        "enrichment":
+            enrichment,
+
+        "results":
+            results,
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# 15.78 REPORTING SNAPSHOT HANDOVER
+#
+# AVAILABLE TO CONTINUOUS SCAN.
+# NO EXECUTION OWNERSHIP.
+# ============================================================
+
+def unit15_reporting_snapshot(
+    config,
+    context=None,
+    balance=None,
+    positions=None
+):
+
+    context = unit15_account_context(
+        config,
+        context
+    )
+
+    return {
+        "version":
+            UNIT_15_VERSION,
+
+        "account":
+            unit15_account_identity(
+                context
+            ),
+
+        "symbols":
+            unit15_active_symbols(
+                config
+            ),
+
+        "current_account":
+            unit15_current_account(
+                context,
+                balance,
+                positions
+            ),
+
+        "coverage":
+            unit15_coverage(
+                context["account_id"]
+            ),
+
+        "reporting_configuration":
+            unit15_configuration(
+                config
+            ),
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# 15.79 OPTIONAL LOCAL ANALYSIS TEST
+#
+# NO NETWORK.
+# NO EXCHANGE ORDER.
+# NO PRODUCTION DATABASE MUTATION.
+# ============================================================
+
+def unit15_part2_local_test():
+
+    D = Decimal
+
+    records = [
+
+        {
+            "record_id": "TEST-1",
+            "source_unit": 13,
+            "client_order_id": "TP1-1",
+            "order_symbol": "TESTSUSDT",
+            "stage": "TP1",
+            "action": "CLOSE",
+            "confirmed_quantity": "2",
+            "confirmed_realized_pnl": "0.5",
+            "confirmed_fee": "0.01",
+        },
+
+        {
+            "record_id": "TEST-2",
+            "source_unit": 13,
+            "client_order_id": "TP2-1",
+            "order_symbol": "TESTSUSDT",
+            "stage": "TP2",
+            "action": "CLOSE",
+            "confirmed_quantity": "4",
+            "confirmed_realized_pnl": "1.2",
+            "confirmed_fee": "0.02",
+        },
+
+        {
+            "record_id": "TEST-3",
+            "source_unit": 14,
+            "client_order_id": "H1-1",
+            "order_symbol": "TESTSUSDT",
+            "stage": "H1",
+            "action": "CLOSE",
+            "confirmed_quantity": "5",
+            "confirmed_realized_pnl": "-0.3",
+            "confirmed_fee": "0.01",
+        },
+
+        {
+            "record_id": "TEST-4",
+            "source_unit": 14,
+            "client_order_id": "B1-1",
+            "order_symbol": "TESTSUSDT",
+            "stage": "B1",
+            "action": "OPEN",
+            "confirmed_quantity": "10",
+            "confirmed_realized_pnl": None,
+            "confirmed_fee": "0.04",
+        },
+    ]
+
+    pnl = unit15_pnl_analysis(
+        records
+    )
+
+    stages = unit15_stage_analysis(
+        records
+    )
+
+    incomplete = unit15_pnl_analysis(
+        [
+            {
+                "action": "CLOSE",
+                "confirmed_realized_pnl": None,
+                "confirmed_fee": None,
+            }
+        ]
+    )
+
+    split = unit15_split_message(
+        "A" * 8000
+    )
+
+    verified = unit15_verified_net_pnl(
+        records
+    )
+
+    tests = {
+
+        "CONFIRMED_REALIZED_PNL":
+            pnl["confirmed_realized_pnl"]
+            == D("1.4"),
+
+        "REPORTED_FEES":
+            pnl["confirmed_fees"]
+            == D("0.08"),
+
+        "CLOSE_RECORD_COUNT":
+            pnl["close_records"] == 3,
+
+        "BACKUP_OPEN_COUNT":
+            stages["B1"][
+                "open_order_count"
+            ] == 1,
+
+        "HEDGE_CLOSE_COUNT":
+            stages["H1"][
+                "close_order_count"
+            ] == 1,
+
+        "TP1_QUANTITY":
+            stages["TP1"][
+                "quantities_by_symbol"
+            ]["TESTSUSDT"]["closed"]
+            == D("2"),
+
+        "MISSING_PNL_NOT_ZERO":
+            incomplete[
+                "confirmed_realized_pnl"
+            ] is None,
+
+        "INCOMPLETE_PNL_IDENTIFIED":
+            not incomplete[
+                "pnl_complete"
+            ],
+
+        "UNVERIFIED_NET_PNL_NOT_INVENTED":
+            verified["net_pnl"] is None,
+
+        "MESSAGE_SPLIT":
+            len(split) == 3,
+
+        "MESSAGE_LENGTH":
+            all(
+                len(chunk) <= 4096
+                for chunk in split
+            ),
+
+        "STAGE_NORMALIZATION":
+            unit15_stage("H1-C")
+            == "H1",
+
+        "BREAK_EVEN_NORMALIZATION":
+            unit15_stage("BE")
+            == "BREAK_EVEN",
+    }
+
+    return {
+        "tests":
+            tests,
+
+        "passed":
+            sum(
+                bool(value)
+                for value in tests.values()
+            ),
+
+        "total":
+            len(tests),
+
+        "all_pass":
+            all(tests.values()),
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# END UNIT 15 V9
+# PART 2 OF 3
+#
+# READ-ONLY EXECUTION EXTRACTION
+# INDEPENDENT POSITION REPORTING
+# CONFIRMED TRANSACTION ACCOUNTING
+# EXCHANGE HISTORY
+# PERIOD PERFORMANCE
+# REPORT GENERATION
+#
+# ZERO INDENTATION
+# ============================================================
+
