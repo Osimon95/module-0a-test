@@ -45820,6 +45820,89 @@ def unit_13_inherited_position_identity(
             identity.encode("utf-8")
         ).hexdigest()[:32]
     )
+
+# ============================================================
+# UNIT 13 - AUTOMATIC EXISTING POSITION DISCOVERY
+# INDEPENDENT LONG AND SHORT SELECTION
+# ============================================================
+
+def unit_13_discover_existing_positions(
+    context,
+    position_snapshot
+):
+
+    discovered = []
+
+    if not position_snapshot.get(
+        "positions_received"
+    ):
+
+        return discovered
+
+    for position in position_snapshot.get(
+        "open_positions", []
+    ):
+
+        symbol = (
+            position.get("order_symbol")
+            or position.get("symbol")
+        )
+
+        direction = (
+            position.get("direction")
+            or position.get("side")
+        )
+
+        quantity = Decimal(
+            str(position["size"])
+        )
+
+        if quantity <= 0:
+
+            continue
+
+        active_lots = unit_13_active_lots(
+            context["account_id"],
+            symbol,
+            direction
+        )
+
+        accounted = sum(
+            (
+                Decimal(
+                    str(lot["remaining_quantity"])
+                )
+
+                for lot in active_lots
+            ),
+
+            Decimal("0")
+        )
+
+        discovered.append({
+
+            "position": position,
+
+            "order_symbol": symbol,
+
+            "direction": direction,
+
+            "exchange_quantity": quantity,
+
+            "accounted_quantity": accounted,
+
+            "unassigned_quantity": max(
+                Decimal("0"),
+                quantity - accounted
+            ),
+
+            "active_lots": active_lots,
+
+        })
+
+    return discovered
+
+
 def unit_13_adopt_existing_position(
     config,
     context,
