@@ -7808,3 +7808,901 @@ def unit_6_report(result):
 # UNIT 7 FOLLOWS.
 # ZERO INDENTATION.
 # ============================================================
+
+
+# ============================================================
+# START COMPLETE UNIT 7 V11
+#
+# INDEPENDENT DYNAMIC POSITION SIZING
+# PROGRESSIVE PROTECTION CALCULATIONS
+#
+# BASELINE: ORIGINAL 37278-LINE WORKING MODEL
+#
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 7.1 DECIMAL NUMERIC FOUNDATION
+#
+# NO GLOBAL CONFIGURATION.
+# NO EXCHANGE CREDENTIALS.
+# NO UNIT READINESS REQUIREMENT.
+# ============================================================
+
+def unit_7_decimal(
+    value,
+    name,
+    allow_zero=False
+):
+
+    if isinstance(value, bool):
+
+        raise ValueError(
+            "UNIT 7 INVALID BOOLEAN: " + name
+        )
+
+    try:
+
+        number = Decimal(str(value))
+
+    except (
+        InvalidOperation,
+        TypeError,
+        ValueError
+    ) as exc:
+
+        raise ValueError(
+            "UNIT 7 INVALID NUMBER: " + name
+        ) from exc
+
+    if not number.is_finite():
+
+        raise ValueError(
+            "UNIT 7 NONFINITE NUMBER: " + name
+        )
+
+    if number < 0:
+
+        raise ValueError(
+            "UNIT 7 NEGATIVE NUMBER: " + name
+        )
+
+    if number == 0 and not allow_zero:
+
+        raise ValueError(
+            "UNIT 7 ZERO NOT ALLOWED: " + name
+        )
+
+    return number
+
+
+# ============================================================
+# 7.2 INDEPENDENT QUANTITY ROUNDING
+#
+# USE ACTUAL EXCHANGE QUANTITY STEP.
+#
+# NO HARDCODED SYMBOL PRECISION.
+# ============================================================
+
+def unit_7_round_quantity(
+    quantity,
+    quantity_step,
+    round_up=False
+):
+
+    quantity = unit_7_decimal(
+
+        quantity,
+
+        "QUANTITY",
+
+        allow_zero=True
+    )
+
+    step = unit_7_decimal(
+
+        quantity_step,
+
+        "QUANTITY STEP"
+    )
+
+    rounding = (
+
+        ROUND_UP
+
+        if round_up
+
+        else ROUND_DOWN
+    )
+
+    steps = (
+
+        quantity / step
+
+    ).to_integral_value(
+        rounding=rounding
+    )
+
+    return steps * step
+
+
+# ============================================================
+# 7.3 INDEPENDENT PRICE ROUNDING
+#
+# USE ACTUAL EXCHANGE PRICE STEP.
+# ============================================================
+
+def unit_7_round_price(
+    price,
+    price_step,
+    round_up=False
+):
+
+    price = unit_7_decimal(
+
+        price,
+
+        "PRICE"
+    )
+
+    step = unit_7_decimal(
+
+        price_step,
+
+        "PRICE STEP"
+    )
+
+    rounding = (
+
+        ROUND_UP
+
+        if round_up
+
+        else ROUND_DOWN
+    )
+
+    steps = (
+
+        price / step
+
+    ).to_integral_value(
+        rounding=rounding
+    )
+
+    return steps * step
+
+
+# ============================================================
+# 7.4 RENDER-CONTROLLED LEVERAGE SELECTION
+#
+# EXISTING RENDER VARIABLES:
+#
+# WEEX_DEMO_LONG_LEVERAGE
+# WEEX_DEMO_SHORT_LEVERAGE
+#
+# NAMES RETAINED FOR CONFIGURATION COMPATIBILITY.
+#
+# APPLICABLE TO BOTH SELECTED ENVIRONMENTS.
+# DOES NOT CHANGE EXCHANGE LEVERAGE.
+# ============================================================
+
+def unit_7_selected_leverage(
+    direction,
+    config=None
+):
+
+    direction = str(direction).upper()
+
+    if direction == "LONG":
+
+        variable = (
+            "WEEX_DEMO_LONG_LEVERAGE"
+        )
+
+        config_key = "long_leverage"
+
+    elif direction == "SHORT":
+
+        variable = (
+            "WEEX_DEMO_SHORT_LEVERAGE"
+        )
+
+        config_key = "short_leverage"
+
+    else:
+
+        raise ValueError(
+            "UNIT 7 INVALID LEVERAGE DIRECTION"
+        )
+
+    exchange = {}
+
+    if isinstance(config, dict):
+
+        exchange = config.get(
+            "exchange",
+            {}
+        )
+
+    raw = exchange.get(
+        config_key
+    )
+
+    source = "ACCEPTED_CONFIGURATION"
+
+    if raw is None:
+
+        raw = os.getenv(
+            variable,
+            "5"
+        )
+
+        source = variable
+
+    leverage = unit_7_decimal(
+
+        raw,
+
+        "SELECTED LEVERAGE"
+    )
+
+    return {
+
+        "direction": direction,
+
+        "leverage": leverage,
+
+        "leverage_source": source,
+
+        "render_variable": variable,
+    }
+
+
+# ============================================================
+# 7.5 MINIMUM EXCHANGE-COMPATIBLE QUANTITY
+#
+# SUPPORTS:
+#
+# QUANTITY STEP
+# MINIMUM QUANTITY
+# MINIMUM NOTIONAL
+# CONTRACT MULTIPLIER
+#
+# OPTIONAL SYMMETRICAL QUANTITY REQUIREMENT.
+#
+# LINEAR USDT-MARGINED CONTRACT CALCULATION.
+# ============================================================
+
+def unit_7_minimum_quantity(
+    mark_price,
+    quantity_step,
+    minimum_quantity,
+    contract_multiplier,
+    minimum_notional=0,
+    symmetrical=False
+):
+
+    price = unit_7_decimal(
+
+        mark_price,
+
+        "MARK PRICE"
+    )
+
+    step = unit_7_decimal(
+
+        quantity_step,
+
+        "QUANTITY STEP"
+    )
+
+    minimum = unit_7_decimal(
+
+        minimum_quantity,
+
+        "MINIMUM QUANTITY"
+    )
+
+    multiplier = unit_7_decimal(
+
+        contract_multiplier,
+
+        "CONTRACT MULTIPLIER"
+    )
+
+    notional_minimum = unit_7_decimal(
+
+        minimum_notional,
+
+        "MINIMUM NOTIONAL",
+
+        allow_zero=True
+    )
+
+    # --------------------------------------------------------
+    # MINIMUM QUANTITY FROM MINIMUM NOTIONAL
+    # --------------------------------------------------------
+
+    notional_quantity = (
+
+        notional_minimum
+
+        / (price * multiplier)
+    )
+
+    executable_minimum = (
+
+        unit_7_round_quantity(
+
+            max(
+
+                minimum,
+
+                notional_quantity
+            ),
+
+            step,
+
+            round_up=True
+        )
+    )
+
+    # --------------------------------------------------------
+    # SYMMETRICAL QUANTITY
+    #
+    # EACH HALF MUST BE EXCHANGE-COMPATIBLE.
+    #
+    # EXAMPLE:
+    #
+    # STEP 1   -> SYMMETRICAL STEP 2
+    # STEP 0.1 -> SYMMETRICAL STEP 0.2
+    # STEP 0.5 -> SYMMETRICAL STEP 1
+    # --------------------------------------------------------
+
+    if symmetrical:
+
+        executable_minimum *= Decimal("2")
+
+    return executable_minimum
+
+
+# ============================================================
+# 7.6 MINIMUM EXECUTABLE ENTRY MARGIN
+#
+# NO AUTOMATIC INCREASE OF USER ENTRY MARGIN.
+#
+# RETURNS CALCULATED MINIMUM FOR THE
+# EXISTING ACCEPTANCE / REJECTION SYSTEM.
+# ============================================================
+
+def unit_7_minimum_entry_margin(
+    mark_price,
+    leverage,
+    quantity_step,
+    minimum_quantity,
+    contract_multiplier,
+    minimum_notional=0,
+    symmetrical=False
+):
+
+    price = unit_7_decimal(
+
+        mark_price,
+
+        "MARK PRICE"
+    )
+
+    leverage = unit_7_decimal(
+
+        leverage,
+
+        "LEVERAGE"
+    )
+
+    multiplier = unit_7_decimal(
+
+        contract_multiplier,
+
+        "CONTRACT MULTIPLIER"
+    )
+
+    executable_minimum = (
+
+        unit_7_minimum_quantity(
+
+            mark_price=price,
+
+            quantity_step=quantity_step,
+
+            minimum_quantity=minimum_quantity,
+
+            contract_multiplier=multiplier,
+
+            minimum_notional=minimum_notional,
+
+            symmetrical=symmetrical
+        )
+    )
+
+    minimum_position_notional = (
+
+        executable_minimum
+
+        * multiplier
+
+        * price
+    )
+
+    minimum_margin = (
+
+        minimum_position_notional
+
+        / leverage
+    )
+
+    return {
+
+        "minimum_executable_quantity":
+            executable_minimum,
+
+        "minimum_position_notional":
+            minimum_position_notional,
+
+        "minimum_entry_margin_usdt":
+            minimum_margin,
+
+        "mark_price":
+            price,
+
+        "leverage":
+            leverage,
+
+        "contract_multiplier":
+            multiplier,
+
+        "symmetrical":
+            symmetrical,
+    }
+
+
+# ============================================================
+# 7.7 INDEPENDENT POSITION QUANTITY CALCULATION
+#
+# FORMULA:
+#
+# POSITION NOTIONAL = MARGIN * LEVERAGE
+#
+# QUANTITY =
+# POSITION NOTIONAL /
+# (MARK PRICE * CONTRACT MULTIPLIER)
+#
+# DOES NOT SUBMIT ORDERS.
+# DOES NOT CHANGE LEVERAGE.
+# DOES NOT INCREASE REQUESTED MARGIN.
+# ============================================================
+
+def unit_7_calculate_quantity(
+    margin_usdt,
+    leverage,
+    mark_price,
+    quantity_step,
+    minimum_quantity,
+    contract_multiplier,
+    minimum_notional=0,
+    symmetrical=False
+):
+
+    margin = unit_7_decimal(
+
+        margin_usdt,
+
+        "POSITION MARGIN",
+
+        allow_zero=True
+    )
+
+    leverage = unit_7_decimal(
+
+        leverage,
+
+        "LEVERAGE"
+    )
+
+    price = unit_7_decimal(
+
+        mark_price,
+
+        "MARK PRICE"
+    )
+
+    step = unit_7_decimal(
+
+        quantity_step,
+
+        "QUANTITY STEP"
+    )
+
+    multiplier = unit_7_decimal(
+
+        contract_multiplier,
+
+        "CONTRACT MULTIPLIER"
+    )
+
+    # ========================================================
+    # MINIMUM EXECUTABLE MARGIN
+    # ========================================================
+
+    minimum = unit_7_minimum_entry_margin(
+
+        mark_price=price,
+
+        leverage=leverage,
+
+        quantity_step=step,
+
+        minimum_quantity=minimum_quantity,
+
+        contract_multiplier=multiplier,
+
+        minimum_notional=minimum_notional,
+
+        symmetrical=symmetrical
+    )
+
+    executable_minimum = minimum[
+        "minimum_executable_quantity"
+    ]
+
+    minimum_margin = minimum[
+        "minimum_entry_margin_usdt"
+    ]
+
+    # ========================================================
+    # RAW POSITION QUANTITY
+    # ========================================================
+
+    requested_notional = (
+
+        margin * leverage
+    )
+
+    raw_quantity = (
+
+        requested_notional
+
+        / (price * multiplier)
+    )
+
+    effective_step = (
+
+        step * Decimal("2")
+
+        if symmetrical
+
+        else step
+    )
+
+    executable_quantity = (
+
+        unit_7_round_quantity(
+
+            raw_quantity,
+
+            effective_step
+        )
+    )
+
+    actual_notional = (
+
+        executable_quantity
+
+        * price
+
+        * multiplier
+    )
+
+    actual_margin = (
+
+        actual_notional
+
+        / leverage
+    )
+
+    unused_margin = max(
+
+        Decimal("0"),
+
+        margin - actual_margin
+    )
+
+    quantity_eligible = bool(
+
+        executable_quantity
+        >= executable_minimum
+
+        and executable_quantity > 0
+
+        and actual_margin <= margin
+    )
+
+    if quantity_eligible:
+
+        reason = "QUANTITY_CALCULATED"
+
+    else:
+
+        reason = "BELOW_EXECUTABLE_MINIMUM"
+
+    # ========================================================
+    # RESULT
+    #
+    # NO AUTOMATIC MARGIN INCREASE.
+    # NO AUTOMATIC QUANTITY INCREASE.
+    # ========================================================
+
+    return {
+
+        "requested_margin_usdt":
+            margin,
+
+        "requested_position_notional":
+            requested_notional,
+
+        "raw_quantity":
+            raw_quantity,
+
+        "quantity":
+            executable_quantity,
+
+        "proposed_quantity":
+            executable_quantity,
+
+        "quantity_eligible":
+            quantity_eligible,
+
+        "quantity_calculated":
+            True,
+
+        "minimum_executable_quantity":
+            executable_minimum,
+
+        "minimum_entry_margin_usdt":
+            minimum_margin,
+
+        "actual_position_notional":
+            actual_notional,
+
+        "actual_margin_usdt":
+            actual_margin,
+
+        "unused_margin_usdt":
+            unused_margin,
+
+        "quantity_step":
+            step,
+
+        "effective_quantity_step":
+            effective_step,
+
+        "contract_multiplier":
+            multiplier,
+
+        "mark_price":
+            price,
+
+        "leverage":
+            leverage,
+
+        "symmetrical":
+            symmetrical,
+
+        "reason":
+            reason,
+    }
+
+
+# ============================================================
+# 7.8 INDEPENDENT SYMMETRICAL HEDGE QUANTITIES
+#
+# BASED ON ACTUAL CONFIRMED POSITION QUANTITY.
+#
+# NOT BASED ON REQUESTED ENTRY QUANTITY.
+#
+# H1 = FIRST HALF
+# H2 = REMAINING HALF
+#
+# R1 = FIRST RECOVERY HALF
+# R2 = REMAINING RECOVERY HALF
+#
+# EXACT SYMMETRY WHEN SUPPORTED BY EXCHANGE.
+# ============================================================
+
+def unit_7_symmetrical_quantities(
+    position_quantity,
+    quantity_step,
+    minimum_quantity
+):
+
+    total = unit_7_decimal(
+
+        position_quantity,
+
+        "CONFIRMED POSITION QUANTITY",
+
+        allow_zero=True
+    )
+
+    step = unit_7_decimal(
+
+        quantity_step,
+
+        "QUANTITY STEP"
+    )
+
+    minimum = unit_7_decimal(
+
+        minimum_quantity,
+
+        "MINIMUM QUANTITY"
+    )
+
+    if total % step != 0:
+
+        raise ValueError(
+
+            "UNIT 7 POSITION QUANTITY "
+
+            "NOT ALIGNED WITH EXCHANGE STEP"
+        )
+
+    executable_minimum = (
+
+        unit_7_round_quantity(
+
+            minimum,
+
+            step,
+
+            round_up=True
+        )
+    )
+
+    exact_half = (
+
+        total / Decimal("2")
+    )
+
+    first_half = (
+
+        unit_7_round_quantity(
+
+            exact_half,
+
+            step
+        )
+    )
+
+    second_half = (
+
+        total - first_half
+    )
+
+    # --------------------------------------------------------
+    # EXISTING ODD-SIZED POSITION
+    #
+    # PRESERVE THE COMPLETE POSITION QUANTITY.
+    #
+    # EXAMPLE:
+    #
+    # TOTAL 13, STEP 1
+    # FIRST HALF 6
+    # SECOND HALF 7
+    #
+    # NO QUANTITY IS LOST.
+    # --------------------------------------------------------
+
+    split_executable = bool(
+
+        first_half >= executable_minimum
+
+        and second_half >= executable_minimum
+    )
+
+    exact_symmetry = bool(
+
+        split_executable
+
+        and first_half == second_half
+    )
+
+    # --------------------------------------------------------
+    # SMALL EXISTING POSITION
+    #
+    # IF TWO EXECUTABLE HALVES ARE IMPOSSIBLE,
+    # RETAIN FULL QUANTITY FOR A SINGLE-STAGE
+    # CONVERSION WHEN REQUIRED.
+    #
+    # DO NOT GENERATE AN INVALID PARTIAL ORDER.
+    # --------------------------------------------------------
+
+    if not split_executable:
+
+        first_half = Decimal("0")
+
+        second_half = total
+
+    full_quantity_executable = bool(
+
+        total >= executable_minimum
+    )
+
+    return {
+
+        "original_quantity":
+            total,
+
+        "quantity_step":
+            step,
+
+        "symmetrical_step":
+            step * Decimal("2"),
+
+        "minimum_quantity":
+            executable_minimum,
+
+        "exact_half":
+            exact_half,
+
+        "h1_quantity":
+            first_half,
+
+        "h2_quantity":
+            second_half,
+
+        "r1_quantity":
+            first_half,
+
+        "r2_quantity":
+            second_half,
+
+        "combined_h1_h2_quantity":
+            total,
+
+        "combined_r1_r2_quantity":
+            total,
+
+        "exact_symmetry":
+            exact_symmetry,
+
+        "split_executable":
+            split_executable,
+
+        "full_quantity_executable":
+            full_quantity_executable,
+
+        "single_stage_required":
+            not split_executable,
+
+        "unallocated_quantity":
+
+            total
+
+            - first_half
+
+            - second_half,
+    }
+
+
+# ============================================================
+# END COMPLETE UNIT 7 V11 - PART 1
+#
+# ALL FUNCTIONS ABOVE ARE COMPLETE.
+#
+# NO MANDATORY STARTUP EXECUTION.
+# NO GLOBAL CONFIGURATION REQUIREMENT.
+# NO EXCHANGE AUTHORIZATION REQUIREMENT.
+#
+# PART 2 STARTS AT ZERO INDENTATION.
+# ============================================================
