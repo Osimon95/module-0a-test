@@ -45843,7 +45843,7 @@ def unit_13_inherited_position_identity(
         or ""
     ).upper()
 
-        position_id = str(
+    position_id = str(
         position.get("position_id")
         or raw.get("positionId")
         or raw.get("id")
