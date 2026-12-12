@@ -47328,3 +47328,3081 @@ def unit_13_initialize():
 # ===========================================================
 
 
+# ============================================================
+# START UNIT 14 V9
+# PART 1 OF 3
+#
+# INDEPENDENT HEDGE AND RECOVERY FOUNDATION
+# DYNAMIC ATR PROTECTION
+# PERSISTENT EXECUTION STATE
+# INDEPENDENT LONG AND SHORT CYCLES
+#
+# ZERO INDENTATION
+# ============================================================
+
+UNIT_14_VERSION = "UNIT14_V9"
+
+UNIT_14_DB_PATH = (
+    "/var/data/unit14_execution_v9.sqlite3"
+)
+
+UNIT_14_LOCK = threading.RLock()
+
+UNIT_14_LAST_RESULT = None
+
+UNIT_14_DEFAULT_ATR = "1,2,-1,-2"
+
+UNIT_14_HEDGE_STAGES = (
+    "H1",
+    "H2",
+    "R1",
+    "R2",
+)
+
+UNIT_14_BACKUP_STAGES = (
+    "B1",
+    "B2",
+    "B3",
+    "B4",
+    "B5",
+)
+
+UNIT_14_PENDING_STATES = (
+    "SUBMITTING",
+    "ACK_UNKNOWN",
+    "ACKNOWLEDGED",
+    "PARTIALLY_FILLED",
+)
+
+UNIT_14_TERMINAL_STATES = (
+    "FILLED",
+    "REJECTED",
+    "CANCELED",
+    "EXPIRED",
+)
+
+
+# ============================================================
+# 14.01 DECIMAL FOUNDATION
+# ============================================================
+
+def unit_14_v3_D(
+    value,
+    name="NUMBER",
+    allow_zero=True,
+    allow_negative=False
+):
+
+    if value is None or isinstance(value, bool):
+
+        raise ValueError(
+            name + " UNAVAILABLE"
+        )
+
+    number = Decimal(str(value))
+
+    if not number.is_finite():
+
+        raise ValueError(
+            name + " INVALID"
+        )
+
+    if not allow_negative and number < 0:
+
+        raise ValueError(
+            name + " NEGATIVE"
+        )
+
+    if not allow_zero and number == 0:
+
+        raise ValueError(
+            name + " ZERO"
+        )
+
+    return number
+
+
+def unit_14_amount(value):
+
+    number = Decimal(str(value))
+
+    if number == 0:
+
+        return "0"
+
+    return format(
+        number.normalize(),
+        "f"
+    )
+
+
+def unit_14_v3_floor(value, step):
+
+    value = unit_14_v3_D(value)
+
+    step = unit_14_v3_D(
+        step,
+        allow_zero=False
+    )
+
+    return (
+        (value / step).to_integral_value(
+            rounding=ROUND_DOWN
+        )
+        * step
+    )
+
+
+def unit_14_ceil(value, step):
+
+    value = unit_14_v3_D(value)
+
+    step = unit_14_v3_D(
+        step,
+        allow_zero=False
+    )
+
+    return (
+        (value / step).to_integral_value(
+            rounding=ROUND_UP
+        )
+        * step
+    )
+
+
+def unit_14_now():
+
+    return time.time()
+
+
+def unit_14_json(value):
+
+    return json.dumps(
+        value,
+        default=str,
+        separators=(",", ":"),
+        ensure_ascii=False
+    )
+
+
+# ============================================================
+# 14.02 INDEPENDENT DIRECTION
+# ============================================================
+
+def unit_14_opposite_side(side):
+
+    side = str(side).upper()
+
+    if side == "LONG":
+
+        return "SHORT"
+
+    if side == "SHORT":
+
+        return "LONG"
+
+    raise ValueError(
+        "INVALID POSITION DIRECTION"
+    )
+
+
+# ============================================================
+# 14.03 PERSISTENT EXECUTION DATABASE
+#
+# ONE DATABASE.
+#
+# SEPARATE TABLES FOR:
+#
+# PROTECTION CYCLES
+# STAGE TARGETS
+# EXCHANGE ORDERS
+# CONFIRMED TRANSACTIONS
+# INDEPENDENT BACKUPS
+# UNIT 13 HANDOVERS
+# EXECUTION EVENTS
+# ============================================================
+
+def unit_14_db():
+
+    Path(
+        UNIT_14_DB_PATH
+    ).parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    db = sqlite3.connect(
+        UNIT_14_DB_PATH,
+        timeout=30,
+        isolation_level=None
+    )
+
+    db.row_factory = sqlite3.Row
+
+    db.execute(
+        "PRAGMA journal_mode=WAL"
+    )
+
+    db.execute(
+        "PRAGMA foreign_keys=ON"
+    )
+
+    db.execute(
+        "PRAGMA busy_timeout=30000"
+    )
+
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS
+        unit14_cycles (
+
+            cycle_id TEXT PRIMARY KEY,
+
+            lot_id TEXT NOT NULL,
+
+            account_id TEXT NOT NULL,
+
+            execution_environment TEXT NOT NULL,
+
+            market_symbol TEXT NOT NULL,
+
+            order_symbol TEXT NOT NULL,
+
+            direction TEXT NOT NULL,
+
+            opposite_direction TEXT NOT NULL,
+
+            original_entry TEXT NOT NULL,
+
+            original_quantity TEXT NOT NULL,
+
+            protection_quantity TEXT NOT NULL,
+
+            quantity_step TEXT NOT NULL,
+
+            minimum_quantity TEXT NOT NULL,
+
+            price_step TEXT NOT NULL,
+
+            contract_multiplier TEXT NOT NULL,
+
+            original_leverage TEXT NOT NULL,
+
+            adverse_peak TEXT NOT NULL,
+
+            latest_mark TEXT,
+
+            dynamic_atr TEXT,
+
+            h1_quantity TEXT NOT NULL,
+
+            h2_quantity TEXT NOT NULL,
+
+            hedge_closed_quantity
+                TEXT NOT NULL DEFAULT '0',
+
+            hedge_opened_quantity
+                TEXT NOT NULL DEFAULT '0',
+
+            recovery_closed_quantity
+                TEXT NOT NULL DEFAULT '0',
+
+            recovery_opened_quantity
+                TEXT NOT NULL DEFAULT '0',
+
+            recovery_started
+                INTEGER NOT NULL DEFAULT 0,
+
+            recovery_complete
+                INTEGER NOT NULL DEFAULT 0,
+
+            tp1_completed
+                INTEGER NOT NULL DEFAULT 0,
+
+            backup_started
+                INTEGER NOT NULL DEFAULT 0,
+
+            status TEXT NOT NULL,
+
+            active_stage TEXT,
+
+            created_at REAL NOT NULL,
+
+            updated_at REAL NOT NULL,
+
+            closed_at REAL
+        );
+
+
+        CREATE TABLE IF NOT EXISTS
+        unit14_stage_targets (
+
+            cycle_id TEXT NOT NULL,
+
+            stage TEXT NOT NULL,
+
+            close_target TEXT NOT NULL DEFAULT '0',
+
+            open_target TEXT NOT NULL DEFAULT '0',
+
+            closed_quantity TEXT NOT NULL DEFAULT '0',
+
+            opened_quantity TEXT NOT NULL DEFAULT '0',
+
+            activated INTEGER NOT NULL DEFAULT 0,
+
+            completed INTEGER NOT NULL DEFAULT 0,
+
+            activated_at REAL,
+
+            completed_at REAL,
+
+            updated_at REAL NOT NULL,
+
+            PRIMARY KEY (
+                cycle_id,
+                stage
+            ),
+
+            FOREIGN KEY (cycle_id)
+                REFERENCES unit14_cycles(cycle_id)
+        );
+
+
+        CREATE TABLE IF NOT EXISTS
+        unit14_orders (
+
+            client_order_id TEXT PRIMARY KEY,
+
+            cycle_id TEXT NOT NULL,
+
+            account_id TEXT NOT NULL,
+
+            execution_environment TEXT NOT NULL,
+
+            order_symbol TEXT NOT NULL,
+
+            stage TEXT NOT NULL,
+
+            action TEXT NOT NULL,
+
+            direction TEXT NOT NULL,
+
+            requested_quantity TEXT NOT NULL,
+
+            confirmed_quantity
+                TEXT NOT NULL DEFAULT '0',
+
+            accounted_quantity
+                TEXT NOT NULL DEFAULT '0',
+
+            average_fill_price TEXT,
+
+            exchange_order_id TEXT,
+
+            status TEXT NOT NULL,
+
+            request_payload TEXT,
+
+            exchange_response TEXT,
+
+            last_error TEXT,
+
+            created_at REAL NOT NULL,
+
+            updated_at REAL NOT NULL,
+
+            FOREIGN KEY (cycle_id)
+                REFERENCES unit14_cycles(cycle_id)
+        );
+
+
+        CREATE TABLE IF NOT EXISTS
+        unit14_transactions (
+
+            transaction_id TEXT PRIMARY KEY,
+
+            cycle_id TEXT NOT NULL,
+
+            client_order_id TEXT NOT NULL,
+
+            stage TEXT NOT NULL,
+
+            action TEXT NOT NULL,
+
+            direction TEXT NOT NULL,
+
+            quantity TEXT NOT NULL,
+
+            cumulative_quantity TEXT NOT NULL,
+
+            execution_price TEXT,
+
+            estimated_realized_pnl TEXT,
+
+            confirmed_realized_pnl TEXT,
+
+            created_at REAL NOT NULL
+        );
+
+
+        CREATE TABLE IF NOT EXISTS
+        unit14_backups (
+
+            backup_id TEXT PRIMARY KEY,
+
+            cycle_id TEXT NOT NULL,
+
+            stage TEXT NOT NULL,
+
+            lot_id TEXT NOT NULL,
+
+            target_margin TEXT,
+
+            target_quantity TEXT,
+
+            confirmed_quantity
+                TEXT NOT NULL DEFAULT '0',
+
+            average_entry_price TEXT,
+
+            actual_leverage TEXT,
+
+            liquidation_reference TEXT,
+
+            trigger_price TEXT,
+
+            status TEXT NOT NULL,
+
+            created_at REAL NOT NULL,
+
+            updated_at REAL NOT NULL,
+
+            UNIQUE (
+                cycle_id,
+                stage
+            )
+        );
+
+
+        CREATE TABLE IF NOT EXISTS
+        unit14_handovers (
+
+            handover_id TEXT PRIMARY KEY,
+
+            cycle_id TEXT NOT NULL,
+
+            handover_type TEXT NOT NULL,
+
+            lot_id TEXT NOT NULL,
+
+            payload TEXT NOT NULL,
+
+            delivered INTEGER NOT NULL DEFAULT 0,
+
+            created_at REAL NOT NULL,
+
+            delivered_at REAL
+        );
+
+
+        CREATE TABLE IF NOT EXISTS
+        unit14_events (
+
+            event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+            cycle_id TEXT,
+
+            event_type TEXT NOT NULL,
+
+            payload TEXT NOT NULL,
+
+            created_at REAL NOT NULL
+        );
+
+
+        CREATE INDEX IF NOT EXISTS
+        unit14_cycles_account_index
+
+        ON unit14_cycles (
+            account_id,
+            status
+        );
+
+
+        CREATE INDEX IF NOT EXISTS
+        unit14_orders_status_index
+
+        ON unit14_orders (
+            account_id,
+            status
+        );
+
+
+        CREATE INDEX IF NOT EXISTS
+        unit14_handovers_delivery_index
+
+        ON unit14_handovers (
+            delivered,
+            cycle_id
+        );
+
+
+        CREATE UNIQUE INDEX IF NOT EXISTS
+        unit14_one_active_cycle_per_lot
+
+        ON unit14_cycles (
+            account_id,
+            lot_id
+        )
+
+        WHERE status != 'CLOSED';
+        """
+    )
+
+    return db
+
+
+# ============================================================
+# 14.04 PERSISTENT EXECUTION EVENT
+# ============================================================
+
+def unit_14_event(
+    db,
+    cycle_id,
+    event_type,
+    payload
+):
+
+    db.execute(
+        """
+        INSERT INTO unit14_events (
+
+            cycle_id,
+            event_type,
+            payload,
+            created_at
+        )
+
+        VALUES (?, ?, ?, ?)
+        """,
+
+        (
+            cycle_id,
+            event_type,
+            unit_14_json(payload),
+            unit_14_now()
+        )
+    )
+
+
+# ============================================================
+# 14.05 INDEPENDENT CYCLE ACCESS
+# ============================================================
+
+def unit_14_get_cycle(cycle_id):
+
+    db = unit_14_db()
+
+    try:
+
+        row = db.execute(
+            """
+            SELECT *
+
+            FROM unit14_cycles
+
+            WHERE cycle_id = ?
+            """,
+
+            (cycle_id,)
+        ).fetchone()
+
+        return dict(row) if row else None
+
+    finally:
+
+        db.close()
+
+
+def unit_14_active_cycles(
+    account_id,
+    order_symbol=None,
+    direction=None
+):
+
+    conditions = [
+
+        "account_id = ?",
+
+        "status != 'CLOSED'"
+    ]
+
+    parameters = [
+        account_id
+    ]
+
+    if order_symbol is not None:
+
+        conditions.append(
+            "order_symbol = ?"
+        )
+
+        parameters.append(
+            order_symbol
+        )
+
+    if direction is not None:
+
+        conditions.append(
+            "direction = ?"
+        )
+
+        parameters.append(
+            direction
+        )
+
+    db = unit_14_db()
+
+    try:
+
+        rows = db.execute(
+
+            "SELECT * FROM unit14_cycles WHERE "
+
+            + " AND ".join(conditions)
+
+            + " ORDER BY created_at",
+
+            parameters
+        ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 14.06 INDEPENDENT ACTIVE POSITION SELECTION
+#
+# NO CUMULATIVE LONG AND SHORT MERGING.
+#
+# ORIGINAL LOT QUANTITY IS SUPPLIED
+# BY UNIT 13.
+#
+# EXCHANGE POSITION QUANTITY IS USED
+# FOR PHYSICAL EXECUTION CAPACITY.
+# ============================================================
+
+def unit_14_select_active_position(
+    position_snapshot,
+    account_id,
+    order_symbol,
+    direction
+):
+
+    if not position_snapshot.get(
+        "positions_received"
+    ):
+
+        return None
+
+    if position_snapshot.get(
+        "account_id"
+    ) != account_id:
+
+        raise ValueError(
+            "POSITION ACCOUNT CONFLICT"
+        )
+
+    matches = []
+
+    for position in position_snapshot.get(
+        "open_positions",
+        []
+    ):
+
+        symbol = (
+            position.get("order_symbol")
+            or position.get("symbol")
+        )
+
+        side = (
+            position.get("direction")
+            or position.get("side")
+        )
+
+        if symbol != order_symbol:
+
+            continue
+
+        if str(side).upper() != direction:
+
+            continue
+
+        quantity = unit_14_v3_D(
+            position.get("size", 0)
+        )
+
+        if quantity > 0:
+
+            matches.append(position)
+
+    if not matches:
+
+        return None
+
+    if len(matches) != 1:
+
+        raise ValueError(
+            "MULTIPLE PHYSICAL POSITION RECORDS"
+        )
+
+    return matches[0]
+
+
+# ============================================================
+# 14.07 DYNAMIC CONTRACT DETAILS
+#
+# NO HARDCODED SYMBOL.
+# NO HARDCODED QUANTITY PRECISION.
+# ============================================================
+
+def unit_14_contract_details(
+    market_symbol,
+    contract=None
+):
+
+    if contract is None:
+
+        contract = (
+            unit_8_contract_specifications(
+                market_symbol
+            )
+        )
+
+    symbol = (
+        contract.get("market_symbol")
+        or contract.get("symbol")
+    )
+
+    if symbol != market_symbol:
+
+        raise ValueError(
+            "CONTRACT SYMBOL CONFLICT"
+        )
+
+    return {
+
+        "market_symbol":
+            market_symbol,
+
+        "quantity_step":
+
+            unit_14_v3_D(
+                contract["quantity_step"],
+                allow_zero=False
+            ),
+
+        "minimum_quantity":
+
+            unit_14_v3_D(
+                contract["minimum_quantity"],
+                allow_zero=False
+            ),
+
+        "price_step":
+
+            unit_14_v3_D(
+                contract["price_step"],
+                allow_zero=False
+            ),
+
+        "contract_multiplier":
+
+            unit_14_v3_D(
+                contract["contract_multiplier"],
+                allow_zero=False
+            ),
+
+        "minimum_notional":
+
+            unit_14_v3_D(
+                contract.get(
+                    "minimum_notional", 0
+                )
+            ),
+    }
+
+
+# ============================================================
+# 14.08 SYMMETRICAL HEDGE QUANTITIES
+#
+# EXAMPLE:
+#
+# 13 UNITS WITH STEP 0.1:
+#
+# H1 = 6.5
+# H2 = 6.5
+#
+# 13 UNITS WITH STEP 1:
+#
+# H1 = 6
+# H2 = 7
+#
+# NO INVALID FRACTIONAL ORDER.
+# ============================================================
+
+def unit_14_symmetrical_quantities(
+    quantity,
+    quantity_step,
+    minimum_quantity
+):
+
+    quantity = unit_14_v3_D(
+        quantity,
+        allow_zero=False
+    )
+
+    step = unit_14_v3_D(
+        quantity_step,
+        allow_zero=False
+    )
+
+    minimum = unit_14_v3_D(
+        minimum_quantity,
+        allow_zero=False
+    )
+
+    executable = unit_14_v3_floor(
+        quantity,
+        step
+    )
+
+    first = unit_14_v3_floor(
+        executable / Decimal("2"),
+        step
+    )
+
+    second = executable - first
+
+    if first < minimum or second < minimum:
+
+        first = (
+            executable
+            if executable >= minimum
+            else Decimal("0")
+        )
+
+        second = Decimal("0")
+
+    return {
+
+        "original_quantity":
+            quantity,
+
+        "executable_quantity":
+            executable,
+
+        "h1_quantity":
+            first,
+
+        "h2_quantity":
+            second,
+
+        "unallocated_quantity":
+            quantity - first - second,
+
+        "exact_symmetry":
+            first == second,
+
+        "single_stage":
+            second == 0,
+    }
+
+
+# ============================================================
+# 14.09 ACCEPTED ATR CONFIGURATION
+#
+# H1 = +1
+# H2 = +2
+# R1 = -1
+# R2 = -2
+#
+# RECOVERY DISTANCES ARE POSITIVE
+# MAGNITUDES INTERNALLY.
+#
+# NO DUPLICATE RENDER ACCEPTANCE
+# OR TELEGRAM NOTIFICATION.
+# ============================================================
+
+def unit_14_parse_atr_thresholds(raw):
+
+    if isinstance(raw, dict):
+
+        values = [
+
+            raw["h1"],
+
+            raw["h2"],
+
+            raw["r1"],
+
+            raw["r2"]
+        ]
+
+    elif isinstance(raw, str):
+
+        values = raw.split(",")
+
+    else:
+
+        values = list(raw)
+
+    if len(values) != 4:
+
+        raise ValueError(
+            "FOUR ATR THRESHOLDS REQUIRED"
+        )
+
+    h1, h2, r1, r2 = [
+
+        unit_14_v3_D(
+
+            value,
+
+            allow_zero=False,
+
+            allow_negative=True
+        )
+
+        for value in values
+    ]
+
+    if not (
+        h2 > h1 > 0
+        and r2 < r1 < 0
+    ):
+
+        raise ValueError(
+            "INVALID ATR THRESHOLD ORDER"
+        )
+
+    return {
+
+        "h1":
+            h1,
+
+        "h2":
+            h2,
+
+        "r1":
+            r1,
+
+        "r2":
+            r2,
+
+        "h1_multiplier":
+            h1,
+
+        "h2_multiplier":
+            h2,
+
+        "r1_multiplier":
+            abs(r1),
+
+        "r2_multiplier":
+            abs(r2),
+
+        "render_value":
+
+            ",".join(
+
+                unit_14_amount(value)
+
+                for value in (
+                    h1, h2, r1, r2
+                )
+            ),
+    }
+
+
+def unit_14_atr_thresholds(
+    config,
+    context
+):
+
+    accepted = (
+        unit_8_accepted_hedge_thresholds(
+            context
+        )
+    )
+
+    return unit_14_parse_atr_thresholds(
+        accepted
+    )
+
+
+# ============================================================
+# 14.10 DYNAMIC ADVERSE PEAK
+#
+# LONG:
+# LOWEST OBSERVED PRICE.
+#
+# SHORT:
+# HIGHEST OBSERVED PRICE.
+#
+# PERSISTED THROUGH RESTART.
+# ============================================================
+
+def unit_14_update_adverse_peak(
+    direction,
+    original_entry,
+    previous_peak,
+    mark_price
+):
+
+    entry = unit_14_v3_D(
+        original_entry,
+        allow_zero=False
+    )
+
+    mark = unit_14_v3_D(
+        mark_price,
+        allow_zero=False
+    )
+
+    peak = (
+
+        unit_14_v3_D(
+            previous_peak,
+            allow_zero=False
+        )
+
+        if previous_peak is not None
+
+        else entry
+    )
+
+    if direction == "LONG":
+
+        return min(
+            entry,
+            peak,
+            mark
+        )
+
+    if direction == "SHORT":
+
+        return max(
+            entry,
+            peak,
+            mark
+        )
+
+    raise ValueError(
+        "INVALID ADVERSE PEAK DIRECTION"
+    )
+
+
+# ============================================================
+# 14.11 DYNAMIC ATR PRICE REFERENCES
+#
+# HEDGE REFERENCE:
+# ORIGINAL ENTRY.
+#
+# RECOVERY REFERENCE:
+# ADVERSE PEAK.
+# ============================================================
+
+def unit_14_atr_references(
+    direction,
+    original_entry,
+    adverse_peak,
+    dynamic_atr,
+    thresholds
+):
+
+    entry = unit_14_v3_D(
+        original_entry,
+        allow_zero=False
+    )
+
+    peak = unit_14_v3_D(
+        adverse_peak,
+        allow_zero=False
+    )
+
+    atr = unit_14_v3_D(
+        dynamic_atr,
+        allow_zero=False
+    )
+
+    h1 = thresholds["h1_multiplier"]
+
+    h2 = thresholds["h2_multiplier"]
+
+    r1 = thresholds["r1_multiplier"]
+
+    r2 = thresholds["r2_multiplier"]
+
+    if direction == "LONG":
+
+        prices = {
+
+            "H1":
+                entry - atr * h1,
+
+            "H2":
+                entry - atr * h2,
+
+            "R1":
+                peak + atr * r1,
+
+            "R2":
+                peak + atr * r2,
+        }
+
+    elif direction == "SHORT":
+
+        prices = {
+
+            "H1":
+                entry + atr * h1,
+
+            "H2":
+                entry + atr * h2,
+
+            "R1":
+                peak - atr * r1,
+
+            "R2":
+                peak - atr * r2,
+        }
+
+    else:
+
+        raise ValueError(
+            "INVALID ATR DIRECTION"
+        )
+
+    return {
+
+        "direction":
+            direction,
+
+        "original_entry":
+            entry,
+
+        "adverse_peak":
+            peak,
+
+        "dynamic_atr":
+            atr,
+
+        "H1":
+            prices["H1"],
+
+        "H2":
+            prices["H2"],
+
+        "R1":
+            prices["R1"],
+
+        "R2":
+            prices["R2"],
+    }
+
+
+# ============================================================
+# 14.12 INCLUSIVE ATR TRIGGERS
+#
+# EXECUTE AT THRESHOLD OR BEYOND.
+#
+# NO EXACT CROSSING REQUIREMENT.
+# ============================================================
+
+def unit_14_atr_triggers(
+    direction,
+    mark_price,
+    references
+):
+
+    mark = unit_14_v3_D(
+        mark_price,
+        allow_zero=False
+    )
+
+    entry = references["original_entry"]
+
+    peak = references["adverse_peak"]
+
+    atr = references["dynamic_atr"]
+
+    if direction == "LONG":
+
+        adverse_distance = max(
+            Decimal("0"),
+            entry - mark
+        )
+
+        recovery_distance = max(
+            Decimal("0"),
+            mark - peak
+        )
+
+        h1 = mark <= references["H1"]
+
+        h2 = mark <= references["H2"]
+
+        r1 = mark >= references["R1"]
+
+        r2 = mark >= references["R2"]
+
+    elif direction == "SHORT":
+
+        adverse_distance = max(
+            Decimal("0"),
+            mark - entry
+        )
+
+        recovery_distance = max(
+            Decimal("0"),
+            peak - mark
+        )
+
+        h1 = mark >= references["H1"]
+
+        h2 = mark >= references["H2"]
+
+        r1 = mark <= references["R1"]
+
+        r2 = mark <= references["R2"]
+
+    else:
+
+        raise ValueError(
+            "INVALID ATR TRIGGER DIRECTION"
+        )
+
+    return {
+
+        "H1":
+            h1,
+
+        "H2":
+            h2,
+
+        "R1":
+            r1,
+
+        "R2":
+            r2,
+
+        "adverse_atr_index":
+            adverse_distance / atr,
+
+        "recovery_atr_index":
+            recovery_distance / atr,
+
+        "combined_hedge":
+            h1 and h2,
+
+        "combined_recovery":
+            r1 and r2,
+    }
+
+
+# ============================================================
+# 14.13 INITIALIZE INDEPENDENT E0 CYCLE
+#
+# USE UNIT 13 LOT ID.
+#
+# DO NOT CREATE A NEW CYCLE FROM
+# AN OPPOSITE HEDGE POSITION.
+#
+# DO NOT CREATE HEDGE AFTER TP1.
+# ============================================================
+
+def unit_14_initialize_position_cycle(
+    original_position,
+    contract=None
+):
+
+    if original_position[
+        "position_type"
+    ] != "E0":
+
+        return None
+
+    if original_position.get(
+        "tp1_completed"
+    ):
+
+        return None
+
+    account_id = original_position[
+        "account_id"
+    ]
+
+    lot_id = original_position[
+        "lot_id"
+    ]
+
+    market_symbol = original_position[
+        "market_symbol"
+    ]
+
+    direction = original_position[
+        "direction"
+    ]
+
+    quantity = unit_14_v3_D(
+        original_position[
+            "remaining_quantity"
+        ]
+    )
+
+    if quantity <= 0:
+
+        return None
+
+    details = unit_14_contract_details(
+        market_symbol,
+        contract
+    )
+
+    distribution = (
+        unit_14_symmetrical_quantities(
+
+            quantity,
+
+            details["quantity_step"],
+
+            details["minimum_quantity"]
+        )
+    )
+
+    cycle_id = (
+
+        "U14-"
+
+        + hashlib.sha256(
+
+            (
+                account_id
+                + ":"
+                + lot_id
+            ).encode("utf-8")
+
+        ).hexdigest()[:32]
+    )
+
+    db = unit_14_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        existing = db.execute(
+            """
+            SELECT *
+
+            FROM unit14_cycles
+
+            WHERE cycle_id = ?
+            """,
+
+            (cycle_id,)
+        ).fetchone()
+
+        if existing is not None:
+
+            db.commit()
+
+            return dict(existing)
+
+        now = unit_14_now()
+
+        entry = unit_14_amount(
+
+            original_position[
+                "original_entry"
+            ]
+        )
+
+        values = {
+
+            "cycle_id":
+                cycle_id,
+
+            "lot_id":
+                lot_id,
+
+            "account_id":
+                account_id,
+
+            "execution_environment":
+
+                original_position[
+                    "execution_environment"
+                ],
+
+            "market_symbol":
+                market_symbol,
+
+            "order_symbol":
+
+                original_position[
+                    "order_symbol"
+                ],
+
+            "direction":
+                direction,
+
+            "opposite_direction":
+
+                unit_14_opposite_side(
+                    direction
+                ),
+
+            "original_entry":
+                entry,
+
+            "original_quantity":
+
+                unit_14_amount(
+
+                    original_position[
+                        "original_quantity"
+                    ]
+                ),
+
+            "protection_quantity":
+
+                unit_14_amount(
+                    quantity
+                ),
+
+            "quantity_step":
+
+                unit_14_amount(
+                    details["quantity_step"]
+                ),
+
+            "minimum_quantity":
+
+                unit_14_amount(
+                    details["minimum_quantity"]
+                ),
+
+            "price_step":
+
+                unit_14_amount(
+                    details["price_step"]
+                ),
+
+            "contract_multiplier":
+
+                unit_14_amount(
+                    details["contract_multiplier"]
+                ),
+
+            "original_leverage":
+
+                unit_14_amount(
+
+                    original_position[
+                        "actual_leverage"
+                    ]
+                ),
+
+            "adverse_peak":
+                entry,
+
+            "h1_quantity":
+
+                unit_14_amount(
+
+                    distribution[
+                        "h1_quantity"
+                    ]
+                ),
+
+            "h2_quantity":
+
+                unit_14_amount(
+
+                    distribution[
+                        "h2_quantity"
+                    ]
+                ),
+
+            "status":
+                "MONITORING",
+
+            "created_at":
+                now,
+
+            "updated_at":
+                now,
+        }
+
+        columns = ",".join(
+            values.keys()
+        )
+
+        placeholders = ",".join(
+            "?" for _ in values
+        )
+
+        db.execute(
+
+            "INSERT INTO unit14_cycles ("
+
+            + columns
+
+            + ") VALUES ("
+
+            + placeholders
+
+            + ")",
+
+            tuple(values.values())
+        )
+
+        for stage in UNIT_14_HEDGE_STAGES:
+
+            target = Decimal("0")
+
+            if stage == "H1":
+
+                target = distribution[
+                    "h1_quantity"
+                ]
+
+            elif stage == "H2":
+
+                target = distribution[
+                    "h2_quantity"
+                ]
+
+            db.execute(
+                """
+                INSERT INTO unit14_stage_targets (
+
+                    cycle_id,
+                    stage,
+                    close_target,
+                    open_target,
+                    updated_at
+                )
+
+                VALUES (?, ?, ?, ?, ?)
+                """,
+
+                (
+
+                    cycle_id,
+
+                    stage,
+
+                    unit_14_amount(target),
+
+                    unit_14_amount(target),
+
+                    now
+                )
+            )
+
+        unit_14_event(
+
+            db,
+
+            cycle_id,
+
+            "INDEPENDENT_CYCLE_CREATED",
+
+            values
+        )
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+    return unit_14_get_cycle(
+        cycle_id
+    )
+
+
+# ============================================================
+# 14.14 PERSIST CURRENT MARKET STATE
+#
+# DYNAMIC ATR AND ADVERSE PEAK
+# UPDATED DURING CONTINUOUS SCAN.
+# ============================================================
+
+def unit_14_update_market_state(
+    cycle_id,
+    mark_price,
+    dynamic_atr
+):
+
+    mark = unit_14_v3_D(
+        mark_price,
+        allow_zero=False
+    )
+
+    atr = unit_14_v3_D(
+        dynamic_atr,
+        allow_zero=False
+    )
+
+    db = unit_14_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        row = db.execute(
+            """
+            SELECT *
+
+            FROM unit14_cycles
+
+            WHERE cycle_id = ?
+            """,
+
+            (cycle_id,)
+        ).fetchone()
+
+        if row is None:
+
+            raise ValueError(
+                "PROTECTION CYCLE NOT FOUND"
+            )
+
+        cycle = dict(row)
+
+        peak = Decimal(
+            cycle["adverse_peak"]
+        )
+
+        if not cycle["recovery_started"]:
+
+            peak = (
+                unit_14_update_adverse_peak(
+
+                    cycle["direction"],
+
+                    cycle["original_entry"],
+
+                    peak,
+
+                    mark
+                )
+            )
+
+        db.execute(
+            """
+            UPDATE unit14_cycles
+
+            SET
+
+                adverse_peak = ?,
+
+                latest_mark = ?,
+
+                dynamic_atr = ?,
+
+                updated_at = ?
+
+            WHERE cycle_id = ?
+            """,
+
+            (
+
+                unit_14_amount(peak),
+
+                unit_14_amount(mark),
+
+                unit_14_amount(atr),
+
+                unit_14_now(),
+
+                cycle_id
+            )
+        )
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+    return unit_14_get_cycle(
+        cycle_id
+    )
+
+
+# ============================================================
+# 14.15 STAGE TARGET ACCESS
+# ============================================================
+
+def unit_14_stage_targets(
+    cycle_id
+):
+
+    db = unit_14_db()
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT *
+
+            FROM unit14_stage_targets
+
+            WHERE cycle_id = ?
+            """,
+
+            (cycle_id,)
+        ).fetchall()
+
+        return {
+
+            row["stage"]:
+                dict(row)
+
+            for row in rows
+        }
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 14.16 ACTUAL STAGE COMPLETION
+#
+# BOTH LEGS MUST COMPLETE.
+#
+# REQUESTED QUANTITY IS NOT
+# TREATED AS EXECUTED QUANTITY.
+# ============================================================
+
+def unit_14_stage_completion(
+    stage
+):
+
+    close_target = Decimal(
+        stage["close_target"]
+    )
+
+    open_target = Decimal(
+        stage["open_target"]
+    )
+
+    closed = Decimal(
+        stage["closed_quantity"]
+    )
+
+    opened = Decimal(
+        stage["opened_quantity"]
+    )
+
+    close_complete = (
+        closed >= close_target
+    )
+
+    open_complete = (
+        opened >= open_target
+    )
+
+    return {
+
+        "close_target":
+            close_target,
+
+        "open_target":
+            open_target,
+
+        "closed_quantity":
+            closed,
+
+        "opened_quantity":
+            opened,
+
+        "close_outstanding":
+
+            max(
+                Decimal("0"),
+                close_target - closed
+            ),
+
+        "open_outstanding":
+
+            max(
+                Decimal("0"),
+                open_target - opened
+            ),
+
+        "close_complete":
+            close_complete,
+
+        "open_complete":
+            open_complete,
+
+        "complete":
+
+            bool(stage["activated"])
+
+            and close_complete
+
+            and open_complete,
+    }
+
+
+# ============================================================
+# 14.17 ACTUAL HEDGE DISTRIBUTION
+#
+# SEPARATE ORIGINAL CLOSE QUANTITY
+# FROM OPPOSITE OPEN QUANTITY.
+#
+# DO NOT ASSUME BOTH LEGS FILLED
+# IDENTICALLY.
+# ============================================================
+
+def unit_14_cycle_distribution(
+    cycle
+):
+
+    original_closed = Decimal(
+
+        cycle["hedge_closed_quantity"]
+    )
+
+    opposite_opened = Decimal(
+
+        cycle["hedge_opened_quantity"]
+    )
+
+    opposite_closed = Decimal(
+
+        cycle["recovery_closed_quantity"]
+    )
+
+    original_restored = Decimal(
+
+        cycle["recovery_opened_quantity"]
+    )
+
+    return {
+
+        "original_closed":
+            original_closed,
+
+        "opposite_opened":
+            opposite_opened,
+
+        "opposite_closed":
+            opposite_closed,
+
+        "original_restored":
+            original_restored,
+
+        "remaining_opposite_quantity":
+
+            max(
+
+                Decimal("0"),
+
+                opposite_opened
+                - opposite_closed
+            ),
+
+        "remaining_original_deficit":
+
+            max(
+
+                Decimal("0"),
+
+                original_closed
+                - original_restored
+            ),
+
+        "hedge_leg_difference":
+
+            opposite_opened
+            - original_closed,
+
+        "recovery_leg_difference":
+
+            original_restored
+            - opposite_closed,
+    }
+
+
+# ============================================================
+# 14.18 PERSIST STAGE ACTIVATION
+#
+# ACTIVATION SURVIVES RESTART.
+#
+# NO PROCESSED-ON-CROSS BLOCKER.
+# ============================================================
+
+def unit_14_activate_stage(
+    cycle_id,
+    stage
+):
+
+    if stage not in UNIT_14_HEDGE_STAGES:
+
+        raise ValueError(
+            "INVALID PROTECTION STAGE"
+        )
+
+    db = unit_14_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        row = db.execute(
+            """
+            SELECT *
+
+            FROM unit14_stage_targets
+
+            WHERE cycle_id = ?
+
+            AND stage = ?
+            """,
+
+            (
+                cycle_id,
+                stage
+            )
+        ).fetchone()
+
+        if row is None:
+
+            raise ValueError(
+                "STAGE TARGET NOT FOUND"
+            )
+
+        if not row["activated"]:
+
+            now = unit_14_now()
+
+            db.execute(
+                """
+                UPDATE unit14_stage_targets
+
+                SET
+
+                    activated = 1,
+
+                    activated_at = ?,
+
+                    updated_at = ?
+
+                WHERE cycle_id = ?
+
+                AND stage = ?
+                """,
+
+                (
+                    now,
+                    now,
+                    cycle_id,
+                    stage
+                )
+            )
+
+            db.execute(
+                """
+                UPDATE unit14_cycles
+
+                SET
+
+                    active_stage = ?,
+
+                    status = ?,
+
+                    updated_at = ?
+
+                WHERE cycle_id = ?
+                """,
+
+                (
+
+                    stage,
+
+                    stage + "_IN_PROGRESS",
+
+                    now,
+
+                    cycle_id
+                )
+            )
+
+            unit_14_event(
+
+                db,
+
+                cycle_id,
+
+                "STAGE_ACTIVATED",
+
+                {"stage": stage}
+            )
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+    return unit_14_stage_targets(
+        cycle_id
+    )[stage]
+
+
+# ============================================================
+# 14.19 PENDING EXCHANGE ORDERS
+#
+# PERSISTENT ORDER IDENTITIES.
+#
+# ACK_UNKNOWN REMAINS RECONCILABLE.
+# ============================================================
+
+def unit_14_pending_orders(
+    account_id,
+    cycle_id=None
+):
+
+    conditions = [
+
+        "account_id = ?",
+
+        """
+        status IN (
+
+            'SUBMITTING',
+
+            'ACK_UNKNOWN',
+
+            'ACKNOWLEDGED',
+
+            'PARTIALLY_FILLED'
+        )
+        """
+    ]
+
+    parameters = [
+        account_id
+    ]
+
+    if cycle_id is not None:
+
+        conditions.append(
+            "cycle_id = ?"
+        )
+
+        parameters.append(
+            cycle_id
+        )
+
+    db = unit_14_db()
+
+    try:
+
+        rows = db.execute(
+
+            "SELECT * FROM unit14_orders WHERE "
+
+            + " AND ".join(conditions)
+
+            + " ORDER BY created_at",
+
+            parameters
+        ).fetchall()
+
+        return [
+
+            dict(row)
+
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 14.20 PREPARE ACTUAL RECOVERY TARGETS
+#
+# RECOVERY IS BASED ON ACTUAL
+# CONFIRMED HEDGE MOVEMENTS.
+#
+# NOT THE ORIGINAL REQUESTED
+# HEDGE QUANTITY.
+#
+# DIRECT R1 AFTER H1 SUPPORTED.
+# ============================================================
+
+def unit_14_prepare_recovery_targets(
+    cycle_id
+):
+
+    db = unit_14_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        row = db.execute(
+            """
+            SELECT *
+
+            FROM unit14_cycles
+
+            WHERE cycle_id = ?
+            """,
+
+            (cycle_id,)
+        ).fetchone()
+
+        if row is None:
+
+            raise ValueError(
+                "RECOVERY CYCLE NOT FOUND"
+            )
+
+        cycle = dict(row)
+
+        if cycle["recovery_started"]:
+
+            db.commit()
+
+            return cycle
+
+        pending = db.execute(
+            """
+            SELECT client_order_id
+
+            FROM unit14_orders
+
+            WHERE cycle_id = ?
+
+            AND stage IN ('H1', 'H2')
+
+            AND status IN (
+
+                'SUBMITTING',
+
+                'ACK_UNKNOWN',
+
+                'ACKNOWLEDGED',
+
+                'PARTIALLY_FILLED'
+            )
+            """,
+
+            (cycle_id,)
+        ).fetchone()
+
+        if pending:
+
+            db.commit()
+
+            return cycle
+
+        rows = db.execute(
+            """
+            SELECT *
+
+            FROM unit14_stage_targets
+
+            WHERE cycle_id = ?
+
+            AND stage IN ('H1', 'H2')
+            """,
+
+            (cycle_id,)
+        ).fetchall()
+
+        hedge = {
+
+            row["stage"]:
+                dict(row)
+
+            for row in rows
+        }
+
+        total_closed = Decimal(
+
+            cycle["hedge_closed_quantity"]
+        )
+
+        total_opened = Decimal(
+
+            cycle["hedge_opened_quantity"]
+        )
+
+        if total_closed == 0 and total_opened == 0:
+
+            db.commit()
+
+            return cycle
+
+        h1_closed = Decimal(
+
+            hedge["H1"]["closed_quantity"]
+        )
+
+        h1_opened = Decimal(
+
+            hedge["H1"]["opened_quantity"]
+        )
+
+        r1_close = min(
+            total_opened,
+            h1_opened
+        )
+
+        r1_open = min(
+            total_closed,
+            h1_closed
+        )
+
+        r2_close = total_opened - r1_close
+
+        r2_open = total_closed - r1_open
+
+        now = unit_14_now()
+
+        for stage, close_target, open_target in (
+
+            (
+                "R1",
+                r1_close,
+                r1_open
+            ),
+
+            (
+                "R2",
+                r2_close,
+                r2_open
+            )
+        ):
+
+            db.execute(
+                """
+                UPDATE unit14_stage_targets
+
+                SET
+
+                    close_target = ?,
+
+                    open_target = ?,
+
+                    updated_at = ?
+
+                WHERE cycle_id = ?
+
+                AND stage = ?
+                """,
+
+                (
+
+                    unit_14_amount(close_target),
+
+                    unit_14_amount(open_target),
+
+                    now,
+
+                    cycle_id,
+
+                    stage
+                )
+            )
+
+        db.execute(
+            """
+            UPDATE unit14_cycles
+
+            SET
+
+                recovery_started = 1,
+
+                status = 'RECOVERY_IN_PROGRESS',
+
+                updated_at = ?
+
+            WHERE cycle_id = ?
+            """,
+
+            (
+                now,
+                cycle_id
+            )
+        )
+
+        unit_14_event(
+
+            db,
+
+            cycle_id,
+
+            "ACTUAL_RECOVERY_TARGETS_CREATED",
+
+            {
+
+                "R1_CLOSE":
+                    r1_close,
+
+                "R1_OPEN":
+                    r1_open,
+
+                "R2_CLOSE":
+                    r2_close,
+
+                "R2_OPEN":
+                    r2_open,
+            }
+        )
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+    return unit_14_get_cycle(
+        cycle_id
+    )
+
+
+# ============================================================
+# 14.21 STAGE ACTION DIRECTIONS
+#
+# H1 / H2:
+# CLOSE ORIGINAL.
+# OPEN OPPOSITE.
+#
+# R1 / R2:
+# CLOSE OPPOSITE.
+# OPEN ORIGINAL.
+# ============================================================
+
+def unit_14_stage_sides(
+    cycle,
+    stage
+):
+
+    if stage in ("H1", "H2"):
+
+        return {
+
+            "close_direction":
+
+                cycle["direction"],
+
+            "open_direction":
+
+                cycle["opposite_direction"],
+        }
+
+    if stage in ("R1", "R2"):
+
+        return {
+
+            "close_direction":
+
+                cycle["opposite_direction"],
+
+            "open_direction":
+
+                cycle["direction"],
+        }
+
+    raise ValueError(
+        "INVALID STAGE DIRECTION"
+    )
+
+
+# ============================================================
+# 14.22 STAGE SELECTION
+#
+# RECOVERY PRIORITY AFTER HEDGE.
+#
+# DIRECT R1 AFTER H1.
+#
+# COMBINED H1 + H2.
+#
+# COMBINED R1 + R2.
+#
+# NO NEW HEDGE AFTER TP1.
+# ============================================================
+
+def unit_14_select_stages(
+    cycle,
+    triggers,
+    stages
+):
+
+    result = {
+
+        "stages":
+            [],
+
+        "combined":
+            False,
+
+        "start_recovery":
+            False,
+
+        "reason":
+            "MONITORING",
+    }
+
+    if cycle["status"] == "CLOSED":
+
+        result["reason"] = (
+            "CYCLE_CLOSED"
+        )
+
+        return result
+
+    distribution = (
+        unit_14_cycle_distribution(
+            cycle
+        )
+    )
+
+    hedge_exists = (
+
+        distribution["original_closed"] > 0
+
+        or distribution["opposite_opened"] > 0
+    )
+
+    if cycle["recovery_complete"]:
+
+        result["reason"] = (
+            "BACKUP_MONITORING"
+        )
+
+        return result
+
+    if cycle["recovery_started"]:
+
+        r1 = unit_14_stage_completion(
+            stages["R1"]
+        )
+
+        r2 = unit_14_stage_completion(
+            stages["R2"]
+        )
+
+        if (
+
+            not r1["complete"]
+
+            and (
+
+                triggers["R1"]
+
+                or stages["R1"]["activated"]
+            )
+        ):
+
+            result["stages"].append(
+                "R1"
+            )
+
+        if (
+
+            not r2["complete"]
+
+            and (
+
+                triggers["R2"]
+
+                or stages["R2"]["activated"]
+            )
+        ):
+
+            if (
+
+                r1["complete"]
+
+                or "R1" in result["stages"]
+            ):
+
+                result["stages"].append(
+                    "R2"
+                )
+
+        result["combined"] = (
+            len(result["stages"]) > 1
+        )
+
+        result["reason"] = (
+            "RECOVERY_STAGE_SELECTION"
+        )
+
+        return result
+
+    if hedge_exists and triggers["R1"]:
+
+        result["start_recovery"] = True
+
+        result["stages"] = ["R1"]
+
+        if triggers["R2"]:
+
+            result["stages"].append(
+                "R2"
+            )
+
+        result["combined"] = (
+            len(result["stages"]) > 1
+        )
+
+        result["reason"] = (
+            "DIRECT_OR_COMBINED_RECOVERY"
+        )
+
+        return result
+
+    if cycle["tp1_completed"]:
+
+        result["reason"] = (
+            "NO_NEW_HEDGE_AFTER_TP1"
+        )
+
+        return result
+
+    if cycle["backup_started"]:
+
+        result["reason"] = (
+            "BACKUP_SEQUENCE_STARTED"
+        )
+
+        return result
+
+    h1 = unit_14_stage_completion(
+        stages["H1"]
+    )
+
+    h2 = unit_14_stage_completion(
+        stages["H2"]
+    )
+
+    if (
+
+        not h1["complete"]
+
+        and (
+
+            triggers["H1"]
+
+            or stages["H1"]["activated"]
+        )
+    ):
+
+        result["stages"].append(
+            "H1"
+        )
+
+    if (
+
+        not h2["complete"]
+
+        and (
+
+            triggers["H2"]
+
+            or stages["H2"]["activated"]
+        )
+    ):
+
+        if (
+
+            h1["complete"]
+
+            or "H1" in result["stages"]
+        ):
+
+            result["stages"].append(
+                "H2"
+            )
+
+    result["combined"] = (
+        len(result["stages"]) > 1
+    )
+
+    if result["stages"]:
+
+        result["reason"] = (
+            "HEDGE_STAGE_SELECTION"
+        )
+
+    return result
+
+
+# ============================================================
+# 14.23 INDEPENDENT MARKET DATA
+#
+# USE THE CYCLE'S OWN SYMBOL.
+#
+# NO CURRENT ENTRY SIGNAL DEPENDENCY.
+# ============================================================
+
+def unit_14_cycle_market_data(
+    cycle,
+    market_data
+):
+
+    symbol = cycle[
+        "market_symbol"
+    ]
+
+    data = market_data.get(
+        symbol
+    )
+
+    if not isinstance(data, dict):
+
+        raise ValueError(
+            "PROTECTION MARKET DATA UNAVAILABLE"
+        )
+
+    reported_symbol = (
+
+        data.get("market_symbol")
+
+        or data.get("symbol")
+
+        or symbol
+    )
+
+    if reported_symbol != symbol:
+
+        raise ValueError(
+            "PROTECTION MARKET SYMBOL CONFLICT"
+        )
+
+    mark = data.get(
+        "live_mark_price"
+    )
+
+    if mark is None:
+
+        mark = data.get(
+            "mark_price"
+        )
+
+    if mark is None:
+
+        mark = data.get(
+            "price"
+        )
+
+    atr = data.get(
+        "dynamic_atr"
+    )
+
+    if atr is None:
+
+        atr = data.get(
+            "atr14"
+        )
+
+    return {
+
+        "market_symbol":
+            symbol,
+
+        "mark_price":
+
+            unit_14_v3_D(
+
+                mark,
+
+                allow_zero=False
+            ),
+
+        "dynamic_atr":
+
+            unit_14_v3_D(
+
+                atr,
+
+                allow_zero=False
+            ),
+    }
+
+
+# ============================================================
+# 14.24 INDEPENDENT PROTECTION PLAN
+#
+# NO ORDER SUBMISSION IN PART 1.
+#
+# PART 2 EXECUTES THE SELECTED
+# HEDGE AND RECOVERY LEGS.
+# ============================================================
+
+def unit_14_protection_plan(
+    config,
+    context,
+    cycle,
+    market_data
+):
+
+    market = (
+        unit_14_cycle_market_data(
+
+            cycle,
+
+            market_data
+        )
+    )
+
+    cycle = unit_14_update_market_state(
+
+        cycle["cycle_id"],
+
+        market["mark_price"],
+
+        market["dynamic_atr"]
+    )
+
+    thresholds = unit_14_atr_thresholds(
+
+        config,
+
+        context
+    )
+
+    references = unit_14_atr_references(
+
+        cycle["direction"],
+
+        cycle["original_entry"],
+
+        cycle["adverse_peak"],
+
+        market["dynamic_atr"],
+
+        thresholds
+    )
+
+    triggers = unit_14_atr_triggers(
+
+        cycle["direction"],
+
+        market["mark_price"],
+
+        references
+    )
+
+    stages = unit_14_stage_targets(
+
+        cycle["cycle_id"]
+    )
+
+    selection = unit_14_select_stages(
+
+        cycle,
+
+        triggers,
+
+        stages
+    )
+
+    return {
+
+        "cycle_id":
+            cycle["cycle_id"],
+
+        "lot_id":
+            cycle["lot_id"],
+
+        "market_symbol":
+            cycle["market_symbol"],
+
+        "order_symbol":
+            cycle["order_symbol"],
+
+        "direction":
+            cycle["direction"],
+
+        "mark_price":
+            market["mark_price"],
+
+        "dynamic_atr":
+            market["dynamic_atr"],
+
+        "thresholds":
+            thresholds,
+
+        "references":
+            references,
+
+        "triggers":
+            triggers,
+
+        "stage_targets":
+            stages,
+
+        "selected_stages":
+            selection["stages"],
+
+        "combined_execution":
+            selection["combined"],
+
+        "start_recovery":
+            selection["start_recovery"],
+
+        "reason":
+            selection["reason"],
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# 14.25 OPTIONAL LOCAL CALCULATION TEST
+#
+# NO NETWORK.
+# NO EXCHANGE ORDER.
+# NO SQLITE MUTATION.
+# ============================================================
+
+def unit_14_part1_local_test():
+
+    D = Decimal
+
+    thresholds = (
+        unit_14_parse_atr_thresholds(
+            "1,2,-1,-2"
+        )
+    )
+
+    long_refs = unit_14_atr_references(
+
+        "LONG",
+
+        "3.200",
+
+        "3.140",
+
+        "0.020",
+
+        thresholds
+    )
+
+    short_refs = unit_14_atr_references(
+
+        "SHORT",
+
+        "3.200",
+
+        "3.260",
+
+        "0.020",
+
+        thresholds
+    )
+
+    long_hedge = unit_14_atr_triggers(
+
+        "LONG",
+
+        "3.150",
+
+        long_refs
+    )
+
+    short_hedge = unit_14_atr_triggers(
+
+        "SHORT",
+
+        "3.250",
+
+        short_refs
+    )
+
+    long_recovery = unit_14_atr_triggers(
+
+        "LONG",
+
+        "3.180",
+
+        long_refs
+    )
+
+    short_recovery = unit_14_atr_triggers(
+
+        "SHORT",
+
+        "3.220",
+
+        short_refs
+    )
+
+    fractional = (
+        unit_14_symmetrical_quantities(
+
+            13,
+
+            "0.1",
+
+            "0.1"
+        )
+    )
+
+    integer = (
+        unit_14_symmetrical_quantities(
+
+            13,
+
+            1,
+
+            1
+        )
+    )
+
+    tests = {
+
+        "LONG_H1":
+
+            long_refs["H1"] == D("3.180"),
+
+        "LONG_H2":
+
+            long_refs["H2"] == D("3.160"),
+
+        "SHORT_H1":
+
+            short_refs["H1"] == D("3.220"),
+
+        "SHORT_H2":
+
+            short_refs["H2"] == D("3.240"),
+
+        "LONG_COMBINED_HEDGE":
+
+            long_hedge["combined_hedge"],
+
+        "SHORT_COMBINED_HEDGE":
+
+            short_hedge["combined_hedge"],
+
+        "LONG_COMBINED_RECOVERY":
+
+            long_recovery["combined_recovery"],
+
+        "SHORT_COMBINED_RECOVERY":
+
+            short_recovery["combined_recovery"],
+
+        "FRACTIONAL_SYMMETRY":
+
+            fractional["h1_quantity"] == D("6.5")
+
+            and fractional["h2_quantity"] == D("6.5"),
+
+        "INTEGER_QUANTITY_PRESERVED":
+
+            integer["h1_quantity"]
+
+            + integer["h2_quantity"]
+
+            == D("13"),
+    }
+
+    return {
+
+        "tests":
+            tests,
+
+        "passed":
+
+            sum(
+                bool(value)
+                for value in tests.values()
+            ),
+
+        "total":
+            len(tests),
+
+        "all_pass":
+            all(tests.values()),
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# END UNIT 14 V9
+# PART 1 OF 3
+#
+# INDEPENDENT ORIGINAL POSITION CYCLES.
+#
+# DYNAMIC ATR REFERENCES.
+#
+# INCLUSIVE HEDGE AND RECOVERY TRIGGERS.
+#
+# ACTUAL RECOVERY TARGETS.
+#
+# COMBINED H1 + H2.
+#
+# COMBINED R1 + R2.
+#
+# DIRECT R1 AFTER H1.
+#
+# PERSISTENT EXECUTION FOUNDATION.
+#
+# PART 2 STARTS AT ZERO INDENTATION.
+# ============================================================
+
+
