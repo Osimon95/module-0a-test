@@ -37108,8 +37108,17 @@ def unit_13_v4_D(
 
     if value is None or isinstance(value, bool):
 
+        import traceback
+
+        caller = traceback.extract_stack(
+            limit=2
+        )[0]
+
         raise ValueError(
-            name + " UNAVAILABLE"
+            f"{name} UNAVAILABLE"
+            f" | FUNCTION = {caller.name}"
+            f" | LINE = {caller.lineno}"
+            f" | VALUE = {value!r}"
         )
 
     number = Decimal(str(value))
@@ -37133,7 +37142,6 @@ def unit_13_v4_D(
         )
 
     return number
-
 
 def unit_13_floor(quantity, step):
 
