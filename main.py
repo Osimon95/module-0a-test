@@ -70030,3 +70030,3343 @@ def scan_part1_local_test():
 # ============================================================
 
 
+# ============================================================
+# COMPLETE CONTINUOUS SCAN V10
+# PART 2 OF 3
+#
+# INDEPENDENT POSITION MANAGEMENT
+# CONFIRMED ENTRY HANDOVER
+# UNIT 13 TP EXECUTION
+# UNIT 14 PROTECTION EXECUTION
+# PROGRESSIVE BACKUP MANAGEMENT
+# COMPLETE NEW ENTRY PIPELINE
+# BOT_MODE INDEPENDENCE
+#
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# SCAN 43
+# COMPONENT RESULT REGISTRATION
+# ============================================================
+
+def scan_register_component(
+    result,
+    name,
+    component
+):
+
+    result["unit_results"][name] = component
+
+    value = scan_component_result(
+        component
+    )
+
+    if component.get("status") == "ERROR":
+
+        result["errors"].append({
+            "component": name,
+            "error": component.get("error"),
+        })
+
+    elif scan_result_has_error(value):
+
+        result["errors"].append({
+            "component": name,
+            "status": (
+                value.get("status")
+                if isinstance(value, dict)
+                else "UNAVAILABLE"
+            ),
+            "error": (
+                value.get("error")
+                if isinstance(value, dict)
+                else None
+            ),
+            "details": (
+                value.get("errors")
+                if isinstance(value, dict)
+                else None
+            ),
+        })
+
+    return value
+
+
+# ============================================================
+# SCAN 44
+# ACCOUNT POSITION STATE
+#
+# UNKNOWN IS DIFFERENT FROM FLAT.
+# ============================================================
+
+def scan_positions_received(inputs):
+
+    positions = inputs.get(
+        "positions",
+        {}
+    )
+
+    return (
+        positions.get(
+            "positions_received"
+        ) is True
+
+        and positions.get(
+            "account_id"
+        ) == inputs["context"]["account_id"]
+    )
+
+
+def scan_account_is_flat(inputs):
+
+    if not scan_positions_received(
+        inputs
+    ):
+
+        return False
+
+    positions = inputs["positions"]
+
+    return (
+        positions.get(
+            "position_flat"
+        ) is True
+
+        and not positions.get(
+            "open_positions"
+        )
+    )
+
+
+# ============================================================
+# SCAN 45
+# INDEPENDENT POSITION SELECTION
+#
+# NEVER SELECT A POSITION BY
+# ACCOUNT-WIDE CUMULATIVE QUANTITY.
+# ============================================================
+
+def scan_select_active_position(
+    inputs,
+    order_symbol,
+    direction
+):
+
+    if not scan_positions_received(
+        inputs
+    ):
+
+        return None
+
+    matches = []
+
+    for position in inputs[
+        "positions"
+    ].get(
+        "open_positions",
+        []
+    ):
+
+        symbol = scan_position_order_symbol(
+            position
+        )
+
+        side = str(
+            position.get(
+                "direction",
+                ""
+            )
+        ).upper()
+
+        quantity = scan_decimal(
+            position.get(
+                "size",
+                position.get("quantity")
+            )
+        )
+
+        if (
+            symbol == str(order_symbol).upper()
+
+            and side == str(direction).upper()
+
+            and quantity is not None
+
+            and quantity > 0
+        ):
+
+            matches.append(position)
+
+    if len(matches) != 1:
+
+        return None
+
+    return matches[0]
+
+
+# ============================================================
+# SCAN 46
+# CURRENT ENTRY RECONCILIATION
+#
+# UNIT 12 RECONCILIATION CONTINUES
+# EVEN WHEN BOT_MODE IS PAUSE.
+#
+# NO NEW ENTRY PAYLOAD IS PROVIDED.
+# ============================================================
+
+def scan_reconcile_entries(
+    inputs,
+    result
+):
+
+    component = scan_run_component(
+        "UNIT_12_RECONCILIATION",
+        fresh_reconstruction_unit_12,
+        inputs["config"],
+        unit_11_result=None
+    )
+
+    value = scan_register_component(
+        result,
+        "UNIT_12_RECONCILIATION",
+        component
+    )
+
+    if value is None:
+
+        return scan_error_unit12_result(
+            component.get(
+                "error",
+                "RECONCILIATION_UNAVAILABLE"
+            )
+        )
+
+    return value
+
+
+# ============================================================
+# SCAN 47
+# CONFIRMED ENTRY HANDOVER COLLECTION
+#
+# COLLECT CONFIRMED FILLS ONLY.
+#
+# DO NOT REGISTER UNFILLED ORDERS.
+# ============================================================
+
+def scan_entry_fill_handovers(
+    unit_12_result
+):
+
+    if not isinstance(
+        unit_12_result,
+        dict
+    ):
+
+        return []
+
+    candidates = []
+
+    for key in (
+        "confirmed_fill_handovers",
+        "entry_fill_handover",
+        "management_handover",
+        "fill_handover"
+    ):
+
+        value = unit_12_result.get(
+            key
+        )
+
+        if isinstance(value, list):
+
+            candidates.extend(value)
+
+        elif isinstance(value, dict):
+
+            candidates.append(value)
+
+    selected = {}
+
+    for handover in candidates:
+
+        if not isinstance(
+            handover,
+            dict
+        ):
+
+            continue
+
+        if handover.get(
+            "fill_confirmed"
+        ) is not True:
+
+            continue
+
+        lot_id = handover.get(
+            "lot_id"
+        )
+
+        transaction_id = handover.get(
+            "transaction_id"
+        )
+
+        identity = (
+            lot_id
+            or transaction_id
+        )
+
+        quantity = scan_decimal(
+            handover.get(
+                "cumulative_filled_quantity",
+                handover.get(
+                    "confirmed_quantity"
+                )
+            )
+        )
+
+        if (
+            not identity
+            or quantity is None
+            or quantity <= 0
+        ):
+
+            continue
+
+        previous = selected.get(
+            identity
+        )
+
+        if previous is not None:
+
+            previous_quantity = (
+                scan_decimal(
+                    previous.get(
+                        "cumulative_filled_quantity",
+                        previous.get(
+                            "confirmed_quantity"
+                        )
+                    ),
+                    Decimal("0")
+                )
+            )
+
+            if quantity < previous_quantity:
+
+                continue
+
+        selected[identity] = (
+            dict(handover)
+        )
+
+    return list(
+        selected.values()
+    )
+
+
+# ============================================================
+# SCAN 48
+# CONFIRMED ENTRY IDENTITY
+#
+# ENTRY MUST BELONG TO THE
+# CURRENT ACCOUNT AND ENVIRONMENT.
+# ============================================================
+
+def scan_entry_identity_matches(
+    context,
+    handover
+):
+
+    return (
+        handover.get("account_id")
+        == context["account_id"]
+
+        and handover.get(
+            "execution_environment"
+        )
+        == context["execution_environment"]
+
+        and handover.get(
+            "fill_confirmed"
+        ) is True
+
+        and handover.get(
+            "position_type",
+            "E0"
+        ) == "E0"
+    )
+
+
+# ============================================================
+# SCAN 49
+# CONFIRMED ENTRY OWNERSHIP
+#
+# DO NOT ADOPT HISTORICAL FILLS
+# AS NEW ACTIVE POSITIONS.
+#
+# EXISTING REGISTERED LOTS RETAIN
+# THEIR ORIGINAL IDENTITY.
+# ============================================================
+
+def scan_prepare_entry_handovers(
+    inputs,
+    unit_12_result
+):
+
+    context = inputs["context"]
+
+    handovers = scan_entry_fill_handovers(
+        unit_12_result
+    )
+
+    accepted = []
+
+    unresolved = []
+
+    for handover in handovers:
+
+        if not scan_entry_identity_matches(
+            context,
+            handover
+        ):
+
+            continue
+
+        lot_id = handover.get(
+            "lot_id"
+        )
+
+        if not lot_id:
+
+            unresolved.append({
+                "reason": "LOT_ID_UNAVAILABLE",
+                "handover": handover,
+            })
+
+            continue
+
+        existing = unit_13_get_lot(
+            lot_id
+        )
+
+        if existing is not None:
+
+            if existing.get(
+                "account_id"
+            ) != context["account_id"]:
+
+                continue
+
+            if existing.get(
+                "status"
+            ) == "CLOSED":
+
+                continue
+
+            accepted.append({
+                **handover,
+                "active_ownership_confirmed": True,
+            })
+
+            continue
+
+        # A new lot requires a confirmed
+        # current entry ownership handover.
+        #
+        # A physical position alone does
+        # not prove ownership of an old fill.
+
+        if handover.get(
+            "active_ownership_confirmed"
+        ) is not True:
+
+            unresolved.append({
+                "lot_id": lot_id,
+                "reason":
+                    "ACTIVE_ENTRY_OWNERSHIP_UNRESOLVED",
+                "handover": handover,
+            })
+
+            continue
+
+        position = scan_select_active_position(
+            inputs,
+            handover.get("order_symbol"),
+            handover.get("direction")
+        )
+
+        if position is None:
+
+            unresolved.append({
+                "lot_id": lot_id,
+                "reason":
+                    "CURRENT_POSITION_UNAVAILABLE",
+            })
+
+            continue
+
+        accepted.append(handover)
+
+    return {
+        "accepted": accepted,
+        "unresolved": unresolved,
+    }
+
+
+# ============================================================
+# SCAN 50
+# UNIT 13 PENDING CLOSE QUANTITIES
+#
+# RESERVE ONLY OUTSTANDING QUANTITY.
+# NOT THE ORIGINAL FULL ORDER QUANTITY.
+# ============================================================
+
+def scan_pending_tp_quantities(
+    context
+):
+
+    pending = unit_13_pending_orders(
+        context["account_id"]
+    )
+
+    quantities = {}
+
+    for order in pending or []:
+
+        symbol = order.get(
+            "order_symbol"
+        )
+
+        direction = order.get(
+            "direction"
+        )
+
+        requested = scan_decimal(
+            order.get(
+                "requested_quantity"
+            ),
+            Decimal("0")
+        )
+
+        confirmed = scan_decimal(
+            order.get(
+                "confirmed_quantity"
+            ),
+            Decimal("0")
+        )
+
+        remaining = max(
+            Decimal("0"),
+            requested - confirmed
+        )
+
+        key = (
+            symbol,
+            direction
+        )
+
+        quantities[key] = (
+            quantities.get(
+                key,
+                Decimal("0")
+            )
+            + remaining
+        )
+
+    return quantities
+
+
+# ============================================================
+# SCAN 51
+# UNIT 14 PENDING CLOSE QUANTITIES
+#
+# HEDGE AND RECOVERY OPEN ORDERS
+# ARE NOT CLOSE QUANTITIES.
+# ============================================================
+
+def scan_pending_protection_quantities(
+    context
+):
+
+    pending = unit_14_pending_orders(
+        context["account_id"]
+    )
+
+    quantities = {}
+
+    for order in pending or []:
+
+        action = str(
+            order.get("action", "")
+        ).upper()
+
+        if action != "CLOSE":
+
+            continue
+
+        symbol = order.get(
+            "order_symbol"
+        )
+
+        direction = order.get(
+            "direction"
+        )
+
+        requested = scan_decimal(
+            order.get(
+                "requested_quantity"
+            ),
+            Decimal("0")
+        )
+
+        confirmed = scan_decimal(
+            order.get(
+                "confirmed_quantity"
+            ),
+            Decimal("0")
+        )
+
+        remaining = max(
+            Decimal("0"),
+            requested - confirmed
+        )
+
+        key = (
+            symbol,
+            direction
+        )
+
+        quantities[key] = (
+            quantities.get(
+                key,
+                Decimal("0")
+            )
+            + remaining
+        )
+
+    return quantities
+
+
+# ============================================================
+# SCAN 52
+# EXECUTION COORDINATION SNAPSHOT
+#
+# NO GLOBAL POSITION MANAGEMENT LOCKOUT.
+#
+# ONLY ACCOUNT FOR OUTSTANDING
+# ORDERS ON THE AFFECTED SIDE.
+# ============================================================
+
+def scan_execution_coordination(
+    context
+):
+
+    tp_pending = (
+        scan_pending_tp_quantities(
+            context
+        )
+    )
+
+    protection_pending = (
+        scan_pending_protection_quantities(
+            context
+        )
+    )
+
+    return {
+        "tp_pending":
+            tp_pending,
+
+        "protection_pending":
+            protection_pending,
+
+        "account_id":
+            context["account_id"],
+
+        "received_time_ms":
+            scan_now_ms(),
+    }
+
+
+# ============================================================
+# SCAN 53
+# MANAGEMENT MARKET REFRESH
+#
+# INCLUDE NEWLY REGISTERED LOTS
+# AND NEWLY EXECUTED POSITIONS.
+# ============================================================
+
+def scan_refresh_management_markets(
+    inputs
+):
+
+    context = inputs["context"]
+
+    lots = scan_managed_lots(
+        context
+    )
+
+    required = scan_required_markets(
+        inputs["config"],
+        inputs["positions"],
+        lots
+    )
+
+    for symbol in required:
+
+        if symbol not in inputs[
+            "market_data"
+        ]:
+
+            inputs["market_data"][symbol] = (
+                scan_market_data(
+                    inputs["config"],
+                    symbol
+                )
+            )
+
+        if symbol not in inputs[
+            "contracts"
+        ]:
+
+            component = scan_run_component(
+                "MANAGEMENT_CONTRACT_" + symbol,
+                scan_contract,
+                symbol
+            )
+
+            contract = scan_component_result(
+                component
+            )
+
+            if contract is not None:
+
+                inputs["contracts"][symbol] = (
+                    contract
+                )
+
+    inputs["managed_lots"] = lots
+
+    inputs["required_markets"] = required
+
+    return {
+        "lots": len(lots),
+        "markets": list(required),
+    }
+
+
+# ============================================================
+# SCAN 54
+# UNIT 14 PERSISTENT HANDOVER EXTRACTION
+#
+# RECOVER UNDELIVERED HANDOVERS
+# AFTER PROCESS RESTART.
+#
+# DO NOT MARK DELIVERED HERE.
+# ============================================================
+
+def scan_pending_unit14_handovers(
+    context
+):
+
+    db = unit_14_db()
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT h.*
+
+            FROM unit14_handovers h
+
+            JOIN unit14_cycles c
+            ON c.cycle_id = h.cycle_id
+
+            WHERE c.account_id = ?
+
+            AND c.execution_environment = ?
+
+            AND h.delivered = 0
+
+            ORDER BY h.created_at,
+                     h.handover_id
+            """,
+            (
+                context["account_id"],
+                context["execution_environment"]
+            )
+        ).fetchall()
+
+    finally:
+
+        db.close()
+
+    handovers = []
+
+    for raw in rows:
+
+        row = dict(raw)
+
+        payload = json.loads(
+            row["payload"]
+        )
+
+        if not isinstance(
+            payload,
+            dict
+        ):
+
+            continue
+
+        handovers.append({
+            "handover_id":
+                row["handover_id"],
+
+            "handover_type":
+                row["handover_type"],
+
+            "lot_id":
+                row["lot_id"],
+
+            "cycle_id":
+                row["cycle_id"],
+
+            "payload":
+                payload,
+        })
+
+    return handovers
+
+
+# ============================================================
+# SCAN 55
+# CLASSIFY MANAGEMENT HANDOVERS
+#
+# BACKUP ENTRY FILLS AND
+# EXTERNAL POSITION MOVEMENTS
+# ARE DIFFERENT OPERATIONS.
+# ============================================================
+
+def scan_classify_unit14_handovers(
+    handovers
+):
+
+    backups = []
+
+    movements = []
+
+    unresolved = []
+
+    for handover in handovers:
+
+        payload = dict(
+            handover["payload"]
+        )
+
+        payload.setdefault(
+            "lot_id",
+            handover["lot_id"]
+        )
+
+        kind = str(
+            handover["handover_type"]
+        ).upper()
+
+        position_type = str(
+            payload.get(
+                "position_type",
+                ""
+            )
+        ).upper()
+
+        movement_type = str(
+            payload.get(
+                "movement_type",
+                ""
+            )
+        ).upper()
+
+        if (
+            kind in (
+                "BACKUP_FILL",
+                "BACKUP_ENTRY",
+                "BACKUP_HANDOVER"
+            )
+
+            or position_type in (
+                "B1",
+                "B2",
+                "B3",
+                "B4",
+                "B5"
+            )
+        ):
+
+            if payload.get(
+                "fill_confirmed"
+            ) is not True:
+
+                unresolved.append(handover)
+
+                continue
+
+            backups.append(payload)
+
+        elif (
+            kind in (
+                "EXTERNAL_MOVEMENT",
+                "HEDGE_CLOSE",
+                "RECOVERY_OPEN"
+            )
+
+            or movement_type in (
+                "HEDGE_CLOSE",
+                "RECOVERY_OPEN",
+                "EXTERNAL_CLOSE"
+            )
+        ):
+
+            if payload.get(
+                "fill_confirmed"
+            ) is not True:
+
+                unresolved.append(handover)
+
+                continue
+
+            movements.append(payload)
+
+        else:
+
+            unresolved.append(handover)
+
+    return {
+        "backup_handovers":
+            backups,
+
+        "external_movements":
+            movements,
+
+        "unresolved":
+            unresolved,
+    }
+
+
+# ============================================================
+# SCAN 56
+# VERIFY MANAGEMENT HANDOVER
+# PERSISTENCE IN UNIT 13
+#
+# ACKNOWLEDGE ONLY AFTER THE
+# RECEIVING UNIT HAS PERSISTED IT.
+# ============================================================
+
+def scan_unit13_handover_persisted(
+    handover
+):
+
+    payload = handover["payload"]
+
+    movement_id = payload.get(
+        "movement_id"
+    )
+
+    if movement_id:
+
+        db = unit_13_db()
+
+        try:
+
+            row = db.execute(
+                """
+                SELECT movement_id,
+                       lot_id,
+                       quantity
+
+                FROM unit13_external_movements
+
+                WHERE movement_id = ?
+                """,
+                (movement_id,)
+            ).fetchone()
+
+        finally:
+
+            db.close()
+
+        if row is None:
+
+            return False
+
+        row = dict(row)
+
+        return (
+            row["lot_id"]
+            == handover["lot_id"]
+
+            and scan_decimal(
+                row["quantity"]
+            )
+            == scan_decimal(
+                payload.get("quantity")
+            )
+        )
+
+    lot_id = handover.get(
+        "lot_id"
+    )
+
+    if not lot_id:
+
+        return False
+
+    lot = unit_13_get_lot(
+        lot_id
+    )
+
+    if lot is None:
+
+        return False
+
+    if lot.get(
+        "account_id"
+    ) != payload.get(
+        "account_id"
+    ):
+
+        return False
+
+    if lot.get(
+        "position_type"
+    ) not in (
+        "B1",
+        "B2",
+        "B3",
+        "B4",
+        "B5"
+    ):
+
+        return False
+
+    received_quantity = scan_decimal(
+        lot.get("original_quantity")
+    )
+
+    expected_quantity = scan_decimal(
+        payload.get(
+            "cumulative_filled_quantity",
+            payload.get(
+                "confirmed_quantity"
+            )
+        )
+    )
+
+    return (
+        received_quantity is not None
+
+        and expected_quantity is not None
+
+        and received_quantity
+            >= expected_quantity
+    )
+
+
+# ============================================================
+# SCAN 57
+# ACKNOWLEDGE PERSISTED HANDOVERS
+#
+# DO NOT DELETE HANDOVER HISTORY.
+# ============================================================
+
+def scan_acknowledge_unit14_handovers(
+    handovers
+):
+
+    acknowledged = []
+
+    unresolved = []
+
+    for handover in handovers:
+
+        if not scan_unit13_handover_persisted(
+            handover
+        ):
+
+            unresolved.append(
+                handover["handover_id"]
+            )
+
+            continue
+
+        db = unit_14_db()
+
+        try:
+
+            db.execute(
+                """
+                UPDATE unit14_handovers
+
+                SET delivered = 1,
+
+                    delivered_at = ?
+
+                WHERE handover_id = ?
+
+                AND delivered = 0
+                """,
+                (
+                    scan_now(),
+                    handover["handover_id"]
+                )
+            )
+
+            db.commit()
+
+        finally:
+
+            db.close()
+
+        acknowledged.append(
+            handover["handover_id"]
+        )
+
+    return {
+        "acknowledged":
+            acknowledged,
+
+        "unresolved":
+            unresolved,
+    }
+
+
+# ============================================================
+# SCAN 58
+# UNIT 13 INDEPENDENT TP MANAGEMENT
+#
+# E0 / B1 / B2 / B3 / B4 / B5
+#
+# NO ENTRY ELIGIBILITY DEPENDENCY.
+# NO AVAILABLE BALANCE DEPENDENCY.
+# NO BOT_MODE DEPENDENCY.
+# ============================================================
+
+def scan_execute_unit13(
+    inputs,
+    result,
+    unit_12_result=None,
+    phase="PRIMARY"
+):
+
+    config = inputs["config"]
+
+    context = inputs["context"]
+
+    if unit_12_result is None:
+
+        unit_12_result = (
+            scan_idle_unit12_result()
+        )
+
+    entry_handovers = (
+        scan_prepare_entry_handovers(
+            inputs,
+            unit_12_result
+        )
+    )
+
+    pending_handovers = (
+        scan_pending_unit14_handovers(
+            context
+        )
+    )
+
+    classified = (
+        scan_classify_unit14_handovers(
+            pending_handovers
+        )
+    )
+
+    external_pending = (
+        scan_pending_protection_quantities(
+            context
+        )
+    )
+
+    management_entry_result = {
+        **unit_12_result,
+
+        "confirmed_fill_handovers":
+            entry_handovers["accepted"],
+
+        "entry_fill_handover":
+            None,
+
+        "management_handover":
+            None,
+    }
+
+    component = scan_run_component(
+        "UNIT_13_" + phase,
+        fresh_reconstruction_unit_13,
+        config=config,
+        unit_12_result=management_entry_result,
+        market_data=inputs["market_data"],
+        position_snapshot=inputs["positions"],
+        contracts=inputs["contracts"],
+        backup_handovers=(
+            classified["backup_handovers"]
+        ),
+        external_movements=(
+            classified["external_movements"]
+        ),
+        external_pending=external_pending,
+        context=context,
+        report=True
+    )
+
+    value = scan_register_component(
+        result,
+        "UNIT_13_" + phase,
+        component
+    )
+
+    acknowledgement = (
+        scan_acknowledge_unit14_handovers(
+            pending_handovers
+        )
+    )
+
+    result["unit_results"][
+        "UNIT_13_HANDOVER_" + phase
+    ] = {
+        "entry_handovers":
+            len(
+                entry_handovers["accepted"]
+            ),
+
+        "unresolved_entries":
+            entry_handovers["unresolved"],
+
+        "backup_handovers":
+            len(
+                classified["backup_handovers"]
+            ),
+
+        "external_movements":
+            len(
+                classified["external_movements"]
+            ),
+
+        "acknowledgement":
+            acknowledgement,
+    }
+
+    scan_refresh_execution_positions(
+        inputs
+    )
+
+    return value
+
+
+# ============================================================
+# SCAN 59
+# UNIT 13 PROTECTION HANDOVER
+#
+# UNIT 14 RECEIVES INDEPENDENT
+# ORIGINAL POSITION IDENTITIES.
+#
+# B1-B5 DO NOT BECOME NEW
+# ORIGINAL HEDGE CYCLES.
+# ============================================================
+
+def scan_protection_handover(
+    context
+):
+
+    handover = (
+        unit_13_protection_handover(
+            context["account_id"]
+        )
+    )
+
+    if not isinstance(
+        handover,
+        dict
+    ):
+
+        raise RuntimeError(
+            "UNIT 13 PROTECTION HANDOVER UNAVAILABLE"
+        )
+
+    originals = []
+
+    for position in handover.get(
+        "original_positions",
+        []
+    ):
+
+        if position.get(
+            "position_type"
+        ) != "E0":
+
+            continue
+
+        if position.get(
+            "account_id"
+        ) != context["account_id"]:
+
+            continue
+
+        originals.append(position)
+
+    return {
+        **handover,
+
+        "original_positions":
+            originals,
+    }
+
+
+# ============================================================
+# SCAN 60
+# UNIT 14 MANAGEMENT INVOCATION
+#
+# SINGLE EXECUTION CALL.
+#
+# DO NOT RETRY AN EXECUTOR WITH
+# ALTERNATIVE ARGUMENTS AFTER FAILURE.
+# ============================================================
+
+def scan_call_unit14(
+    inputs,
+    protection_handover,
+    tp_pending
+):
+
+    return fresh_reconstruction_unit_14(
+        config=inputs["config"],
+        context=inputs["context"],
+        unit_13_result=protection_handover,
+        market_data=inputs["market_data"],
+        position_snapshot=inputs["positions"],
+        contracts=inputs["contracts"],
+        external_pending=tp_pending,
+        report=True
+    )
+
+
+# ============================================================
+# SCAN 61
+# UNIT 14 HEDGE / RECOVERY / BACKUPS
+#
+# UNIT 14 RETAINS ALL TRIGGER,
+# SIZING AND EXECUTION OWNERSHIP.
+#
+# NO DUPLICATE ATR TRIGGER LOGIC.
+# ============================================================
+
+def scan_execute_unit14(
+    inputs,
+    result,
+    phase="PRIMARY"
+):
+
+    context = inputs["context"]
+
+    protection_handover = (
+        scan_protection_handover(
+            context
+        )
+    )
+
+    tp_pending = (
+        scan_pending_tp_quantities(
+            context
+        )
+    )
+
+    component = scan_run_component(
+        "UNIT_14_" + phase,
+        scan_call_unit14,
+        inputs,
+        protection_handover,
+        tp_pending
+    )
+
+    value = scan_register_component(
+        result,
+        "UNIT_14_" + phase,
+        component
+    )
+
+    scan_refresh_execution_positions(
+        inputs
+    )
+
+    scan_refresh_execution_balance(
+        inputs
+    )
+
+    return value
+
+
+# ============================================================
+# SCAN 62
+# MANAGEMENT COMPONENT ISOLATION
+#
+# UNIT 13 FAILURE DOES NOT
+# AUTOMATICALLY CANCEL UNIT 14.
+#
+# UNIT 14 FAILURE DOES NOT
+# AUTOMATICALLY CANCEL UNIT 13.
+# ============================================================
+
+def scan_management_component(
+    inputs,
+    result,
+    name,
+    function,
+    *args,
+    **kwargs
+):
+
+    component = scan_run_component(
+        name,
+        function,
+        inputs,
+        result,
+        *args,
+        **kwargs
+    )
+
+    value = scan_component_result(
+        component
+    )
+
+    if component["status"] == "ERROR":
+
+        result["errors"].append({
+            "component": name,
+            "error": component.get("error"),
+        })
+
+    return {
+        "status":
+            component["status"],
+
+        "result":
+            value,
+
+        "error":
+            component.get("error"),
+    }
+
+
+# ============================================================
+# SCAN 63
+# COMPLETE EXISTING POSITION MANAGEMENT
+#
+# 1. RECONCILE ENTRY
+# 2. IMPORT CONFIRMED FILLS
+# 3. UNIT 13 TP MANAGEMENT
+# 4. REFRESH PHYSICAL POSITIONS
+# 5. UNIT 14 PROTECTION
+# 6. REFRESH PHYSICAL POSITIONS
+# 7. IMPORT HEDGE / BACKUP MOVEMENTS
+#
+# NO NEW ENTRY QUALIFICATION REQUIRED.
+# ============================================================
+
+def scan_manage_existing_positions(
+    inputs,
+    result,
+    unit_12_result=None,
+    phase="PRIMARY"
+):
+
+    global SCAN_LAST_MANAGEMENT_SUCCESS
+
+    if unit_12_result is None:
+
+        unit_12_result = (
+            scan_reconcile_entries(
+                inputs,
+                result
+            )
+        )
+
+    refresh = scan_run_component(
+        "MANAGEMENT_MARKETS_" + phase,
+        scan_refresh_management_markets,
+        inputs
+    )
+
+    scan_register_component(
+        result,
+        "MANAGEMENT_MARKETS_" + phase,
+        refresh
+    )
+
+    unit13 = scan_management_component(
+        inputs,
+        result,
+        "TP_MANAGEMENT_" + phase,
+        scan_execute_unit13,
+        unit_12_result=unit_12_result,
+        phase=phase
+    )
+
+    unit14 = scan_management_component(
+        inputs,
+        result,
+        "PROTECTION_MANAGEMENT_" + phase,
+        scan_execute_unit14,
+        phase=phase
+    )
+
+    # Import newly confirmed Unit 14
+    # movements before the next TP cycle.
+
+    handover_component = (
+        scan_run_component(
+            "POST_PROTECTION_HANDOVERS_" + phase,
+            scan_import_protection_movements,
+            inputs
+        )
+    )
+
+    handover_result = (
+        scan_register_component(
+            result,
+            "POST_PROTECTION_HANDOVERS_" + phase,
+            handover_component
+        )
+    )
+
+    success = (
+        unit13["status"] != "ERROR"
+
+        and unit14["status"] != "ERROR"
+
+        and not scan_result_has_error(
+            unit13["result"]
+        )
+
+        and not scan_result_has_error(
+            unit14["result"]
+        )
+
+        and not scan_result_has_error(
+            handover_result
+        )
+    )
+
+    if success:
+
+        SCAN_LAST_MANAGEMENT_SUCCESS = (
+            scan_now_ms()
+        )
+
+    result["management_success"] = success
+
+    return {
+        "status": (
+            "COMPLETED"
+            if success
+            else "COMPLETED_WITH_ERRORS"
+        ),
+
+        "unit_12":
+            unit_12_result,
+
+        "unit_13":
+            unit13["result"],
+
+        "unit_14":
+            unit14["result"],
+
+        "handovers":
+            handover_result,
+
+        "management_success":
+            success,
+
+        "management_continues":
+            True,
+    }
+
+
+# ============================================================
+# SCAN 64
+# IMPORT UNIT 14 MOVEMENTS
+#
+# IMPORT ONLY.
+# DO NOT START ANOTHER TP EXECUTION
+# PASS UNNECESSARILY.
+# ============================================================
+
+def scan_import_protection_movements(
+    inputs
+):
+
+    context = inputs["context"]
+
+    pending = (
+        scan_pending_unit14_handovers(
+            context
+        )
+    )
+
+    if not pending:
+
+        return {
+            "status": "IDLE",
+            "pending_handovers": 0,
+            "exchange_write": False,
+        }
+
+    classified = (
+        scan_classify_unit14_handovers(
+            pending
+        )
+    )
+
+    imported = (
+        unit_13_import_management_handovers(
+            config=inputs["config"],
+            context=context,
+            entry_handovers=[],
+            backup_handovers=(
+                classified["backup_handovers"]
+            ),
+            external_movements=(
+                classified["external_movements"]
+            ),
+            contracts=inputs["contracts"]
+        )
+    )
+
+    acknowledged = (
+        scan_acknowledge_unit14_handovers(
+            pending
+        )
+    )
+
+    return {
+        "status": (
+            "IMPORTED"
+            if not acknowledged["unresolved"]
+            else "PARTIALLY_IMPORTED"
+        ),
+
+        "pending_handovers":
+            len(pending),
+
+        "imported":
+            imported,
+
+        "acknowledged":
+            acknowledged,
+
+        "errors": (
+            imported.get(
+                "handover_errors",
+                []
+            )
+            if isinstance(imported, dict)
+            else []
+        ),
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# SCAN 65
+# CURRENT ACTIVE ENTRY MARKET
+# ============================================================
+
+def scan_entry_market(inputs):
+
+    symbol = inputs[
+        "active_market_symbol"
+    ]
+
+    return inputs[
+        "market_data"
+    ].get(
+        symbol,
+        {}
+    )
+
+
+# ============================================================
+# SCAN 66
+# UNIT 3 ENTRY MARKET HANDOVER
+#
+# REUSE CURRENT MARK DATA.
+# NO UNNECESSARY DUPLICATE REQUEST.
+# ============================================================
+
+def scan_entry_unit3(
+    inputs,
+    result
+):
+
+    market = scan_entry_market(
+        inputs
+    )
+
+    price = scan_decimal(
+        market.get(
+            "mark_price"
+        )
+    )
+
+    if price is None or price <= 0:
+
+        return {
+            "status": "MARK_UNAVAILABLE",
+            "entry_market_ready": False,
+        }
+
+    value = {
+        **market,
+
+        "symbol":
+            inputs["active_market_symbol"],
+
+        "price":
+            price,
+
+        "entry_market_ready":
+            True,
+    }
+
+    result["unit_results"]["UNIT_3"] = {
+        "status": "RETURNED",
+        "result": value,
+    }
+
+    return value
+
+
+# ============================================================
+# SCAN 67
+# UNIT 4 ENTRY ANALYSIS
+#
+# STRATEGY ANALYSIS IS SEPARATE
+# FROM MANAGEMENT ATR REFRESH.
+# ============================================================
+
+def scan_entry_unit4(
+    inputs,
+    result,
+    unit3
+):
+
+    component = scan_run_component(
+        "UNIT_4",
+        fresh_reconstruction_unit_4,
+        config=inputs["config"],
+        market=unit3
+    )
+
+    return scan_register_component(
+        result,
+        "UNIT_4",
+        component
+    )
+
+
+# ============================================================
+# SCAN 68
+# UNIT 5 EXCLUSIVE STRATEGY SELECTION
+#
+# STRUCTURE / SCALP / BREAKOUT
+#
+# NO STRATEGY REIMPLEMENTATION.
+# ============================================================
+
+def scan_entry_unit5(
+    inputs,
+    result,
+    unit4
+):
+
+    component = scan_run_component(
+        "UNIT_5",
+        fresh_reconstruction_unit_5,
+        inputs["config"],
+        unit4
+    )
+
+    return scan_register_component(
+        result,
+        "UNIT_5",
+        component
+    )
+
+
+# ============================================================
+# SCAN 69
+# UNIT 6 SIGNAL CONFIRMATION
+#
+# CONFIRMATION STATE IS ACCOUNT
+# AND SYMBOL SPECIFIC.
+# ============================================================
+
+def scan_entry_unit6(
+    inputs,
+    result,
+    unit4,
+    unit5
+):
+
+    context = inputs["context"]
+
+    symbol = inputs[
+        "active_market_symbol"
+    ]
+
+    previous = scan_confirmation_state(
+        context,
+        symbol
+    )
+
+    component = scan_run_component(
+        "UNIT_6",
+        fresh_reconstruction_unit_6,
+        config=inputs["config"],
+        analysis=unit4,
+        candidate=unit5,
+        confirmation_state=previous,
+        scan_id=result["scan_number"]
+    )
+
+    value = scan_register_component(
+        result,
+        "UNIT_6",
+        component
+    )
+
+    if isinstance(value, dict):
+
+        state = value.get(
+            "confirmation_state"
+        )
+
+        if isinstance(state, dict):
+
+            scan_save_confirmation_state(
+                context,
+                symbol,
+                state
+            )
+
+    return value
+
+
+# ============================================================
+# SCAN 70
+# SIGNAL QUALIFICATION
+#
+# UNIT 6 OWNS SIGNAL QUALIFICATION.
+#
+# DO NOT TREAT A NONEMPTY
+# DICTIONARY AS A VALID SIGNAL.
+# ============================================================
+
+def scan_signal_qualified(unit6):
+
+    if not isinstance(
+        unit6,
+        dict
+    ):
+
+        return False
+
+    return (
+        unit6.get(
+            "signal_qualified"
+        ) is True
+    )
+
+
+# ============================================================
+# SCAN 71
+# ACCEPTED ENTRY CONFIGURATION
+#
+# UNIT 8 RETAINS ACCEPTANCE
+# AND REJECTION OWNERSHIP.
+# ============================================================
+
+def scan_accepted_entry_configuration(
+    inputs
+):
+
+    context = inputs["context"]
+
+    symbol = inputs[
+        "active_market_symbol"
+    ]
+
+    accepted = (
+        unit_8_accepted_configuration(
+            context,
+            symbol,
+            "ENTRY_MARGIN"
+        )
+    )
+
+    if isinstance(accepted, dict):
+
+        margin = accepted.get(
+            "accepted_value"
+        )
+
+        if margin is None:
+
+            margin = accepted.get(
+                "accepted_margin"
+            )
+
+        if margin is None:
+
+            margin = accepted.get(
+                "value"
+            )
+
+    else:
+
+        margin = accepted
+
+    margin = scan_decimal(margin)
+
+    return {
+        "accepted_margin":
+            margin,
+
+        "raw":
+            accepted,
+    }
+
+
+# ============================================================
+# SCAN 72
+# ACCEPTED ATR CONFIGURATION
+#
+# USE ACCEPTED CONFIGURATION.
+# DO NOT RESET TO DEFAULT EVERY SCAN.
+# ============================================================
+
+def scan_accepted_hedge_configuration(
+    inputs
+):
+
+    return unit_8_accepted_hedge_thresholds(
+        inputs["context"]
+    )
+
+
+# ============================================================
+# SCAN 73
+# DIRECTIONAL RENDER LEVERAGE
+#
+# NO EXCHANGE LEVERAGE SETTING.
+# ============================================================
+
+def scan_entry_leverage(
+    inputs,
+    unit6
+):
+
+    leverages = unit_8_render_leverages(
+        inputs["config"]
+    )
+
+    direction = str(
+        unit6.get(
+            "direction",
+            ""
+        )
+    ).upper()
+
+    if direction == "LONG":
+
+        value = leverages.get(
+            "long_leverage",
+            leverages.get("LONG")
+        )
+
+    elif direction == "SHORT":
+
+        value = leverages.get(
+            "short_leverage",
+            leverages.get("SHORT")
+        )
+
+    else:
+
+        return None
+
+    leverage = scan_decimal(value)
+
+    if leverage is None or leverage <= 0:
+
+        return None
+
+    return leverage
+
+
+# ============================================================
+# SCAN 74
+# UNIT 7 ENTRY SIZING
+#
+# UNIT 7 RETAINS SIZING OWNERSHIP.
+# ============================================================
+
+def scan_entry_unit7(
+    inputs,
+    result,
+    unit6
+):
+
+    accepted = (
+        scan_accepted_entry_configuration(
+            inputs
+        )
+    )
+
+    hedge = (
+        scan_accepted_hedge_configuration(
+            inputs
+        )
+    )
+
+    leverage = scan_entry_leverage(
+        inputs,
+        unit6
+    )
+
+    component = scan_run_component(
+        "UNIT_7",
+        fresh_reconstruction_unit_7,
+        config=inputs["config"],
+        unit_6_result=unit6,
+        contract=inputs["active_contract"],
+        accepted_entry_margin=(
+            accepted["accepted_margin"]
+        ),
+        accepted_hedge_thresholds=hedge,
+        actual_leverage=leverage
+    )
+
+    return scan_register_component(
+        result,
+        "UNIT_7",
+        component
+    )
+
+
+# ============================================================
+# SCAN 75
+# UNIT 8 CONFIGURATION AND ACCOUNT
+#
+# UNIT 8 RUNS EVEN WITHOUT A
+# QUALIFIED NEW ENTRY SIGNAL.
+#
+# ACCEPT / REJECT / QUEUE
+# REMAINS UNDER UNIT 8 OWNERSHIP.
+# ============================================================
+
+def scan_execute_unit8(
+    inputs,
+    result,
+    unit7=None
+):
+
+    component = scan_run_component(
+        "UNIT_8",
+        fresh_reconstruction_unit_8,
+        config=inputs["config"],
+        unit_7_result=unit7,
+        market_snapshot=(
+            scan_entry_market(inputs)
+        ),
+        pending_entry_orders=(
+            inputs["pending_entries"]
+        ),
+        account_context=inputs["context"],
+        balance_snapshot=inputs["balance"],
+        position_snapshot=inputs["positions"],
+        contract_snapshot=(
+            inputs["active_contract"]
+        ),
+        symbol_switch_result=(
+            inputs["symbol_switch"]
+        )
+    )
+
+    value = scan_register_component(
+        result,
+        "UNIT_8",
+        component
+    )
+
+    inputs["unit_8_result"] = value
+
+    return value
+
+
+# ============================================================
+# SCAN 76
+# NEW ENTRY ELIGIBILITY
+#
+# THESE CONDITIONS APPLY ONLY
+# TO NEW AUTOMATED E0 ENTRIES.
+#
+# NO EFFECT ON TP / HEDGE / BACKUPS.
+# ============================================================
+
+def scan_new_entry_eligibility(
+    inputs,
+    unit6,
+    unit7,
+    unit8
+):
+
+    if scan_bot_mode(
+        inputs["config"]
+    ) != "RUN":
+
+        return {
+            "eligible": False,
+            "reason": "BOT_MODE_PAUSE",
+        }
+
+    if not scan_positions_received(
+        inputs
+    ):
+
+        return {
+            "eligible": False,
+            "reason":
+                "POSITION_STATE_UNAVAILABLE",
+        }
+
+    if not scan_account_is_flat(
+        inputs
+    ):
+
+        return {
+            "eligible": False,
+            "reason":
+                "EXISTING_POSITION",
+        }
+
+    if inputs["pending_entries"] is None:
+
+        return {
+            "eligible": False,
+            "reason":
+                "ENTRY_TRANSACTION_STATE_UNAVAILABLE",
+        }
+
+    if inputs["pending_entries"]:
+
+        return {
+            "eligible": False,
+            "reason":
+                "EXISTING_ENTRY_TRANSACTION",
+        }
+
+    if not scan_signal_qualified(
+        unit6
+    ):
+
+        return {
+            "eligible": False,
+            "reason":
+                "NO_QUALIFIED_SIGNAL",
+        }
+
+    if not isinstance(unit7, dict):
+
+        return {
+            "eligible": False,
+            "reason":
+                "UNIT_7_UNAVAILABLE",
+        }
+
+    if unit7.get(
+        "quantity_eligible"
+    ) is not True:
+
+        return {
+            "eligible": False,
+            "reason":
+                "UNIT_7_QUANTITY_NOT_ELIGIBLE",
+        }
+
+    if not isinstance(unit8, dict):
+
+        return {
+            "eligible": False,
+            "reason":
+                "UNIT_8_UNAVAILABLE",
+        }
+
+    if unit8.get(
+        "entry_eligible"
+    ) is not True:
+
+        return {
+            "eligible": False,
+            "reason": unit8.get(
+                "reason",
+                "UNIT_8_ENTRY_NOT_ELIGIBLE"
+            ),
+        }
+
+    return {
+        "eligible": True,
+        "reason":
+            "ENTRY_ELIGIBLE",
+    }
+
+
+# ============================================================
+# SCAN 77
+# UNIT 9 ENTRY PREPARATION
+# ============================================================
+
+def scan_entry_unit9(
+    inputs,
+    result,
+    unit8
+):
+
+    component = scan_run_component(
+        "UNIT_9",
+        fresh_reconstruction_unit_9,
+        inputs["config"],
+        unit8
+    )
+
+    return scan_register_component(
+        result,
+        "UNIT_9",
+        component
+    )
+
+
+# ============================================================
+# SCAN 78
+# UNIT 10 EXECUTION INSTRUCTION
+# ============================================================
+
+def scan_entry_unit10(
+    inputs,
+    result,
+    unit9
+):
+
+    component = scan_run_component(
+        "UNIT_10",
+        fresh_reconstruction_unit_10,
+        inputs["config"],
+        unit9
+    )
+
+    return scan_register_component(
+        result,
+        "UNIT_10",
+        component
+    )
+
+
+# ============================================================
+# SCAN 79
+# UNIT 11 ORDER PAYLOAD
+#
+# UNIT 11 OWNS PAYLOAD GENERATION.
+#
+# SCAN DOES NOT REBUILD
+# EXCHANGE ORDER FIELDS.
+# ============================================================
+
+def scan_entry_unit11(
+    inputs,
+    result,
+    unit10
+):
+
+    component = scan_run_component(
+        "UNIT_11",
+        fresh_reconstruction_unit_11,
+        inputs["config"],
+        unit10
+    )
+
+    return scan_register_component(
+        result,
+        "UNIT_11",
+        component
+    )
+
+
+# ============================================================
+# SCAN 80
+# UNIT 12 DIRECT ENTRY EXECUTION
+#
+# UNIT 12 OWNS:
+#
+# CLIENT ORDER ID
+# TRANSACTION PERSISTENCE
+# ORDER SUBMISSION
+# ACK_UNKNOWN
+# RECONCILIATION
+# CONFIRMED FILL HANDOVER
+#
+# NO SECOND ORDER SUBMISSION HERE.
+# ============================================================
+
+def scan_entry_unit12(
+    inputs,
+    result,
+    unit11
+):
+
+    component = scan_run_component(
+        "UNIT_12",
+        fresh_reconstruction_unit_12,
+        inputs["config"],
+        unit_11_result=unit11
+    )
+
+    value = scan_register_component(
+        result,
+        "UNIT_12",
+        component
+    )
+
+    if value is None:
+
+        return scan_error_unit12_result(
+            component.get(
+                "error",
+                "UNIT_12_UNAVAILABLE"
+            )
+        )
+
+    return value
+
+
+# ============================================================
+# SCAN 81
+# NEW ENTRY IDLE RESULT
+#
+# IDLE IS A NORMAL SCAN OUTCOME.
+# ============================================================
+
+def scan_entry_idle(
+    result,
+    reason,
+    unit8=None
+):
+
+    result["entry_pipeline_success"] = True
+
+    result["entry_status"] = "IDLE"
+
+    result["entry_reason"] = reason
+
+    return {
+        "status": "IDLE",
+        "reason": reason,
+        "unit_8": unit8,
+        "unit_12": (
+            scan_idle_unit12_result(
+                reason
+            )
+        ),
+        "entry_attempted": False,
+        "entry_fill_confirmed": False,
+        "management_continues": True,
+    }
+
+
+# ============================================================
+# SCAN 82
+# NEW ENTRY ERROR RESULT
+# ============================================================
+
+def scan_entry_failure(
+    result,
+    component,
+    reason
+):
+
+    result["entry_pipeline_success"] = False
+
+    result["entry_status"] = "ERROR"
+
+    result["entry_reason"] = reason
+
+    return {
+        "status": "ERROR",
+        "component": component,
+        "reason": reason,
+        "unit_12": (
+            scan_error_unit12_result(
+                reason
+            )
+        ),
+        "management_continues": True,
+    }
+
+
+# ============================================================
+# SCAN 83
+# REFRESH ENTRY TRANSACTION STATE
+#
+# AFTER MANAGEMENT AND RECONCILIATION.
+# ============================================================
+
+def scan_refresh_pending_entries(
+    inputs
+):
+
+    component = scan_run_component(
+        "CURRENT_PENDING_ENTRIES",
+        scan_pending_entries,
+        inputs["context"]
+    )
+
+    pending = scan_component_result(
+        component
+    )
+
+    inputs["pending_entries"] = pending
+
+    return pending
+
+
+# ============================================================
+# SCAN 84
+# COMPLETE NEW ENTRY PIPELINE
+#
+# UNITS 3 -> 4 -> 5 -> 6 -> 7
+#       -> 8 -> 9 -> 10 -> 11 -> 12
+#
+# UNIT 8 CONFIGURATION CONTINUES
+# EVEN IF AUTOMATED ENTRY IS IDLE.
+# ============================================================
+
+def scan_execute_entry_pipeline(
+    inputs,
+    result
+):
+
+    global SCAN_LAST_ENTRY_SUCCESS
+
+    scan_refresh_pending_entries(
+        inputs
+    )
+
+    mode = scan_bot_mode(
+        inputs["config"]
+    )
+
+    # Configuration controls remain
+    # active during PAUSE.
+
+    if mode != "RUN":
+
+        unit8 = scan_execute_unit8(
+            inputs,
+            result,
+            unit7=None
+        )
+
+        return scan_entry_idle(
+            result,
+            "BOT_MODE_PAUSE",
+            unit8
+        )
+
+    # Existing position management
+    # has already been executed.
+
+    if not scan_account_is_flat(
+        inputs
+    ):
+
+        unit8 = scan_execute_unit8(
+            inputs,
+            result,
+            unit7=None
+        )
+
+        return scan_entry_idle(
+            result,
+            (
+                "EXISTING_POSITION"
+                if scan_positions_received(inputs)
+                else "POSITION_STATE_UNAVAILABLE"
+            ),
+            unit8
+        )
+
+    unit3 = scan_entry_unit3(
+        inputs,
+        result
+    )
+
+    if not unit3.get(
+        "entry_market_ready"
+    ):
+
+        unit8 = scan_execute_unit8(
+            inputs,
+            result
+        )
+
+        return scan_entry_idle(
+            result,
+            "ENTRY_MARK_UNAVAILABLE",
+            unit8
+        )
+
+    unit4 = scan_entry_unit4(
+        inputs,
+        result,
+        unit3
+    )
+
+    if scan_result_has_error(unit4):
+
+        scan_execute_unit8(
+            inputs,
+            result
+        )
+
+        return scan_entry_failure(
+            result,
+            "UNIT_4",
+            "MARKET_ANALYSIS_ERROR"
+        )
+
+    unit5 = scan_entry_unit5(
+        inputs,
+        result,
+        unit4
+    )
+
+    if scan_result_has_error(unit5):
+
+        scan_execute_unit8(
+            inputs,
+            result
+        )
+
+        return scan_entry_failure(
+            result,
+            "UNIT_5",
+            "STRATEGY_ANALYSIS_ERROR"
+        )
+
+    unit6 = scan_entry_unit6(
+        inputs,
+        result,
+        unit4,
+        unit5
+    )
+
+    if scan_result_has_error(unit6):
+
+        scan_execute_unit8(
+            inputs,
+            result
+        )
+
+        return scan_entry_failure(
+            result,
+            "UNIT_6",
+            "SIGNAL_ANALYSIS_ERROR"
+        )
+
+    # Process current Render configuration
+    # before final entry sizing.
+
+    configuration_unit8 = (
+        scan_execute_unit8(
+            inputs,
+            result,
+            unit7=None
+        )
+    )
+
+    result["unit_results"][
+        "UNIT_8_CONFIGURATION"
+    ] = configuration_unit8
+
+    if not scan_signal_qualified(
+        unit6
+    ):
+
+        return scan_entry_idle(
+            result,
+            "NO_QUALIFIED_SIGNAL",
+            configuration_unit8
+        )
+
+    unit7 = scan_entry_unit7(
+        inputs,
+        result,
+        unit6
+    )
+
+    if scan_result_has_error(unit7):
+
+        return scan_entry_failure(
+            result,
+            "UNIT_7",
+            "ENTRY_SIZING_ERROR"
+        )
+
+    unit8 = scan_execute_unit8(
+        inputs,
+        result,
+        unit7
+    )
+
+    eligibility = (
+        scan_new_entry_eligibility(
+            inputs,
+            unit6,
+            unit7,
+            unit8
+        )
+    )
+
+    result["entry_eligibility"] = (
+        eligibility
+    )
+
+    if not eligibility["eligible"]:
+
+        return scan_entry_idle(
+            result,
+            eligibility["reason"],
+            unit8
+        )
+
+    unit9 = scan_entry_unit9(
+        inputs,
+        result,
+        unit8
+    )
+
+    if scan_result_has_error(unit9):
+
+        return scan_entry_failure(
+            result,
+            "UNIT_9",
+            "ENTRY_PREPARATION_ERROR"
+        )
+
+    unit10 = scan_entry_unit10(
+        inputs,
+        result,
+        unit9
+    )
+
+    if scan_result_has_error(unit10):
+
+        return scan_entry_failure(
+            result,
+            "UNIT_10",
+            "EXECUTION_INSTRUCTION_ERROR"
+        )
+
+    unit11 = scan_entry_unit11(
+        inputs,
+        result,
+        unit10
+    )
+
+    if scan_result_has_error(unit11):
+
+        return scan_entry_failure(
+            result,
+            "UNIT_11",
+            "ORDER_PAYLOAD_ERROR"
+        )
+
+    # Final current position refresh.
+    # Unit 12 retains final submission
+    # and transaction ownership.
+
+    scan_refresh_execution_positions(
+        inputs
+    )
+
+    scan_refresh_pending_entries(
+        inputs
+    )
+
+    final_eligibility = (
+        scan_new_entry_eligibility(
+            inputs,
+            unit6,
+            unit7,
+            unit8
+        )
+    )
+
+    if not final_eligibility["eligible"]:
+
+        return scan_entry_idle(
+            result,
+            final_eligibility["reason"],
+            unit8
+        )
+
+    unit12 = scan_entry_unit12(
+        inputs,
+        result,
+        unit11
+    )
+
+    fills = scan_entry_fill_handovers(
+        unit12
+    )
+
+    success = not scan_result_has_error(
+        unit12
+    )
+
+    result["entry_pipeline_success"] = (
+        success
+    )
+
+    result["entry_status"] = (
+        unit12.get("status")
+    )
+
+    result["entry_reason"] = (
+        unit12.get("reason")
+    )
+
+    if success:
+
+        SCAN_LAST_ENTRY_SUCCESS = (
+            scan_now_ms()
+        )
+
+    return {
+        "status": unit12.get(
+            "status",
+            "UNKNOWN"
+        ),
+
+        "unit_3": unit3,
+
+        "unit_4": unit4,
+
+        "unit_5": unit5,
+
+        "unit_6": unit6,
+
+        "unit_7": unit7,
+
+        "unit_8": unit8,
+
+        "unit_9": unit9,
+
+        "unit_10": unit10,
+
+        "unit_11": unit11,
+
+        "unit_12": unit12,
+
+        "confirmed_fill_handovers":
+            fills,
+
+        "entry_attempted": (
+            unit12.get(
+                "submission_attempted"
+            ) is True
+        ),
+
+        "entry_fill_confirmed":
+            bool(fills),
+
+        "management_continues":
+            True,
+    }
+
+
+# ============================================================
+# SCAN 85
+# FRESH ENTRY OWNERSHIP HANDOVER
+#
+# ONLY USED FOR THE CURRENT
+# DIRECT ENTRY EXECUTION RESULT.
+#
+# NOT FOR ACCOUNT-WIDE HISTORICAL FILLS.
+# ============================================================
+
+def scan_current_entry_handovers(
+    inputs,
+    entry_result
+):
+
+    unit12 = entry_result.get(
+        "unit_12",
+        {}
+    )
+
+    if unit12.get(
+        "submission_attempted"
+    ) is not True:
+
+        return []
+
+    current = unit12.get(
+        "entry_fill_handover"
+    )
+
+    if not isinstance(current, dict):
+
+        return []
+
+    if not scan_entry_identity_matches(
+        inputs["context"],
+        current
+    ):
+
+        return []
+
+    position = scan_select_active_position(
+        inputs,
+        current.get("order_symbol"),
+        current.get("direction")
+    )
+
+    if position is None:
+
+        return []
+
+    quantity = scan_decimal(
+        current.get(
+            "cumulative_filled_quantity",
+            current.get("confirmed_quantity")
+        )
+    )
+
+    physical = scan_decimal(
+        position.get(
+            "size",
+            position.get("quantity")
+        )
+    )
+
+    if (
+        quantity is None
+
+        or physical is None
+
+        or quantity <= 0
+
+        or physical < quantity
+    ):
+
+        return []
+
+    return [{
+        **current,
+
+        "active_ownership_confirmed":
+            True,
+    }]
+
+
+# ============================================================
+# SCAN 86
+# IMMEDIATE CONFIRMED ENTRY MANAGEMENT
+#
+# NO NEED TO WAIT FOR ANOTHER
+# FULL CONTINUOUS SCAN.
+# ============================================================
+
+def scan_manage_new_entry(
+    inputs,
+    result,
+    entry_result
+):
+
+    if not isinstance(
+        entry_result,
+        dict
+    ):
+
+        return {
+            "status": "IDLE",
+            "reason": "NO_ENTRY_RESULT",
+        }
+
+    if not entry_result.get(
+        "entry_fill_confirmed"
+    ):
+
+        return {
+            "status": "IDLE",
+            "reason": "NO_CONFIRMED_NEW_FILL",
+        }
+
+    scan_refresh_execution_positions(
+        inputs
+    )
+
+    scan_refresh_execution_balance(
+        inputs
+    )
+
+    handovers = (
+        scan_current_entry_handovers(
+            inputs,
+            entry_result
+        )
+    )
+
+    if not handovers:
+
+        return {
+            "status": "HANDOVER_UNRESOLVED",
+            "reason":
+                "CURRENT_ENTRY_OWNERSHIP_UNAVAILABLE",
+        }
+
+    unit12 = {
+        **entry_result["unit_12"],
+
+        "confirmed_fill_handovers":
+            handovers,
+
+        "entry_fill_handover":
+            None,
+
+        "management_handover":
+            None,
+    }
+
+    scan_refresh_management_markets(
+        inputs
+    )
+
+    return scan_manage_existing_positions(
+        inputs,
+        result,
+        unit_12_result=unit12,
+        phase="NEW_ENTRY"
+    )
+
+
+# ============================================================
+# SCAN 87
+# COMPLETE EXECUTION SEQUENCE
+#
+# EXISTING MANAGEMENT FIRST.
+# NEW ENTRY SECOND.
+# CONFIRMED NEW ENTRY MANAGEMENT THIRD.
+#
+# REPORTING AND MANUAL CONTROLLER
+# ARE CONNECTED IN PART 3.
+# ============================================================
+
+def scan_execute_trading_components(
+    inputs,
+    result
+):
+
+    management_component = (
+        scan_run_component(
+            "EXISTING_POSITION_MANAGEMENT",
+            scan_manage_existing_positions,
+            inputs,
+            result
+        )
+    )
+
+    management = (
+        scan_register_component(
+            result,
+            "EXISTING_POSITION_MANAGEMENT",
+            management_component
+        )
+    )
+
+    if management is None:
+
+        result["management_success"] = False
+
+    entry_component = (
+        scan_run_component(
+            "NEW_ENTRY_PIPELINE",
+            scan_execute_entry_pipeline,
+            inputs,
+            result
+        )
+    )
+
+    entry = scan_register_component(
+        result,
+        "NEW_ENTRY_PIPELINE",
+        entry_component
+    )
+
+    if entry is None:
+
+        result["entry_pipeline_success"] = (
+            False
+        )
+
+    new_management_component = (
+        scan_run_component(
+            "NEW_ENTRY_MANAGEMENT",
+            scan_manage_new_entry,
+            inputs,
+            result,
+            entry
+        )
+    )
+
+    new_management = (
+        scan_register_component(
+            result,
+            "NEW_ENTRY_MANAGEMENT",
+            new_management_component
+        )
+    )
+
+    return {
+        "existing_management":
+            management,
+
+        "entry_pipeline":
+            entry,
+
+        "new_entry_management":
+            new_management,
+
+        "unit_8":
+            inputs.get("unit_8_result"),
+
+        "management_success":
+            result["management_success"],
+
+        "entry_pipeline_success":
+            result["entry_pipeline_success"],
+
+        "scan_continues":
+            True,
+    }
+
+
+# ============================================================
+# SCAN 88
+# EXECUTION DIAGNOSTICS
+#
+# REPORT ACTUAL COMPONENT STATUS.
+# DO NOT REPORT PASS MERELY
+# BECAUSE A FUNCTION RETURNED.
+# ============================================================
+
+def scan_execution_report(
+    result,
+    trading
+):
+
+    scan_log(
+        "MANAGEMENT SUCCESS",
+        trading.get(
+            "management_success"
+        )
+    )
+
+    scan_log(
+        "ENTRY PIPELINE SUCCESS",
+        trading.get(
+            "entry_pipeline_success"
+        )
+    )
+
+    scan_log(
+        "ENTRY STATUS",
+        result.get(
+            "entry_status"
+        )
+    )
+
+    scan_log(
+        "ENTRY REASON",
+        result.get(
+            "entry_reason"
+        )
+    )
+
+    management = trading.get(
+        "existing_management"
+    ) or {}
+
+    unit13 = management.get(
+        "unit_13"
+    ) or {}
+
+    unit14 = management.get(
+        "unit_14"
+    ) or {}
+
+    scan_log(
+        "UNIT 13 STATUS",
+        unit13.get("status")
+    )
+
+    scan_log(
+        "UNIT 14 STATUS",
+        unit14.get("status")
+    )
+
+    entry = trading.get(
+        "entry_pipeline"
+    ) or {}
+
+    scan_log(
+        "ENTRY ATTEMPTED",
+        entry.get(
+            "entry_attempted",
+            False
+        )
+    )
+
+    scan_log(
+        "ENTRY FILL CONFIRMED",
+        entry.get(
+            "entry_fill_confirmed",
+            False
+        )
+    )
+
+    scan_log(
+        "COMPONENT ERROR COUNT",
+        len(result["errors"])
+    )
+
+
+# ============================================================
+# SCAN 89
+# OPTIONAL PART 2 LOCAL TEST
+#
+# NO EXCHANGE ORDER SUBMISSION.
+# NO NETWORK REQUESTS.
+# NO PRODUCTION DATABASE MUTATION.
+# ============================================================
+
+def scan_part2_local_test():
+
+    context = {
+        "account_id": "TEST_ACCOUNT",
+        "execution_environment": "DEMO",
+    }
+
+    inputs = {
+        "context": context,
+
+        "positions": {
+            "account_id": "TEST_ACCOUNT",
+
+            "positions_received": True,
+
+            "position_flat": False,
+
+            "open_positions": [
+                {
+                    "symbol": "TESTSUSDT",
+                    "direction": "LONG",
+                    "size": "13",
+                },
+                {
+                    "symbol": "TESTSUSDT",
+                    "direction": "SHORT",
+                    "size": "6.5",
+                },
+            ],
+        },
+    }
+
+    long_position = (
+        scan_select_active_position(
+            inputs,
+            "TESTSUSDT",
+            "LONG"
+        )
+    )
+
+    short_position = (
+        scan_select_active_position(
+            inputs,
+            "TESTSUSDT",
+            "SHORT"
+        )
+    )
+
+    confirmed = {
+        "lot_id": "E0-TEST",
+        "transaction_id": "TEST",
+        "account_id": "TEST_ACCOUNT",
+        "execution_environment": "DEMO",
+        "position_type": "E0",
+        "fill_confirmed": True,
+        "confirmed_quantity": "13",
+    }
+
+    unconfirmed = {
+        **confirmed,
+        "fill_confirmed": False,
+    }
+
+    collected = (
+        scan_entry_fill_handovers({
+            "confirmed_fill_handovers": [
+                confirmed,
+                confirmed,
+                unconfirmed,
+            ]
+        })
+    )
+
+    classified = (
+        scan_classify_unit14_handovers([
+            {
+                "handover_id": "B1-TEST",
+                "handover_type": "BACKUP_FILL",
+                "lot_id": "B1-LOT",
+                "cycle_id": "TEST-CYCLE",
+
+                "payload": {
+                    "position_type": "B1",
+                    "fill_confirmed": True,
+                    "confirmed_quantity": "5",
+                },
+            },
+            {
+                "handover_id": "H1-TEST",
+                "handover_type": "EXTERNAL_MOVEMENT",
+                "lot_id": "E0-TEST",
+                "cycle_id": "TEST-CYCLE",
+
+                "payload": {
+                    "movement_type": "HEDGE_CLOSE",
+                    "fill_confirmed": True,
+                    "quantity": "6.5",
+                },
+            },
+        ])
+    )
+
+    tests = {
+
+        "LONG_INDEPENDENT_SELECTION":
+            long_position is not None
+            and long_position["size"] == "13",
+
+        "SHORT_INDEPENDENT_SELECTION":
+            short_position is not None
+            and short_position["size"] == "6.5",
+
+        "POSITION_NOT_FLAT":
+            not scan_account_is_flat(
+                inputs
+            ),
+
+        "CONFIRMED_FILL_ONLY":
+            len(collected) == 1,
+
+        "ENTRY_IDENTITY_MATCH":
+            scan_entry_identity_matches(
+                context,
+                confirmed
+            ),
+
+        "UNCONFIRMED_ENTRY_REJECTED":
+            not scan_entry_identity_matches(
+                context,
+                unconfirmed
+            ),
+
+        "BACKUP_HANDOVER_SEPARATE":
+            len(
+                classified["backup_handovers"]
+            ) == 1,
+
+        "HEDGE_MOVEMENT_SEPARATE":
+            len(
+                classified["external_movements"]
+            ) == 1,
+
+        "NO_FALSE_SIGNAL":
+            not scan_signal_qualified({
+                "signal_qualified": False
+            }),
+
+        "QUALIFIED_SIGNAL":
+            scan_signal_qualified({
+                "signal_qualified": True
+            }),
+
+        "NO_SIGNAL_IS_NOT_ERROR":
+            not scan_result_has_error({
+                "status": "IDLE",
+                "reason": "NO_QUALIFIED_SIGNAL",
+            }),
+    }
+
+    return {
+        "version": SCAN_VERSION,
+
+        "tests": tests,
+
+        "passed": sum(
+            bool(value)
+            for value in tests.values()
+        ),
+
+        "total": len(tests),
+
+        "all_pass": all(
+            tests.values()
+        ),
+
+        "exchange_write": False,
+    }
+
+
+# ============================================================
+# END COMPLETE CONTINUOUS SCAN V10
+# PART 2 OF 3
+#
+# EXISTING POSITION MANAGEMENT
+# INDEPENDENT TP EXECUTION
+# HEDGE / RECOVERY / BACKUP COORDINATION
+# CONFIRMED ENTRY HANDOVER
+# NEW ENTRY PIPELINE
+#
+# ZERO INDENTATION
+# ============================================================
+
+
