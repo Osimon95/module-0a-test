@@ -14647,3 +14647,2649 @@ def unit_8_report_account(
 #
 # PART 2 STARTS AT ZERO INDENTATION.
 # ============================================================
+
+
+# ============================================================
+# START COMPLETE UNIT 8 V11 - PART 2
+#
+# DYNAMIC CONTRACT SPECIFICATIONS
+# UNIVERSAL SYMBOL SELECTION
+# PERSISTENT SYMBOL SWITCHING
+# INDEPENDENT SYMBOL DECISION EVENTS
+#
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 8.20 CONTRACT AND SYMBOL CONSTANTS
+# ============================================================
+
+UNIT_8_CONTRACT_ENDPOINT = (
+    "/capi/v3/market/exchangeInfo"
+)
+
+UNIT_8_SYMBOL_DB = (
+    "/var/data/weex_symbol_switch.sqlite3"
+)
+
+UNIT_8_SYMBOL_LOCK = threading.RLock()
+
+
+# ============================================================
+# 8.21 INDEPENDENT MARKET SYMBOL NORMALIZATION
+#
+# FORMAT NORMALIZATION ONLY.
+#
+# NO EXCHANGE DIRECTORY VERIFICATION.
+# NO API TRADING SYMBOL WHITELIST.
+# NO HARDCODED CONTRACT SYMBOL.
+# ============================================================
+
+def unit_8_normalize_market_symbol(symbol):
+
+    normalized = str(
+        symbol or ""
+    ).strip().upper()
+
+    normalized = normalized.replace(
+        "/", ""
+    ).replace(
+        "-", ""
+    )
+
+    if not re.fullmatch(
+        r"[A-Z0-9]{1,30}USDT",
+        normalized
+    ):
+
+        raise ValueError(
+            "UNIT 8 INVALID MARKET SYMBOL"
+        )
+
+    return normalized
+
+
+# ============================================================
+# 8.22 UNIVERSAL MARKET / ORDER SYMBOL MAPPING
+#
+# DEMO_ENABLED = TRUE:
+#
+# BASE ASSET + SUSDT
+#
+# DEMO_ENABLED = FALSE:
+#
+# BASE ASSET + USDT
+#
+# NO DIRECTORY VERIFICATION.
+# NO AUTOMATIC ALTERNATIVE SYMBOL.
+# ============================================================
+
+def unit_8_order_symbol(
+    market_symbol,
+    demo_enabled=True
+):
+
+    market = unit_8_normalize_market_symbol(
+        market_symbol
+    )
+
+    demo_enabled = unit_8_boolean(
+        demo_enabled
+    )
+
+    if demo_enabled:
+
+        return market[:-4] + "SUSDT"
+
+    return market
+
+
+# ============================================================
+# 8.23 REVERSE ORDER SYMBOL MAPPING
+#
+# USED FOR EXISTING POSITION MANAGEMENT.
+#
+# DEMO SYMBOL CONVERSION IS EXPLICIT.
+#
+# DO NOT INFER DEMO STATUS SOLELY FROM
+# A SYMBOL ENDING WITH SUSDT.
+# ============================================================
+
+def unit_8_market_from_order_symbol(
+    order_symbol,
+    demo_symbol_enabled
+):
+
+    symbol = str(
+        order_symbol or ""
+    ).strip().upper()
+
+    demo_symbol_enabled = unit_8_boolean(
+        demo_symbol_enabled
+    )
+
+    if demo_symbol_enabled:
+
+        if not symbol.endswith("SUSDT"):
+
+            raise ValueError(
+                "UNIT 8 INVALID DEMO ORDER SYMBOL"
+            )
+
+        market = symbol[:-5] + "USDT"
+
+    else:
+
+        market = symbol
+
+    return unit_8_normalize_market_symbol(
+        market
+    )
+
+
+# ============================================================
+# 8.24 REQUESTED RENDER SYMBOL PAIR
+#
+# WEEX_SYMBOL:
+# MARKET SYMBOL REQUEST.
+#
+# DEMO_ENABLED:
+# ORDER SYMBOL MAPPING.
+#
+# CASH_ENABLED AND API CREDENTIAL SWITCH
+# DO NOT MODIFY THE SYMBOL MAPPING.
+# ============================================================
+
+def unit_8_requested_symbol_pair(
+    config=None
+):
+
+    config = config or {}
+
+    exchange = config.get(
+        "exchange", {}
+    )
+
+    controls = config.get(
+        "controls", {}
+    )
+
+    requested_market = os.getenv(
+        "WEEX_SYMBOL"
+    )
+
+    if requested_market is None:
+
+        requested_market = exchange.get(
+            "requested_market_symbol",
+            exchange.get("market_symbol")
+        )
+
+    if not requested_market:
+
+        raise ValueError(
+            "UNIT 8 MARKET SYMBOL NOT CONFIGURED"
+        )
+
+    demo_enabled = controls.get(
+        "DEMO_ENABLED",
+        exchange.get(
+            "demo_enabled",
+            os.getenv(
+                "DEMO_ENABLED",
+                "TRUE"
+            )
+        )
+    )
+
+    demo_enabled = unit_8_boolean(
+        demo_enabled
+    )
+
+    market = unit_8_normalize_market_symbol(
+        requested_market
+    )
+
+    order = unit_8_order_symbol(
+        market_symbol=market,
+        demo_enabled=demo_enabled
+    )
+
+    return {
+
+        "requested_market_symbol":
+            market,
+
+        "requested_order_symbol":
+            order,
+
+        "requested_demo_symbol":
+            order,
+
+        "demo_enabled":
+            demo_enabled,
+
+        "symbol_source":
+            "RENDER_WEEX_SYMBOL",
+
+        "mapping_source":
+            "AUTOMATIC_SYMBOL_MAPPING",
+    }
+
+
+# ============================================================
+# 8.25 DYNAMIC PRECISION STEP
+#
+# USE EXCHANGE PRECISION WHEN EXPLICIT
+# QUANTITY OR PRICE INCREMENT IS ABSENT.
+# ============================================================
+
+def unit_8_precision_step(
+    precision,
+    name
+):
+
+    value = unit_8_decimal(
+        precision,
+        name,
+        allow_zero=True
+    )
+
+    if value != value.to_integral_value():
+
+        raise ValueError(
+            "UNIT 8 NONINTEGER PRECISION: "
+            + name
+        )
+
+    return Decimal("1").scaleb(
+        -int(value)
+    )
+
+
+# ============================================================
+# 8.26 DECIMAL STEP PRECISION
+# ============================================================
+
+def unit_8_step_precision(step):
+
+    step = unit_8_decimal(
+        step,
+        "PRECISION STEP",
+        allow_zero=False
+    )
+
+    exponent = step.normalize().as_tuple().exponent
+
+    return max(
+        0,
+        -exponent
+    )
+
+
+# ============================================================
+# 8.27 PUBLIC CONTRACT INFORMATION
+#
+# ORIGINAL WORKING WEEX V3 ENDPOINT.
+#
+# QUERY MARKET SYMBOL, NOT DEMO SYMBOL.
+#
+# NO PRIVATE API CREDENTIAL REQUIREMENT.
+# NO ACCOUNT BALANCE REQUIREMENT.
+# NO OPEN POSITION REQUIREMENT.
+# ============================================================
+
+def unit_8_public_contract_information(
+    market_symbol
+):
+
+    market = unit_8_normalize_market_symbol(
+        market_symbol
+    )
+
+    payload = unit_8_public_get(
+
+        path=UNIT_8_CONTRACT_ENDPOINT,
+
+        params={
+            "symbol": market
+        }
+    )
+
+    records = unit_8_records(
+
+        payload=payload,
+
+        container_keys=(
+            "symbols",
+            "contracts",
+            "list",
+            "rows"
+        ),
+
+        record_keys=(
+            "symbol",
+        )
+    )
+
+    matching = [
+
+        record
+
+        for record in records
+
+        if str(
+            record.get("symbol", "")
+        ).strip().upper() == market
+    ]
+
+    if len(matching) != 1:
+
+        raise RuntimeError(
+            "UNIT 8 CONTRACT SPECIFICATIONS "
+            "NOT AVAILABLE: "
+            + market
+        )
+
+    return matching[0]
+
+
+# ============================================================
+# 8.28 OPTIONAL CONTRACT NUMERIC FIELD
+#
+# NO INVENTED EXCHANGE MINIMUM NOTIONAL.
+# NO INVENTED FEE RATE.
+# ============================================================
+
+def unit_8_optional_contract_number(
+    contract,
+    names,
+    label
+):
+
+    for name in names:
+
+        value = contract.get(name)
+
+        if value is None or value == "":
+
+            continue
+
+        return unit_8_decimal(
+            value,
+            label,
+            allow_zero=True
+        )
+
+    return None
+
+
+# ============================================================
+# 8.29 NORMALIZE DYNAMIC CONTRACT SPECIFICATIONS
+#
+# PRESERVE ORIGINAL WORKING QUANTITY BASIS.
+#
+# QUANTITY BASIS = BASE ASSET.
+# CONTRACT MULTIPLIER = 1.
+#
+# CONTRACT VALUE IS RETAINED SEPARATELY.
+#
+# DO NOT MULTIPLY BASE ASSET QUANTITY
+# AGAIN BY CONTRACT VALUE.
+# ============================================================
+
+def unit_8_normalize_contract(
+    market_symbol,
+    selected
+):
+
+    market = unit_8_normalize_market_symbol(
+        market_symbol
+    )
+
+    returned_symbol = str(
+        selected.get("symbol", "")
+    ).strip().upper()
+
+    if returned_symbol != market:
+
+        raise ValueError(
+            "UNIT 8 CONTRACT SYMBOL MISMATCH"
+        )
+
+    quote_asset = str(
+        selected.get("quoteAsset", "")
+    ).strip().upper()
+
+    if quote_asset != "USDT":
+
+        raise ValueError(
+            "UNIT 8 CONTRACT QUOTE ASSET "
+            "NOT SUPPORTED BY LINEAR USDT SIZING"
+        )
+
+    # --------------------------------------------------------
+    # QUANTITY STEP
+    # --------------------------------------------------------
+
+    if selected.get("size_increment") is not None:
+
+        quantity_step = unit_8_decimal(
+
+            selected["size_increment"],
+
+            "QUANTITY STEP",
+
+            allow_zero=False
+        )
+
+        quantity_step_source = (
+            "WEEX_SIZE_INCREMENT"
+        )
+
+    else:
+
+        quantity_step = unit_8_precision_step(
+
+            selected["quantityPrecision"],
+
+            "QUANTITY PRECISION"
+        )
+
+        quantity_step_source = (
+            "WEEX_QUANTITY_PRECISION"
+        )
+
+    # --------------------------------------------------------
+    # PRICE STEP
+    # --------------------------------------------------------
+
+    if selected.get("tick_size") is not None:
+
+        price_step = unit_8_decimal(
+
+            selected["tick_size"],
+
+            "PRICE STEP",
+
+            allow_zero=False
+        )
+
+        price_step_source = (
+            "WEEX_TICK_SIZE"
+        )
+
+    else:
+
+        price_step = unit_8_precision_step(
+
+            selected["pricePrecision"],
+
+            "PRICE PRECISION"
+        )
+
+        price_step_source = (
+            "WEEX_PRICE_PRECISION"
+        )
+
+    # --------------------------------------------------------
+    # MINIMUM QUANTITY
+    # --------------------------------------------------------
+
+    minimum_quantity = unit_8_decimal(
+
+        selected["minOrderSize"],
+
+        "MINIMUM ORDER QUANTITY",
+
+        allow_zero=False
+    )
+
+    # --------------------------------------------------------
+    # ORIGINAL CONTRACT VALUE
+    # --------------------------------------------------------
+
+    contract_value = unit_8_decimal(
+
+        selected["contractVal"],
+
+        "CONTRACT VALUE",
+
+        allow_zero=False
+    )
+
+    # --------------------------------------------------------
+    # OPTIONAL MINIMUM NOTIONAL
+    # --------------------------------------------------------
+
+    minimum_notional = (
+        unit_8_optional_contract_number(
+
+            selected,
+
+            (
+                "minNotional",
+                "minimumNotional",
+                "minOrderValue"
+            ),
+
+            "MINIMUM NOTIONAL"
+        )
+    )
+
+    # --------------------------------------------------------
+    # OPTIONAL MAXIMUM QUANTITY
+    # --------------------------------------------------------
+
+    maximum_quantity = (
+        unit_8_optional_contract_number(
+
+            selected,
+
+            (
+                "maxOrderSize",
+                "maxOrderQty",
+                "maximumQuantity"
+            ),
+
+            "MAXIMUM ORDER QUANTITY"
+        )
+    )
+
+    # --------------------------------------------------------
+    # OPTIONAL EXCHANGE FEE INFORMATION
+    #
+    # RAW VALUES RETAINED.
+    #
+    # NO AUTOMATIC PERCENTAGE CONVERSION
+    # UNTIL FIELD UNITS ARE ESTABLISHED.
+    # --------------------------------------------------------
+
+    fee_fields = {
+
+        key: selected[key]
+
+        for key in (
+
+            "takerFeeRate",
+
+            "makerFeeRate",
+
+            "takerFee",
+
+            "makerFee"
+        )
+
+        if selected.get(key) is not None
+    }
+
+    # --------------------------------------------------------
+    # COMPLETE CONTRACT SPECIFICATIONS
+    # --------------------------------------------------------
+
+    return {
+
+        "symbol":
+            market,
+
+        "market_symbol":
+            market,
+
+        "specifications_symbol":
+            market,
+
+        "base_asset":
+
+            selected.get(
+                "baseAsset",
+                market[:-4]
+            ),
+
+        "quote_asset":
+            quote_asset,
+
+        "quantity_step":
+            quantity_step,
+
+        "quantity_precision":
+
+            unit_8_step_precision(
+                quantity_step
+            ),
+
+        "quantity_step_source":
+            quantity_step_source,
+
+        "minimum_quantity":
+            minimum_quantity,
+
+        "maximum_quantity":
+            maximum_quantity,
+
+        "price_step":
+            price_step,
+
+        "price_precision":
+
+            unit_8_step_precision(
+                price_step
+            ),
+
+        "price_step_source":
+            price_step_source,
+
+        "contract_value":
+            contract_value,
+
+        "contract_multiplier":
+            Decimal("1"),
+
+        "quantity_unit":
+            "BASE_ASSET",
+
+        "quantity_basis":
+            "BASE_ASSET",
+
+        "minimum_notional":
+
+            minimum_notional
+
+            if minimum_notional is not None
+
+            else Decimal("0"),
+
+        "minimum_notional_reported":
+
+            minimum_notional is not None,
+
+        "minimum_notional_source": (
+
+            "WEEX_CONTRACT_INFORMATION"
+
+            if minimum_notional is not None
+
+            else "NOT_REPORTED"
+        ),
+
+        "raw_fee_fields":
+            fee_fields,
+
+        "taker_fee_rate":
+            None,
+
+        "maker_fee_rate":
+            None,
+
+        "symbol_specifications_confirmed":
+            True,
+
+        "specification_source":
+            "WEEX_PUBLIC_EXCHANGE_INFO",
+
+        "received_time_ms":
+
+            int(time.time() * 1000),
+
+        "raw_contract":
+            selected,
+    }
+
+
+# ============================================================
+# 8.30 INDEPENDENT CONTRACT SPECIFICATION LOADER
+#
+# NO GLOBAL CONFIGURATION MUTATION.
+# NO GLOBAL READINESS REQUIREMENT.
+#
+# EXISTING POSITIONS CAN REQUEST THEIR OWN
+# CONTRACT SPECIFICATIONS INDEPENDENTLY.
+# ============================================================
+
+def unit_8_contract_specifications(
+    market_symbol
+):
+
+    selected = (
+        unit_8_public_contract_information(
+            market_symbol
+        )
+    )
+
+    return unit_8_normalize_contract(
+
+        market_symbol=market_symbol,
+
+        selected=selected
+    )
+
+
+# ============================================================
+# 8.31 INDEPENDENT MULTI-SYMBOL CONTRACT LOADER
+#
+# ONE FAILED SYMBOL DOES NOT PREVENT
+# LOADING OTHER ACTIVE SYMBOLS.
+# ============================================================
+
+def unit_8_load_contracts(
+    market_symbols
+):
+
+    contracts = {}
+
+    errors = {}
+
+    for requested_symbol in market_symbols:
+
+        symbol = str(
+            requested_symbol
+        ).strip().upper()
+
+        if symbol in contracts:
+
+            continue
+
+        try:
+
+            contract = (
+                unit_8_contract_specifications(
+                    symbol
+                )
+            )
+
+            contracts[
+                contract["market_symbol"]
+            ] = contract
+
+        except Exception as exc:
+
+            errors[symbol] = str(exc)
+
+    return {
+
+        "contracts":
+            contracts,
+
+        "contract_errors":
+            errors,
+
+        "loaded_symbols":
+
+            sorted(contracts.keys()),
+
+        "failed_symbols":
+
+            sorted(errors.keys()),
+    }
+
+
+# ============================================================
+# 8.32 CONTRACT SPECIFICATION HANDOVER
+#
+# OPTIONAL CONFIGURATION UPDATE FOR
+# DOWNSTREAM UNITS.
+#
+# NEVER RETAIN PREVIOUS SYMBOL PRECISION
+# UNDER A NEW MARKET SYMBOL.
+# ============================================================
+
+def unit_8_apply_contract_specifications(
+    config,
+    contract
+):
+
+    exchange = config.get(
+        "exchange", {}
+    )
+
+    active_market = exchange.get(
+        "market_symbol",
+        config.get("market_symbol")
+    )
+
+    if active_market is not None:
+
+        active_market = (
+            unit_8_normalize_market_symbol(
+                active_market
+            )
+        )
+
+        if contract["market_symbol"] != active_market:
+
+            raise ValueError(
+                "UNIT 8 CONTRACT HANDOVER "
+                "SYMBOL MISMATCH"
+            )
+
+    precision = {
+
+        "specifications_symbol":
+
+            contract["market_symbol"],
+
+        "quantity_step":
+
+            contract["quantity_step"],
+
+        "minimum_quantity":
+
+            contract["minimum_quantity"],
+
+        "maximum_quantity":
+
+            contract["maximum_quantity"],
+
+        "quantity_precision":
+
+            contract["quantity_precision"],
+
+        "price_step":
+
+            contract["price_step"],
+
+        "price_precision":
+
+            contract["price_precision"],
+
+        "contract_multiplier":
+
+            contract["contract_multiplier"],
+
+        "contract_value":
+
+            contract["contract_value"],
+
+        "minimum_notional":
+
+            contract["minimum_notional"],
+
+        "minimum_notional_reported":
+
+            contract["minimum_notional_reported"],
+
+        "quantity_basis":
+
+            contract["quantity_basis"],
+
+        "symbol_specifications_confirmed":
+
+            True,
+    }
+
+    config["market_precision"] = precision
+
+    return precision
+
+
+# ============================================================
+# 8.33 PERSISTENT SYMBOL DATABASE
+#
+# PRESERVE ORIGINAL DATABASE NAME.
+#
+# PRESERVE ORIGINAL SYMBOL_SWITCH TABLE.
+#
+# PRESERVE ORIGINAL SYMBOL_EVENTS TABLE.
+#
+# ADD ACCOUNT-SPECIFIC SYMBOL STATE.
+#
+# NO AUTOMATIC DATABASE DELETION.
+# NO LOSS OF EXISTING SYMBOL HISTORY.
+# ============================================================
+
+def unit_8_symbol_switch_db():
+
+    directory = os.path.dirname(
+        UNIT_8_SYMBOL_DB
+    )
+
+    os.makedirs(
+        directory,
+        exist_ok=True
+    )
+
+    db = sqlite3.connect(
+
+        UNIT_8_SYMBOL_DB,
+
+        timeout=30,
+
+        isolation_level=None
+    )
+
+    db.row_factory = sqlite3.Row
+
+    db.execute(
+        "PRAGMA busy_timeout=30000"
+    )
+
+    db.execute(
+        "PRAGMA journal_mode=WAL"
+    )
+
+    # --------------------------------------------------------
+    # ORIGINAL UNIT 2 COMPATIBILITY TABLE
+    # --------------------------------------------------------
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS symbol_switch (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            active_market TEXT NOT NULL,
+            active_demo TEXT NOT NULL,
+            queued_market TEXT,
+            queued_demo TEXT,
+            updated_at TEXT NOT NULL
+        )
+    """)
+
+    # --------------------------------------------------------
+    # ORIGINAL PERSISTENT SYMBOL EVENT QUEUE
+    # --------------------------------------------------------
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS symbol_events (
+            event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_type TEXT NOT NULL,
+            message TEXT NOT NULL,
+            delivered INTEGER NOT NULL DEFAULT 0
+        )
+    """)
+
+    # --------------------------------------------------------
+    # ACCOUNT-SPECIFIC SYMBOL STATE
+    #
+    # CASH AND DEMO STATES REMAIN SEPARATE.
+    # --------------------------------------------------------
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS unit8_account_symbols (
+            account_id TEXT PRIMARY KEY,
+            execution_environment TEXT NOT NULL,
+            active_market TEXT,
+            active_order TEXT,
+            queued_market TEXT,
+            queued_order TEXT,
+            requested_market TEXT,
+            requested_order TEXT,
+            decision_status TEXT,
+            updated_at TEXT NOT NULL
+        )
+    """)
+
+    # --------------------------------------------------------
+    # ACCOUNT-SPECIFIC DECISION HISTORY
+    # --------------------------------------------------------
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS unit8_symbol_decisions (
+            decision_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_id TEXT NOT NULL,
+            execution_environment TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            requested_market TEXT,
+            requested_order TEXT,
+            active_market TEXT,
+            active_order TEXT,
+            message TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    """)
+
+    return db
+
+
+# ============================================================
+# 8.34 CURRENT PERSISTENT SYMBOL STATE
+#
+# READ ONLY.
+#
+# NO SIGNAL REQUIREMENT.
+# NO EXCHANGE REQUEST.
+# ============================================================
+
+def unit_8_read_symbol_state(
+    account_id
+):
+
+    db = unit_8_symbol_switch_db()
+
+    try:
+
+        row = db.execute("""
+
+            SELECT *
+
+            FROM unit8_account_symbols
+
+            WHERE account_id = ?
+
+        """, (
+
+            account_id,
+
+        )).fetchone()
+
+        if row is None:
+
+            return None
+
+        return dict(row)
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 8.35 ORIGINAL SYMBOL STATE READER
+#
+# USED ONLY FOR CONTROLLED LEGACY MIGRATION.
+#
+# DOES NOT AUTOMATICALLY ASSIGN ORIGINAL
+# DEMO STATE TO A CASH ACCOUNT.
+# ============================================================
+
+def unit_8_read_legacy_symbol_state(
+    db
+):
+
+    row = db.execute("""
+
+        SELECT
+            active_market,
+            active_demo,
+            queued_market,
+            queued_demo,
+            updated_at
+
+        FROM symbol_switch
+
+        WHERE id = 1
+
+    """).fetchone()
+
+    if row is None:
+
+        return None
+
+    if not row["active_market"]:
+
+        return None
+
+    if not row["active_demo"]:
+
+        return None
+
+    return dict(row)
+
+
+# ============================================================
+# 8.36 INITIAL SYMBOL STATE
+#
+# PRIORITY:
+#
+# 1. EXISTING ACCOUNT-SPECIFIC STATE.
+# 2. UNAMBIGUOUS EXISTING EXCHANGE POSITION.
+# 3. COMPATIBLE LEGACY DEMO STATE.
+# 4. REQUESTED SYMBOL WHEN ACCOUNT IS FLAT.
+#
+# NO FALSE FLAT ASSUMPTION.
+# ============================================================
+
+def unit_8_initial_symbol_state(
+    db,
+    context,
+    requested,
+    positions,
+    positions_received
+):
+
+    account_id = context["account_id"]
+
+    environment = context[
+        "execution_environment"
+    ]
+
+    active_market = None
+
+    active_order = None
+
+    source = "UNINITIALIZED"
+
+    if positions_received:
+
+        if isinstance(positions, dict):
+
+            positions = positions[
+                "open_positions"
+            ]
+
+        open_symbols = sorted({
+
+            str(
+                position["symbol"]
+            ).strip().upper()
+
+            for position in positions
+
+            if unit_8_decimal(
+                position["size"],
+                "POSITION SIZE"
+            ) > 0
+        })
+
+        # ----------------------------------------------------
+        # EXISTING POSITION ADOPTION
+        # ----------------------------------------------------
+
+        if len(open_symbols) == 1:
+
+            active_order = open_symbols[0]
+
+            if environment == "DEMO":
+
+                if active_order.endswith("SUSDT"):
+
+                    active_market = (
+                        unit_8_market_from_order_symbol(
+
+                            active_order,
+
+                            True
+                        )
+                    )
+
+                else:
+
+                    active_market = (
+                        unit_8_normalize_market_symbol(
+                            active_order
+                        )
+                    )
+
+            else:
+
+                active_market = (
+                    unit_8_normalize_market_symbol(
+                        active_order
+                    )
+                )
+
+            source = (
+                "EXISTING_EXCHANGE_POSITION"
+            )
+
+        # ----------------------------------------------------
+        # MULTIPLE EXISTING SYMBOLS
+        #
+        # DO NOT INVENT A SINGLE ACTIVE SYMBOL.
+        #
+        # ALL EXISTING POSITIONS REMAIN
+        # AVAILABLE TO UNIT 13 AND UNIT 14.
+        # ----------------------------------------------------
+
+        elif len(open_symbols) > 1:
+
+            source = (
+                "MULTIPLE_EXISTING_SYMBOLS"
+            )
+
+        # ----------------------------------------------------
+        # ACCOUNT FLAT
+        # ----------------------------------------------------
+
+        else:
+
+            active_market = requested[
+                "requested_market_symbol"
+            ]
+
+            active_order = requested[
+                "requested_order_symbol"
+            ]
+
+            source = (
+                "REQUESTED_SYMBOL_INITIALIZED"
+            )
+
+    # --------------------------------------------------------
+    # LEGACY DEMO STATE
+    #
+    # ONLY ADOPT WHEN THE ORIGINAL ACTIVE
+    # SYMBOL IS PRESENT IN THE CURRENT
+    # AUTHENTICATED ACCOUNT POSITIONS.
+    # --------------------------------------------------------
+
+    if (
+
+        active_market is None
+
+        and environment == "DEMO"
+
+        and positions_received
+
+        and positions
+    ):
+
+        legacy = unit_8_read_legacy_symbol_state(
+            db
+        )
+
+        if legacy is not None:
+
+            matching = [
+
+                position
+
+                for position in positions
+
+                if position["symbol"]
+                == legacy["active_demo"]
+            ]
+
+            if matching:
+
+                active_market = legacy[
+                    "active_market"
+                ]
+
+                active_order = legacy[
+                    "active_demo"
+                ]
+
+                source = (
+                    "MATCHING_LEGACY_DEMO_STATE"
+                )
+
+    now = datetime.now(
+        timezone.utc
+    ).isoformat()
+
+    db.execute("""
+
+        INSERT INTO unit8_account_symbols (
+            account_id,
+            execution_environment,
+            active_market,
+            active_order,
+            queued_market,
+            queued_order,
+            requested_market,
+            requested_order,
+            decision_status,
+            updated_at
+        )
+
+        VALUES (?, ?, ?, ?, NULL, NULL,
+                NULL, NULL, ?, ?)
+
+    """, (
+
+        account_id,
+
+        environment,
+
+        active_market,
+
+        active_order,
+
+        source,
+
+        now
+    ))
+
+    return {
+
+        "account_id":
+            account_id,
+
+        "execution_environment":
+            environment,
+
+        "active_market":
+            active_market,
+
+        "active_order":
+            active_order,
+
+        "queued_market":
+            None,
+
+        "queued_order":
+            None,
+
+        "requested_market":
+            None,
+
+        "requested_order":
+            None,
+
+        "decision_status":
+            source,
+
+        "updated_at":
+            now,
+    }
+
+
+# ============================================================
+# 8.37 PERSISTENT SYMBOL DECISION EVENT
+#
+# INSERT EVENT WITHIN THE SAME TRANSACTION
+# AS THE SYMBOL STATE CHANGE.
+#
+# TELEGRAM DELIVERY OCCURS AFTER COMMIT.
+#
+# NO REPEATED EVENT FOR IDENTICAL STATE.
+# ============================================================
+
+def unit_8_symbol_event(
+    db,
+    context,
+    event_type,
+    requested_market,
+    requested_order,
+    active_market,
+    active_order,
+    message
+):
+
+    now = datetime.now(
+        timezone.utc
+    ).isoformat()
+
+    db.execute("""
+
+        INSERT INTO unit8_symbol_decisions (
+            account_id,
+            execution_environment,
+            event_type,
+            requested_market,
+            requested_order,
+            active_market,
+            active_order,
+            message,
+            created_at
+        )
+
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+
+    """, (
+
+        context["account_id"],
+
+        context["execution_environment"],
+
+        event_type,
+
+        requested_market,
+
+        requested_order,
+
+        active_market,
+
+        active_order,
+
+        message,
+
+        now
+    ))
+
+    db.execute("""
+
+        INSERT INTO symbol_events (
+            event_type,
+            message,
+            delivered
+        )
+
+        VALUES (?, ?, 0)
+
+    """, (
+
+        event_type,
+
+        message
+    ))
+
+
+# ============================================================
+# 8.38 ORIGINAL UNIT 2 SYMBOL TABLE SYNCHRONIZATION
+#
+# MAINTAIN ORIGINAL ACTIVE_MARKET /
+# ACTIVE_DEMO INTERFACE.
+#
+# ACCOUNT-SPECIFIC STATE REMAINS AUTHORITATIVE.
+#
+# LEGACY ACTIVE_DEMO COLUMN NOW REPRESENTS
+# THE SELECTED ORDER SYMBOL.
+# ============================================================
+
+def unit_8_sync_legacy_symbol_state(
+    db,
+    active_market,
+    active_order,
+    queued_market,
+    queued_order
+):
+
+    now = datetime.now(
+        timezone.utc
+    ).isoformat()
+
+    db.execute("""
+
+        INSERT INTO symbol_switch (
+            id,
+            active_market,
+            active_demo,
+            queued_market,
+            queued_demo,
+            updated_at
+        )
+
+        VALUES (1, ?, ?, ?, ?, ?)
+
+        ON CONFLICT(id) DO UPDATE SET
+
+            active_market =
+                excluded.active_market,
+
+            active_demo =
+                excluded.active_demo,
+
+            queued_market =
+                excluded.queued_market,
+
+            queued_demo =
+                excluded.queued_demo,
+
+            updated_at =
+                excluded.updated_at
+
+    """, (
+
+        active_market or "",
+
+        active_order or "",
+
+        queued_market,
+
+        queued_order,
+
+        now
+    ))
+
+
+# ============================================================
+# 8.39 COMPLETE PERSISTENT SYMBOL SWITCH
+#
+# RECEIVE REQUEST.
+#
+# NORMALIZE SYMBOL.
+#
+# CHECK ACTUAL ACCOUNT OCCUPANCY.
+#
+# ACCEPT OR QUEUE.
+#
+# PERSIST STATE AND DECISION EVENT.
+#
+# NO DIRECTORY VERIFICATION.
+# NO API TRADING SYMBOL WHITELIST.
+# NO UNIT 7 READINESS REQUIREMENT.
+#
+# EXCHANGE ORDER COMPATIBILITY IS NOT
+# CLAIMED BY SYMBOL ACCEPTANCE.
+# ============================================================
+
+def unit_8_symbol_switch(
+    config,
+    context,
+    position_snapshot,
+    pending_entry_orders=None
+):
+
+    requested = unit_8_requested_symbol_pair(
+        config
+    )
+
+    requested_market = requested[
+        "requested_market_symbol"
+    ]
+
+    requested_order = requested[
+        "requested_order_symbol"
+    ]
+
+    requested_pair = (
+
+        requested_market,
+
+        requested_order
+    )
+
+    # --------------------------------------------------------
+    # ACTUAL POSITION INFORMATION
+    # --------------------------------------------------------
+
+    positions_received = False
+
+    positions = None
+
+    position_flat = None
+
+    if position_snapshot is not None:
+
+        positions_received = bool(
+
+            position_snapshot.get(
+                "positions_received",
+                False
+            )
+        )
+
+        positions = position_snapshot.get(
+            "open_positions"
+        )
+
+        if positions_received:
+
+            if positions is None:
+
+                positions_received = False
+
+            else:
+
+                position_flat = (
+                    len(positions) == 0
+                )
+
+    # --------------------------------------------------------
+    # OUTSTANDING ENTRY ORDER INFORMATION
+    #
+    # NONE MEANS UNKNOWN, NOT ZERO.
+    # --------------------------------------------------------
+
+    pending_count = None
+
+    if pending_entry_orders is not None:
+
+        if isinstance(
+            pending_entry_orders,
+            (list, tuple)
+        ):
+
+            pending_count = len(
+                pending_entry_orders
+            )
+
+        else:
+
+            count = unit_8_decimal(
+
+                pending_entry_orders,
+
+                "PENDING ENTRY ORDER COUNT"
+            )
+
+            if count != count.to_integral_value():
+
+                raise ValueError(
+                    "UNIT 8 INVALID PENDING ORDER COUNT"
+                )
+
+            pending_count = int(count)
+
+    # --------------------------------------------------------
+    # SYMBOL SWITCH OCCUPANCY
+    # --------------------------------------------------------
+
+    account_occupied = (
+
+        position_flat is False
+
+        or (
+
+            pending_count is not None
+
+            and pending_count > 0
+        )
+    )
+
+    account_state_known = (
+
+        positions_received
+
+        and pending_count is not None
+    )
+
+    switch_available = (
+
+        account_state_known
+
+        and not account_occupied
+    )
+
+    # --------------------------------------------------------
+    # PERSISTENT TRANSACTION
+    # --------------------------------------------------------
+
+    with UNIT_8_SYMBOL_LOCK:
+
+        db = unit_8_symbol_switch_db()
+
+        try:
+
+            db.execute(
+                "BEGIN IMMEDIATE"
+            )
+
+            row = db.execute("""
+
+                SELECT *
+
+                FROM unit8_account_symbols
+
+                WHERE account_id = ?
+
+            """, (
+
+                context["account_id"],
+
+            )).fetchone()
+
+            if row is None:
+
+                # Do not initialize a new active
+                # symbol from an apparently flat
+                # account while pending orders
+                # remain unresolved.
+
+                initialization_received = (
+
+                    positions_received
+
+                    and (
+
+                        position_flat is False
+
+                        or switch_available
+                    )
+                )
+
+                state = unit_8_initial_symbol_state(
+
+                    db=db,
+
+                    context=context,
+
+                    requested=requested,
+
+                    positions=positions,
+
+                    positions_received=(
+                        initialization_received
+                    )
+                )
+
+            else:
+
+                state = dict(row)
+
+            # ------------------------------------------------
+            # PREVIOUS ACTIVE AND QUEUED STATE
+            # ------------------------------------------------
+
+            active_market = state[
+                "active_market"
+            ]
+
+            active_order = state[
+                "active_order"
+            ]
+
+            queued_market = state[
+                "queued_market"
+            ]
+
+            queued_order = state[
+                "queued_order"
+            ]
+
+            previous_active = (
+
+                active_market,
+
+                active_order
+            )
+
+            previous_queue = (
+
+                queued_market,
+
+                queued_order
+            )
+
+            previous_request = (
+
+                state["requested_market"],
+
+                state["requested_order"]
+            )
+
+            previous_status = state[
+                "decision_status"
+            ]
+
+            status = "UNCHANGED"
+
+            reason = "ACTIVE_SYMBOL_RETAINED"
+
+            message = None
+
+            event_type = None
+
+            # ------------------------------------------------
+            # REQUEST MATCHES CURRENT ACTIVE SYMBOL
+            #
+            # CANCEL AN OBSOLETE QUEUED REQUEST.
+            # ------------------------------------------------
+
+            if requested_pair == previous_active:
+
+                queued_market = None
+
+                queued_order = None
+
+                if previous_queue != (None, None):
+
+                    status = "QUEUE_CANCELLED"
+
+                    reason = (
+                        "REQUEST_RETURNED_TO_ACTIVE_SYMBOL"
+                    )
+
+                    event_type = "SYMBOL_QUEUE_CANCELLED"
+
+                    message = (
+
+                        f"{requested_market} retained. "
+
+                        "Previous symbol change cancelled."
+                    )
+
+                elif previous_request == (None, None):
+
+                    status = "ACCEPTED"
+
+                    reason = (
+                        "INITIAL_ACTIVE_SYMBOL_RECORDED"
+                    )
+
+                    event_type = "SYMBOL_ACCEPTED"
+
+                    message = (
+
+                        f"{requested_market} selected. "
+
+                        f"Order symbol: {requested_order}."
+                    )
+
+            # ------------------------------------------------
+            # REQUEST DIFFERS AND ACCOUNT IS FLAT
+            # ------------------------------------------------
+
+            elif switch_available:
+
+                active_market = requested_market
+
+                active_order = requested_order
+
+                queued_market = None
+
+                queued_order = None
+
+                status = "ACCEPTED"
+
+                reason = (
+                    "SYMBOL_SELECTION_APPLIED"
+                )
+
+                event_type = "SYMBOL_ACCEPTED"
+
+                message = (
+
+                    f"{requested_market} selected. "
+
+                    f"Order symbol: {requested_order}."
+                )
+
+            # ------------------------------------------------
+            # EXISTING POSITION OR PENDING ENTRY
+            #
+            # QUEUE THE LATEST REQUEST.
+            # ------------------------------------------------
+
+            elif account_occupied:
+
+                queued_market = requested_market
+
+                queued_order = requested_order
+
+                status = "QUEUED"
+
+                reason = (
+
+                    "EXISTING_POSITION"
+
+                    if position_flat is False
+
+                    else "PENDING_ENTRY_ORDER"
+                )
+
+                event_type = "SYMBOL_QUEUED"
+
+                message = (
+
+                    f"{requested_market} queued. "
+
+                    f"Active symbol: "
+
+                    f"{active_market or 'existing positions'}. "
+
+                    f"Reason: {reason}."
+                )
+
+            # ------------------------------------------------
+            # ACCOUNT STATE UNKNOWN
+            #
+            # DO NOT APPLY A NEW SYMBOL BASED
+            # ON FAILED ACCOUNT REQUESTS.
+            #
+            # EXISTING POSITION MANAGEMENT
+            # IS NOT DISABLED BY THIS STATUS.
+            # ------------------------------------------------
+
+            else:
+
+                queued_market = requested_market
+
+                queued_order = requested_order
+
+                status = "QUEUED"
+
+                reason = (
+                    "ACCOUNT_STATE_NOT_YET_AVAILABLE"
+                )
+
+                event_type = "SYMBOL_QUEUED"
+
+                message = (
+
+                    f"{requested_market} queued. "
+
+                    "Awaiting account position and "
+
+                    "pending entry information."
+                )
+
+            # ------------------------------------------------
+            # DETECT ACTUAL STATE CHANGE
+            # ------------------------------------------------
+
+            active_changed = (
+
+                previous_active
+
+                != (
+
+                    active_market,
+
+                    active_order
+                )
+            )
+
+            queue_changed = (
+
+                previous_queue
+
+                != (
+
+                    queued_market,
+
+                    queued_order
+                )
+            )
+
+            request_changed = (
+
+                previous_request
+
+                != requested_pair
+            )
+
+            decision_changed = (
+
+                active_changed
+
+                or queue_changed
+
+                or request_changed
+            )
+
+            # ------------------------------------------------
+            # PERSIST CURRENT SYMBOL STATE
+            # ------------------------------------------------
+
+            now = datetime.now(
+                timezone.utc
+            ).isoformat()
+
+            db.execute("""
+
+                UPDATE unit8_account_symbols
+
+                SET
+
+                    active_market = ?,
+
+                    active_order = ?,
+
+                    queued_market = ?,
+
+                    queued_order = ?,
+
+                    requested_market = ?,
+
+                    requested_order = ?,
+
+                    decision_status = ?,
+
+                    updated_at = ?
+
+                WHERE account_id = ?
+
+            """, (
+
+                active_market,
+
+                active_order,
+
+                queued_market,
+
+                queued_order,
+
+                requested_market,
+
+                requested_order,
+
+                status,
+
+                now,
+
+                context["account_id"]
+            ))
+
+            # ------------------------------------------------
+            # UPDATE ORIGINAL UNIT 2 COMPATIBILITY
+            # ------------------------------------------------
+
+            unit_8_sync_legacy_symbol_state(
+
+                db=db,
+
+                active_market=active_market,
+
+                active_order=active_order,
+
+                queued_market=queued_market,
+
+                queued_order=queued_order
+            )
+
+            # ------------------------------------------------
+            # RECORD ONE EVENT PER STATE CHANGE
+            # ------------------------------------------------
+
+            event_created = False
+
+            if (
+
+                decision_changed
+
+                and event_type is not None
+
+                and message is not None
+            ):
+
+                unit_8_symbol_event(
+
+                    db=db,
+
+                    context=context,
+
+                    event_type=event_type,
+
+                    requested_market=(
+                        requested_market
+                    ),
+
+                    requested_order=(
+                        requested_order
+                    ),
+
+                    active_market=active_market,
+
+                    active_order=active_order,
+
+                    message=message
+                )
+
+                event_created = True
+
+            db.execute(
+                "COMMIT"
+            )
+
+            # ------------------------------------------------
+            # COMPLETE SYMBOL SWITCH RESULT
+            # ------------------------------------------------
+
+            return {
+
+                "account_id":
+
+                    context["account_id"],
+
+                "execution_environment":
+
+                    context[
+                        "execution_environment"
+                    ],
+
+                "active_market_symbol":
+
+                    active_market,
+
+                "active_order_symbol":
+
+                    active_order,
+
+                "active_demo_symbol":
+
+                    active_order,
+
+                "requested_market_symbol":
+
+                    requested_market,
+
+                "requested_order_symbol":
+
+                    requested_order,
+
+                "queued_market_symbol":
+
+                    queued_market,
+
+                "queued_order_symbol":
+
+                    queued_order,
+
+                "queued_demo_symbol":
+
+                    queued_order,
+
+                "position_flat":
+
+                    position_flat,
+
+                "positions_received":
+
+                    positions_received,
+
+                "pending_entry_order_count":
+
+                    pending_count,
+
+                "account_occupied":
+
+                    account_occupied,
+
+                "account_state_known":
+
+                    account_state_known,
+
+                "active_symbol_changed":
+
+                    active_changed,
+
+                "symbol_change_queued":
+
+                    queued_market is not None,
+
+                "decision_changed":
+
+                    decision_changed,
+
+                "decision_event_created":
+
+                    event_created,
+
+                "previous_status":
+
+                    previous_status,
+
+                "status":
+
+                    status,
+
+                "reason":
+
+                    reason,
+
+                "message":
+
+                    message
+
+                    if event_created
+
+                    else None,
+
+                "symbol_selection_source":
+
+                    "PERSISTENT_ACCOUNT_SYMBOL_STATE",
+            }
+
+        except Exception:
+
+            if db.in_transaction:
+
+                db.execute(
+                    "ROLLBACK"
+                )
+
+            raise
+
+        finally:
+
+            db.close()
+
+
+# ============================================================
+# 8.40 APPLY ACTIVE SYMBOL TO CURRENT CONFIGURATION
+#
+# ONLY ACTIVE SYMBOL IS USED FOR NEW
+# ENTRY ANALYSIS AND ORDER PREPARATION.
+#
+# REQUESTED AND QUEUED SYMBOLS REMAIN
+# SEPARATELY AVAILABLE.
+#
+# NO OLD CONTRACT PRECISION CARRYOVER.
+# ============================================================
+
+def unit_8_apply_symbol_state(
+    config,
+    symbol_state
+):
+
+    exchange = config.setdefault(
+        "exchange", {}
+    )
+
+    previous_market = exchange.get(
+        "market_symbol"
+    )
+
+    active_market = symbol_state[
+        "active_market_symbol"
+    ]
+
+    active_order = symbol_state[
+        "active_order_symbol"
+    ]
+
+    exchange.update({
+
+        "market_symbol":
+
+            active_market,
+
+        "active_market_symbol":
+
+            active_market,
+
+        "order_symbol":
+
+            active_order,
+
+        "active_order_symbol":
+
+            active_order,
+
+        "demo_order_symbol":
+
+            active_order,
+
+        "requested_market_symbol":
+
+            symbol_state[
+                "requested_market_symbol"
+            ],
+
+        "requested_order_symbol":
+
+            symbol_state[
+                "requested_order_symbol"
+            ],
+
+        "requested_demo_symbol":
+
+            symbol_state[
+                "requested_order_symbol"
+            ],
+
+        "queued_market_symbol":
+
+            symbol_state[
+                "queued_market_symbol"
+            ],
+
+        "queued_order_symbol":
+
+            symbol_state[
+                "queued_order_symbol"
+            ],
+
+        "queued_demo_symbol":
+
+            symbol_state[
+                "queued_order_symbol"
+            ],
+
+        "symbol_switch_requested":
+
+            symbol_state[
+                "symbol_change_queued"
+            ],
+
+        "symbol_switch_status":
+
+            symbol_state["status"],
+
+        "active_symbol_source":
+
+            "PERSISTENT_ACCOUNT_SYMBOL_STATE",
+    })
+
+    config["market_symbol"] = active_market
+
+    config["active_market_symbol"] = active_market
+
+    config["order_symbol"] = active_order
+
+    config["active_order_symbol"] = active_order
+
+    config["demo_order_symbol"] = active_order
+
+    # --------------------------------------------------------
+    # REMOVE STALE CONTRACT SPECIFICATIONS
+    # --------------------------------------------------------
+
+    if previous_market != active_market:
+
+        config["market_precision"] = {
+
+            "specifications_symbol":
+                active_market,
+
+            "quantity_step":
+                None,
+
+            "minimum_quantity":
+                None,
+
+            "price_step":
+                None,
+
+            "contract_multiplier":
+                None,
+
+            "contract_value":
+                None,
+
+            "symbol_specifications_confirmed":
+                False,
+        }
+
+    return config
+
+
+# ============================================================
+# 8.41 INDEPENDENT EXISTING POSITION SYMBOL MAP
+#
+# EACH EXISTING POSITION RETAINS ITS ACTUAL
+# EXCHANGE ORDER SYMBOL.
+#
+# NO REPLACEMENT WITH NEW RENDER SYMBOL.
+#
+# PERSISTED ORDER-TO-MARKET MAPPINGS
+# MAY BE SUPPLIED BY UNIT 13 / UNIT 14.
+# ============================================================
+
+def unit_8_existing_position_symbol_map(
+    positions,
+    context,
+    known_mappings=None
+):
+
+    known_mappings = known_mappings or {}
+
+    if isinstance(positions, dict):
+
+        positions = positions[
+            "open_positions"
+        ]
+
+    mappings = {}
+
+    errors = {}
+
+    for position in positions:
+
+        order_symbol = position[
+            "symbol"
+        ]
+
+        if order_symbol in mappings:
+
+            continue
+
+        try:
+
+            if order_symbol in known_mappings:
+
+                market_symbol = (
+
+                    unit_8_normalize_market_symbol(
+
+                        known_mappings[
+                            order_symbol
+                        ]
+                    )
+                )
+
+                source = (
+                    "PERSISTED_POSITION_MAPPING"
+                )
+
+            elif (
+
+                context[
+                    "execution_environment"
+                ] == "DEMO"
+
+                and order_symbol.endswith(
+                    "SUSDT"
+                )
+            ):
+
+                market_symbol = (
+
+                    unit_8_market_from_order_symbol(
+
+                        order_symbol,
+
+                        True
+                    )
+                )
+
+                source = (
+                    "DEMO_SYMBOL_CONVENTION"
+                )
+
+            else:
+
+                market_symbol = (
+
+                    unit_8_normalize_market_symbol(
+
+                        order_symbol
+                    )
+                )
+
+                source = (
+                    "EXCHANGE_MARKET_SYMBOL"
+                )
+
+            mappings[order_symbol] = {
+
+                "order_symbol":
+
+                    order_symbol,
+
+                "market_symbol":
+
+                    market_symbol,
+
+                "mapping_source":
+
+                    source,
+            }
+
+        except Exception as exc:
+
+            errors[order_symbol] = str(exc)
+
+    return {
+
+        "mappings":
+
+            mappings,
+
+        "mapping_errors":
+
+            errors,
+
+        "market_symbols":
+
+            sorted({
+
+                item["market_symbol"]
+
+                for item in mappings.values()
+            }),
+    }
+
+
+# ============================================================
+# 8.42 INDEPENDENT CONTRACT AND SYMBOL DIAGNOSTICS
+#
+# OPTIONAL REPORTING.
+#
+# NO EXECUTION CONTROL.
+# NO TELEGRAM ACCEPTANCE MESSAGE HERE.
+# ============================================================
+
+def unit_8_report_contract(
+    contract
+):
+
+    log(
+
+        "UNIT 8 CONTRACT SYMBOL = "
+
+        + str(
+            contract["market_symbol"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 QUANTITY STEP = "
+
+        + str(
+            contract["quantity_step"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 MINIMUM QUANTITY = "
+
+        + str(
+            contract["minimum_quantity"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 PRICE STEP = "
+
+        + str(
+            contract["price_step"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 CONTRACT VALUE = "
+
+        + str(
+            contract["contract_value"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 CONTRACT MULTIPLIER = "
+
+        + str(
+            contract["contract_multiplier"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 QUANTITY BASIS = "
+
+        + str(
+            contract["quantity_basis"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 MINIMUM NOTIONAL = "
+
+        + str(
+            contract["minimum_notional"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 MINIMUM NOTIONAL SOURCE = "
+
+        + str(
+            contract["minimum_notional_source"]
+        )
+    )
+
+
+def unit_8_report_symbol_state(
+    result
+):
+
+    log(
+
+        "UNIT 8 ACTIVE MARKET SYMBOL = "
+
+        + str(
+            result["active_market_symbol"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 ACTIVE ORDER SYMBOL = "
+
+        + str(
+            result["active_order_symbol"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 REQUESTED MARKET SYMBOL = "
+
+        + str(
+            result["requested_market_symbol"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 QUEUED MARKET SYMBOL = "
+
+        + str(
+            result["queued_market_symbol"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 QUEUED ORDER SYMBOL = "
+
+        + str(
+            result["queued_order_symbol"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 PENDING ENTRY ORDERS = "
+
+        + str(
+            result["pending_entry_order_count"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 SYMBOL SWITCH STATUS = "
+
+        + str(
+            result["status"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 SYMBOL SWITCH REASON = "
+
+        + str(
+            result["reason"]
+        )
+    )
+
+
+# ============================================================
+# END COMPLETE UNIT 8 V11 - PART 2
+#
+# DYNAMIC CONTRACT SPECIFICATIONS.
+# ORIGINAL BASE ASSET QUANTITY BASIS.
+# UNIVERSAL SYMBOL MAPPING.
+# ACCOUNT-SPECIFIC SYMBOL PERSISTENCE.
+# QUEUED SYMBOL SWITCHING.
+# INDEPENDENT EXISTING POSITION MAPPING.
+# PERSISTENT SYMBOL DECISION EVENTS.
+#
+# NO DEMO DIRECTORY VERIFICATION.
+# NO API TRADING SYMBOL WHITELIST.
+# NO HARDCODED CONTRACT SPECIFICATIONS.
+# NO MANDATORY STARTUP EXECUTION.
+# NO EXCHANGE ORDER SUBMISSION.
+# NO DATABASE HISTORY DELETION.
+#
+# PART 3 STARTS AT ZERO INDENTATION.
+# ============================================================
