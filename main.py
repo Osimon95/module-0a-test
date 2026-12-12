@@ -73370,3 +73370,2511 @@ def scan_part2_local_test():
 # ============================================================
 
 
+# ============================================================
+# COMPLETE CONTINUOUS SCAN V10
+# PART 3 OF 3
+#
+# UNIT 15 REPORTING INTEGRATION
+# MANUAL DEMO CONTROLLER INTERFACE
+# CONTINUOUS SCAN SUPERVISOR
+# APPLICATION INITIALIZATION
+# COMPONENT HEALTH REPORTING
+# CONTINUOUS ERROR RECOVERY
+#
+# ZERO INDENTATION
+# ============================================================
+
+import copy
+import signal
+
+
+SCAN_APPLICATION_STARTED = False
+
+SCAN_APPLICATION_STARTED_AT = None
+
+SCAN_CONSECUTIVE_ERRORS = 0
+
+SCAN_TOTAL_COMPLETED = 0
+
+SCAN_TOTAL_ERRORS = 0
+
+SCAN_TOTAL_PARTIAL = 0
+
+SCAN_REPORTING_INITIALIZED = False
+
+SCAN_REPORTING_ACCOUNT_ID = None
+
+SCAN_MANUAL_CONTROLLER = None
+
+SCAN_SHUTDOWN_REASON = None
+
+SCAN_LAST_COMPLETED_AT = None
+
+SCAN_LAST_DURATION = None
+
+SCAN_LOOP_RUNNING = False
+
+
+# ============================================================
+# SCAN 90
+# APPLICATION UPTIME
+# ============================================================
+
+def scan_application_uptime():
+
+    if SCAN_APPLICATION_STARTED_AT is None:
+
+        return 0.0
+
+    return max(
+        0.0,
+        time.monotonic()
+        - SCAN_APPLICATION_STARTED_AT
+    )
+
+
+# ============================================================
+# SCAN 91
+# APPLICATION INITIALIZATION
+#
+# INITIALIZE ONCE PER PROCESS.
+#
+# DO NOT DELETE EXISTING DATABASES.
+# DO NOT RESET EXCHANGE POSITIONS.
+# ============================================================
+
+def scan_initialize_application():
+
+    global SCAN_APPLICATION_STARTED
+
+    global SCAN_APPLICATION_STARTED_AT
+
+    if SCAN_APPLICATION_STARTED:
+
+        return {
+            "status": "ALREADY_INITIALIZED",
+            "version": SCAN_VERSION,
+        }
+
+    SCAN_APPLICATION_STARTED_AT = (
+        time.monotonic()
+    )
+
+    SCAN_APPLICATION_STARTED = True
+
+    SCAN_STOP_EVENT.clear()
+
+    scan_log(
+        "APPLICATION VERSION",
+        SCAN_VERSION
+    )
+
+    scan_log(
+        "APPLICATION STARTUP",
+        scan_wat_time()
+    )
+
+    scan_log(
+        "CONTINUOUS EXECUTION",
+        True
+    )
+
+    scan_log(
+        "SQLITE HISTORY PRESERVED",
+        True
+    )
+
+    scan_log(
+        "POSITION MANAGEMENT INDEPENDENT",
+        True
+    )
+
+    return {
+        "status": "INITIALIZED",
+        "version": SCAN_VERSION,
+        "started_at": scan_now_ms(),
+    }
+
+
+# ============================================================
+# SCAN 92
+# UNIT 15 REPORTING INITIALIZATION
+#
+# USE RECONSTRUCTED UNIT 15 V9
+# REPORTING WORKER INTERFACE.
+#
+# UNIT 15 OWNS WORKER DEDUPLICATION.
+# ============================================================
+
+def scan_initialize_reporting(
+    inputs
+):
+
+    global SCAN_REPORTING_INITIALIZED
+
+    global SCAN_REPORTING_ACCOUNT_ID
+
+    context = inputs["context"]
+
+    account_id = context[
+        "account_id"
+    ]
+
+    value = unit15_start_worker(
+        config=inputs["config"],
+        context=context,
+        balance=inputs["balance"],
+        positions=inputs["positions"]
+    )
+
+    if scan_result_has_error(value):
+
+        SCAN_REPORTING_INITIALIZED = False
+
+        return {
+            "status": "REPORTING_ERROR",
+            "result": value,
+        }
+
+    SCAN_REPORTING_INITIALIZED = True
+
+    SCAN_REPORTING_ACCOUNT_ID = (
+        account_id
+    )
+
+    return {
+        "status": "INITIALIZED",
+        "account_id": account_id,
+        "result": value,
+    }
+
+
+# ============================================================
+# SCAN 93
+# REPORTING WORKER AVAILABILITY
+#
+# NO ENTRY SIGNAL REQUIREMENT.
+# NO BOT_MODE REQUIREMENT.
+# ============================================================
+
+def scan_ensure_reporting(
+    inputs
+):
+
+    context = inputs["context"]
+
+    if (
+        SCAN_REPORTING_INITIALIZED
+
+        and SCAN_REPORTING_ACCOUNT_ID
+        == context["account_id"]
+    ):
+
+        return {
+            "status": "ALREADY_INITIALIZED",
+            "account_id":
+                context["account_id"],
+        }
+
+    return scan_initialize_reporting(
+        inputs
+    )
+
+
+# ============================================================
+# SCAN 94
+# UNIT 15 CURRENT SCAN HANDOVER
+#
+# UNIT 15 V9 HYBRID ADAPTER.
+#
+# REPORT FALSE PREVENTS FORCED
+# REPORT GENERATION ON EVERY SCAN.
+#
+# SCHEDULED REPORTS AND COMMANDS
+# REMAIN UNDER UNIT 15 OWNERSHIP.
+# ============================================================
+
+def scan_publish_reporting(
+    inputs,
+    result
+):
+
+    global SCAN_LAST_REPORTING_SUCCESS
+
+    initialization = scan_run_component(
+        "UNIT_15_INITIALIZATION",
+        scan_ensure_reporting,
+        inputs
+    )
+
+    initialized = scan_register_component(
+        result,
+        "UNIT_15_INITIALIZATION",
+        initialization
+    )
+
+    component = scan_run_component(
+        "UNIT_15",
+        fresh_unit_15_hybrid_adapter,
+        execution_config=inputs["config"],
+        unit_8_result=inputs.get(
+            "unit_8_result"
+        ),
+        report=False,
+        account_context=inputs["context"],
+        balance_snapshot=inputs["balance"],
+        position_snapshot=inputs["positions"]
+    )
+
+    value = scan_register_component(
+        result,
+        "UNIT_15",
+        component
+    )
+
+    success = (
+        not scan_result_has_error(
+            initialized
+        )
+
+        and not scan_result_has_error(
+            value
+        )
+    )
+
+    result["reporting_success"] = (
+        success
+    )
+
+    if success:
+
+        SCAN_LAST_REPORTING_SUCCESS = (
+            scan_now_ms()
+        )
+
+    return {
+        "status": (
+            "RUNNING"
+            if success
+            else "REPORTING_ERROR"
+        ),
+
+        "initialization":
+            initialized,
+
+        "reporting":
+            value,
+
+        "reporting_success":
+            success,
+
+        "scan_continues":
+            True,
+    }
+
+
+# ============================================================
+# SCAN 95
+# REPORTING DURING SCAN FAILURE
+#
+# REPORTING WORKER IS INDEPENDENT.
+#
+# DO NOT STOP IT BECAUSE MARKET
+# ANALYSIS OR ENTRY EXECUTION FAILED.
+# ============================================================
+
+def scan_reporting_failure_state():
+
+    return {
+        "reporting_initialized":
+            SCAN_REPORTING_INITIALIZED,
+
+        "reporting_account_id":
+            SCAN_REPORTING_ACCOUNT_ID,
+
+        "last_reporting_success":
+            SCAN_LAST_REPORTING_SUCCESS,
+
+        "reporting_worker_stop_requested":
+            False,
+    }
+
+
+# ============================================================
+# SCAN 96
+# MANUAL CONTROLLER REGISTRATION
+#
+# THE MANUAL DEMO CONTROLLER
+# WILL BE RECONSTRUCTED SEPARATELY.
+#
+# SCAN PROVIDES ONE EXECUTION INTERFACE.
+#
+# NO MANUAL ORDER EXECUTOR IS
+# DUPLICATED IN THE SCAN.
+# ============================================================
+
+def scan_register_manual_controller(
+    controller
+):
+
+    global SCAN_MANUAL_CONTROLLER
+
+    if not callable(controller):
+
+        raise TypeError(
+            "MANUAL CONTROLLER MUST BE CALLABLE"
+        )
+
+    SCAN_MANUAL_CONTROLLER = (
+        controller
+    )
+
+    return {
+        "status": "REGISTERED",
+        "controller":
+            getattr(
+                controller,
+                "__name__",
+                "MANUAL_CONTROLLER"
+            ),
+    }
+
+
+# ============================================================
+# SCAN 97
+# MANUAL CONTROLLER COMMAND
+#
+# EXISTING RENDER VARIABLE.
+# ============================================================
+
+def scan_manual_command():
+
+    return os.getenv(
+        "DEMO_POSITION_CONTROL",
+        "OFF"
+    ).strip().upper()
+
+
+# ============================================================
+# SCAN 98
+# MANUAL CONTROLLER IDLE RESULT
+# ============================================================
+
+def scan_manual_idle(
+    reason="OFF"
+):
+
+    return {
+        "active": False,
+
+        "status": "IDLE",
+
+        "command":
+            scan_manual_command(),
+
+        "reason": reason,
+
+        "exchange_write": False,
+
+        "scan_continues": True,
+    }
+
+
+# ============================================================
+# SCAN 99
+# MANUAL CONTROLLER EXECUTION
+#
+# CONTROLLER OWNS:
+#
+# COMMAND ID
+# COMMAND CLAIM
+# MANUAL POSITION SELECTION
+# MANUAL ORDER SUBMISSION
+# CONFIRMED FILL ACCOUNTING
+#
+# NO SECOND MANUAL ORDER HERE.
+# ============================================================
+
+def scan_manual_position_control(
+    inputs
+):
+
+    command = scan_manual_command()
+
+    if command == "OFF":
+
+        return scan_manual_idle()
+
+    context = inputs["context"]
+
+    if context.get(
+        "execution_environment"
+    ) != "DEMO":
+
+        return {
+            "active": False,
+
+            "status": "IDLE",
+
+            "command": command,
+
+            "reason":
+                "MANUAL_DEMO_CONTROLLER_ONLY",
+
+            "exchange_write": False,
+
+            "scan_continues": True,
+        }
+
+    controller = (
+        SCAN_MANUAL_CONTROLLER
+    )
+
+    if controller is None:
+
+        return {
+            "active": False,
+
+            "status": "UNAVAILABLE",
+
+            "command": command,
+
+            "reason":
+                "MANUAL_CONTROLLER_NOT_REGISTERED",
+
+            "exchange_write": False,
+
+            "scan_continues": True,
+        }
+
+    value = controller(
+        config=inputs["config"],
+        context=context,
+        position_snapshot=inputs["positions"],
+        balance_snapshot=inputs["balance"],
+        market_data=inputs["market_data"],
+        contracts=inputs["contracts"]
+    )
+
+    if not isinstance(value, dict):
+
+        raise RuntimeError(
+            "INVALID MANUAL CONTROLLER RESULT"
+        )
+
+    return {
+        **value,
+
+        "scan_continues": True,
+    }
+
+
+# ============================================================
+# SCAN 100
+# MANUAL EXECUTION ACTIVITY
+#
+# DISTINGUISH READ-ONLY INSPECTION
+# FROM POSITION-CHANGING COMMANDS.
+# ============================================================
+
+def scan_manual_execution_activity(
+    manual
+):
+
+    if not isinstance(manual, dict):
+
+        return False
+
+    return bool(
+
+        manual.get(
+            "exchange_write"
+        )
+
+        or manual.get(
+            "submission_attempted"
+        )
+
+        or manual.get(
+            "position_changed"
+        )
+
+        or manual.get(
+            "confirmed_movements"
+        )
+
+        or manual.get(
+            "pending_orders"
+        )
+    )
+
+
+# ============================================================
+# SCAN 101
+# MANUAL MOVEMENT HANDOVER
+#
+# MANUAL CONTROLLER MUST SUPPLY
+# CONFIRMED INDEPENDENT LOT MOVEMENTS.
+#
+# DO NOT INFER LOT OWNERSHIP FROM
+# ACCOUNT-WIDE QUANTITY REDUCTION.
+# ============================================================
+
+def scan_import_manual_movements(
+    inputs,
+    manual
+):
+
+    movements = manual.get(
+        "confirmed_movements",
+        []
+    )
+
+    confirmed = []
+
+    unresolved = []
+
+    for movement in movements:
+
+        if not isinstance(
+            movement,
+            dict
+        ):
+
+            continue
+
+        if movement.get(
+            "fill_confirmed"
+        ) is not True:
+
+            continue
+
+        if not movement.get(
+            "lot_id"
+        ):
+
+            unresolved.append(
+                movement
+            )
+
+            continue
+
+        if movement.get(
+            "account_id"
+        ) != inputs["context"]["account_id"]:
+
+            unresolved.append(
+                movement
+            )
+
+            continue
+
+        confirmed.append(
+            movement
+        )
+
+    if not confirmed:
+
+        return {
+            "status": (
+                "UNRESOLVED"
+                if unresolved
+                else "IDLE"
+            ),
+
+            "imported": 0,
+
+            "unresolved":
+                unresolved,
+
+            "exchange_write":
+                False,
+        }
+
+    imported = (
+        unit_13_import_management_handovers(
+            config=inputs["config"],
+            context=inputs["context"],
+            entry_handovers=[],
+            backup_handovers=[],
+            external_movements=confirmed,
+            contracts=inputs["contracts"]
+        )
+    )
+
+    return {
+        "status": "IMPORT_ATTEMPTED",
+
+        "confirmed_movements":
+            len(confirmed),
+
+        "result":
+            imported,
+
+        "unresolved":
+            unresolved,
+
+        "errors": (
+            imported.get(
+                "handover_errors",
+                []
+            )
+            if isinstance(imported, dict)
+            else ["INVALID_IMPORT_RESULT"]
+        ),
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# SCAN 102
+# MANUAL CONTROLLER COORDINATION
+#
+# MANUAL FAILURE DOES NOT TERMINATE
+# THE CONTINUOUS SCAN.
+# ============================================================
+
+def scan_execute_manual_controller(
+    inputs,
+    result
+):
+
+    component = scan_run_component(
+        "MANUAL_CONTROLLER",
+        scan_manual_position_control,
+        inputs
+    )
+
+    manual = scan_register_component(
+        result,
+        "MANUAL_CONTROLLER",
+        component
+    )
+
+    if manual is None:
+
+        manual = {
+            "status": "ERROR",
+
+            "active": False,
+
+            "command":
+                scan_manual_command(),
+
+            "error":
+                component.get("error"),
+
+            "scan_continues":
+                True,
+        }
+
+    result["manual_controller"] = (
+        manual
+    )
+
+    if scan_manual_execution_activity(
+        manual
+    ):
+
+        movement_component = (
+            scan_run_component(
+                "MANUAL_MOVEMENT_HANDOVER",
+                scan_import_manual_movements,
+                inputs,
+                manual
+            )
+        )
+
+        scan_register_component(
+            result,
+            "MANUAL_MOVEMENT_HANDOVER",
+            movement_component
+        )
+
+        scan_refresh_execution_positions(
+            inputs
+        )
+
+        scan_refresh_execution_balance(
+            inputs
+        )
+
+    return manual
+
+
+# ============================================================
+# SCAN 103
+# MANUAL COMMAND ENTRY COORDINATION
+#
+# PREVENT A NEW AUTOMATED ENTRY
+# FROM IMMEDIATELY REOPENING A
+# POSITION CLOSED MANUALLY.
+#
+# EXISTING POSITION MANAGEMENT
+# IS NOT DISABLED.
+# ============================================================
+
+def scan_manual_entry_conflict(
+    manual
+):
+
+    if not isinstance(manual, dict):
+
+        return False
+
+    command = str(
+        manual.get(
+            "command",
+            ""
+        )
+    ).upper()
+
+    if command not in (
+        "CLOSE_LONG",
+        "CLOSE_SHORT",
+        "CLOSE_ALL"
+    ):
+
+        return False
+
+    return (
+        scan_manual_execution_activity(
+            manual
+        )
+
+        or manual.get(
+            "active"
+        ) is True
+
+        or manual.get(
+            "status"
+        ) in (
+            "PENDING",
+            "ACK_UNKNOWN",
+            "IN_PROGRESS"
+        )
+    )
+
+
+# ============================================================
+# SCAN 104
+# COMPLETE TRADING AND MANUAL SEQUENCE
+#
+# EXISTING POSITION MANAGEMENT
+# MANUAL COMMAND PROCESSING
+# NEW AUTOMATED ENTRY
+# IMMEDIATE NEW ENTRY MANAGEMENT
+#
+# NO EARLY RETURN FROM ENTIRE SCAN.
+# ============================================================
+
+def scan_execute_complete_sequence(
+    inputs,
+    result
+):
+
+    management_component = (
+        scan_run_component(
+            "EXISTING_POSITION_MANAGEMENT",
+            scan_manage_existing_positions,
+            inputs,
+            result
+        )
+    )
+
+    management = scan_register_component(
+        result,
+        "EXISTING_POSITION_MANAGEMENT",
+        management_component
+    )
+
+    if management is None:
+
+        result["management_success"] = (
+            False
+        )
+
+    manual_component = scan_run_component(
+        "MANUAL_EXECUTION_SEQUENCE",
+        scan_execute_manual_controller,
+        inputs,
+        result
+    )
+
+    manual = scan_register_component(
+        result,
+        "MANUAL_EXECUTION_SEQUENCE",
+        manual_component
+    )
+
+    if scan_manual_entry_conflict(
+        manual
+    ):
+
+        unit8 = scan_execute_unit8(
+            inputs,
+            result,
+            unit7=None
+        )
+
+        entry = scan_entry_idle(
+            result,
+            "MANUAL_CLOSE_EXECUTION",
+            unit8
+        )
+
+    else:
+
+        entry_component = (
+            scan_run_component(
+                "NEW_ENTRY_PIPELINE",
+                scan_execute_entry_pipeline,
+                inputs,
+                result
+            )
+        )
+
+        entry = scan_register_component(
+            result,
+            "NEW_ENTRY_PIPELINE",
+            entry_component
+        )
+
+        if entry is None:
+
+            result["entry_pipeline_success"] = (
+                False
+            )
+
+    new_management_component = (
+        scan_run_component(
+            "NEW_ENTRY_MANAGEMENT",
+            scan_manage_new_entry,
+            inputs,
+            result,
+            entry
+        )
+    )
+
+    new_management = (
+        scan_register_component(
+            result,
+            "NEW_ENTRY_MANAGEMENT",
+            new_management_component
+        )
+    )
+
+    return {
+        "existing_management":
+            management,
+
+        "manual_controller":
+            manual,
+
+        "entry_pipeline":
+            entry,
+
+        "new_entry_management":
+            new_management,
+
+        "unit_8":
+            inputs.get(
+                "unit_8_result"
+            ),
+
+        "management_success":
+            result["management_success"],
+
+        "entry_pipeline_success":
+            result["entry_pipeline_success"],
+
+        "scan_continues":
+            True,
+    }
+
+
+# ============================================================
+# SCAN 105
+# PUBLIC CONFIGURATION SNAPSHOT
+#
+# DO NOT PUBLISH API SECRETS
+# OR TELEGRAM CREDENTIALS.
+# ============================================================
+
+def scan_public_configuration(
+    inputs
+):
+
+    config = inputs["config"]
+
+    return {
+        "bot_mode":
+            scan_bot_mode(config),
+
+        "market_symbol":
+            inputs["active_market_symbol"],
+
+        "order_symbol":
+            inputs["active_order_symbol"],
+
+        "execution_environment":
+            inputs["context"].get(
+                "execution_environment"
+            ),
+
+        "scan_interval_seconds":
+            scan_interval(config),
+
+        "manual_command":
+            scan_manual_command(),
+    }
+
+
+# ============================================================
+# SCAN 106
+# INITIAL SCAN INPUT PUBLICATION
+# ============================================================
+
+def scan_publish_inputs(
+    result,
+    inputs
+):
+
+    result["configuration"] = (
+        scan_public_configuration(
+            inputs
+        )
+    )
+
+    result["account_id"] = (
+        inputs["context"]["account_id"]
+    )
+
+    result["execution_environment"] = (
+        inputs["context"].get(
+            "execution_environment"
+        )
+    )
+
+    result["bot_mode"] = (
+        scan_bot_mode(
+            inputs["config"]
+        )
+    )
+
+    result["active_market_symbol"] = (
+        inputs["active_market_symbol"]
+    )
+
+    result["active_order_symbol"] = (
+        inputs["active_order_symbol"]
+    )
+
+    result["positions"] = (
+        inputs["positions"]
+    )
+
+    result["balance"] = (
+        inputs["balance"]
+    )
+
+    result["contracts"] = (
+        inputs["contracts"]
+    )
+
+    result["market_data"] = (
+        inputs["market_data"]
+    )
+
+    result["errors"].extend(
+        inputs.get(
+            "errors",
+            []
+        )
+    )
+
+    return result
+
+
+# ============================================================
+# SCAN 107
+# FINAL ACCOUNT STATE PUBLICATION
+#
+# PUBLISH POST-EXECUTION STATE.
+# ============================================================
+
+def scan_publish_final_account(
+    inputs,
+    result
+):
+
+    result["positions"] = (
+        inputs["positions"]
+    )
+
+    result["balance"] = (
+        inputs["balance"]
+    )
+
+    result["position_flat"] = (
+        inputs["positions"].get(
+            "position_flat"
+        )
+    )
+
+    result["positions_received"] = (
+        inputs["positions"].get(
+            "positions_received"
+        ) is True
+    )
+
+    result["open_position_count"] = (
+        inputs["positions"].get(
+            "open_position_count"
+        )
+    )
+
+    result["available_balance"] = (
+        inputs["balance"].get(
+            "available_balance",
+            inputs["balance"].get(
+                "available"
+            )
+        )
+    )
+
+    result["account_equity"] = (
+        inputs["balance"].get(
+            "account_equity",
+            inputs["balance"].get(
+                "equity"
+            )
+        )
+    )
+
+    return result
+
+
+# ============================================================
+# SCAN 108
+# SENSITIVE RESULT REDACTION
+#
+# REPORTING AND DIAGNOSTICS MUST
+# NOT EXPOSE AUTHENTICATION DATA.
+# ============================================================
+
+def scan_redact_result(value):
+
+    sensitive = {
+
+        "api_key",
+
+        "api_secret",
+
+        "secret_key",
+
+        "secret",
+
+        "passphrase",
+
+        "api_passphrase",
+
+        "telegram_bot_token",
+
+        "telegram_token",
+
+        "bot_token",
+
+        "access-key",
+
+        "access-sign",
+
+        "access-passphrase",
+
+        "authorization",
+
+        "weex_api_key",
+
+        "weex_api_secret",
+
+        "weex_api_passphrase",
+    }
+
+    if isinstance(value, dict):
+
+        cleaned = {}
+
+        for key, item in value.items():
+
+            name = str(key).lower()
+
+            if name in sensitive:
+
+                cleaned[key] = "[REDACTED]"
+
+            else:
+
+                cleaned[key] = (
+                    scan_redact_result(item)
+                )
+
+        return cleaned
+
+    if isinstance(value, list):
+
+        return [
+            scan_redact_result(item)
+            for item in value
+        ]
+
+    if isinstance(value, tuple):
+
+        return tuple(
+            scan_redact_result(item)
+            for item in value
+        )
+
+    return value
+
+
+# ============================================================
+# SCAN 109
+# SCAN OUTCOME CLASSIFICATION
+#
+# NO SIGNAL IS NOT FAILURE.
+# PAUSE IS NOT FAILURE.
+# EXISTING POSITION IS NOT FAILURE.
+#
+# MANAGEMENT FAILURE MUST NOT
+# BE MISREPRESENTED AS PASS.
+# ============================================================
+
+def scan_classify_outcome(
+    result
+):
+
+    management = result.get(
+        "management_success"
+    )
+
+    entry = result.get(
+        "entry_pipeline_success"
+    )
+
+    reporting = result.get(
+        "reporting_success"
+    )
+
+    if result.get(
+        "fatal_error"
+    ):
+
+        return "ERROR"
+
+    if (
+        management is True
+
+        and entry is True
+
+        and reporting is True
+
+        and not result.get(
+            "errors"
+        )
+    ):
+
+        return "PASS"
+
+    if (
+        management is False
+
+        and entry is False
+
+        and reporting is False
+    ):
+
+        return "ERROR"
+
+    return "PARTIAL"
+
+
+# ============================================================
+# SCAN 110
+# COMPONENT HEALTH SNAPSHOT
+# ============================================================
+
+def scan_component_health():
+
+    return {
+        "last_management_success":
+            SCAN_LAST_MANAGEMENT_SUCCESS,
+
+        "last_entry_success":
+            SCAN_LAST_ENTRY_SUCCESS,
+
+        "last_reporting_success":
+            SCAN_LAST_REPORTING_SUCCESS,
+
+        "last_completed_at":
+            SCAN_LAST_COMPLETED_AT,
+
+        "component_errors":
+            dict(
+                SCAN_LAST_COMPONENT_ERRORS
+            ),
+
+        "reporting_initialized":
+            SCAN_REPORTING_INITIALIZED,
+
+        "consecutive_errors":
+            SCAN_CONSECUTIVE_ERRORS,
+
+        "total_completed":
+            SCAN_TOTAL_COMPLETED,
+
+        "total_errors":
+            SCAN_TOTAL_ERRORS,
+
+        "total_partial":
+            SCAN_TOTAL_PARTIAL,
+    }
+
+
+# ============================================================
+# SCAN 111
+# SCAN COMPLETION ACCOUNTING
+# ============================================================
+
+def scan_account_completion(
+    status
+):
+
+    global SCAN_TOTAL_COMPLETED
+
+    global SCAN_TOTAL_ERRORS
+
+    global SCAN_TOTAL_PARTIAL
+
+    global SCAN_CONSECUTIVE_ERRORS
+
+    SCAN_TOTAL_COMPLETED += 1
+
+    if status == "ERROR":
+
+        SCAN_TOTAL_ERRORS += 1
+
+        SCAN_CONSECUTIVE_ERRORS += 1
+
+    elif status == "PARTIAL":
+
+        SCAN_TOTAL_PARTIAL += 1
+
+        SCAN_CONSECUTIVE_ERRORS = 0
+
+    else:
+
+        SCAN_CONSECUTIVE_ERRORS = 0
+
+    return {
+        "total_completed":
+            SCAN_TOTAL_COMPLETED,
+
+        "total_errors":
+            SCAN_TOTAL_ERRORS,
+
+        "total_partial":
+            SCAN_TOTAL_PARTIAL,
+
+        "consecutive_errors":
+            SCAN_CONSECUTIVE_ERRORS,
+    }
+
+
+# ============================================================
+# SCAN 112
+# FINAL SCAN DIAGNOSTICS
+#
+# ACTUAL ACCOUNT AND COMPONENT STATUS.
+# ============================================================
+
+def scan_final_report(
+    result
+):
+
+    scan_log(
+        "VERSION",
+        SCAN_VERSION
+    )
+
+    scan_log(
+        "NUMBER",
+        result.get("scan_number")
+    )
+
+    scan_log(
+        "BOT MODE",
+        result.get("bot_mode")
+    )
+
+    scan_log(
+        "ACTIVE MARKET SYMBOL",
+        result.get(
+            "active_market_symbol"
+        )
+    )
+
+    scan_log(
+        "ACTIVE ORDER SYMBOL",
+        result.get(
+            "active_order_symbol"
+        )
+    )
+
+    scan_log(
+        "ACCOUNT-WIDE OPEN POSITIONS",
+        result.get(
+            "open_position_count"
+        )
+    )
+
+    scan_log(
+        "POSITION FLAT",
+        result.get(
+            "position_flat"
+        )
+    )
+
+    scan_log(
+        "AVAILABLE BALANCE",
+        result.get(
+            "available_balance"
+        )
+    )
+
+    scan_log(
+        "MANAGEMENT SUCCESS",
+        result.get(
+            "management_success"
+        )
+    )
+
+    scan_log(
+        "ENTRY PIPELINE SUCCESS",
+        result.get(
+            "entry_pipeline_success"
+        )
+    )
+
+    scan_log(
+        "REPORTING SUCCESS",
+        result.get(
+            "reporting_success"
+        )
+    )
+
+    manual = result.get(
+        "manual_controller"
+    ) or {}
+
+    scan_log(
+        "MANUAL CONTROLLER",
+        manual.get(
+            "status",
+            "NOT_EXECUTED"
+        )
+    )
+
+    scan_log(
+        "COMPONENT ERROR COUNT",
+        len(
+            result.get(
+                "errors",
+                []
+            )
+        )
+    )
+
+    scan_log(
+        "FINAL STATUS",
+        result.get("status")
+    )
+
+    scan_log(
+        "EXCHANGE ENVIRONMENT",
+        result.get(
+            "execution_environment"
+        )
+    )
+
+    scan_log(
+        "CONTINUES",
+        result.get(
+            "scan_continues"
+        )
+    )
+
+    scan_log(
+        "ELAPSED SECONDS",
+        result.get(
+            "elapsed_seconds"
+        )
+    )
+
+
+# ============================================================
+# SCAN 113
+# FINALIZE CURRENT SCAN
+# ============================================================
+
+def scan_finalize(
+    result,
+    started
+):
+
+    global SCAN_LAST_RESULT
+
+    global SCAN_LAST_STATUS
+
+    global SCAN_LAST_COMPLETED_AT
+
+    global SCAN_LAST_DURATION
+
+    result["completed_at"] = (
+        scan_now_ms()
+    )
+
+    result["elapsed_seconds"] = (
+        round(
+            time.monotonic() - started,
+            4
+        )
+    )
+
+    result["scan_continues"] = (
+        not SCAN_STOP_EVENT.is_set()
+    )
+
+    result["status"] = (
+        scan_classify_outcome(
+            result
+        )
+    )
+
+    SCAN_LAST_STATUS = (
+        result["status"]
+    )
+
+    SCAN_LAST_COMPLETED_AT = (
+        result["completed_at"]
+    )
+
+    SCAN_LAST_DURATION = (
+        result["elapsed_seconds"]
+    )
+
+    result["completion_accounting"] = (
+        scan_account_completion(
+            result["status"]
+        )
+    )
+
+    result["component_health"] = (
+        scan_component_health()
+    )
+
+    result["application_uptime_seconds"] = (
+        scan_application_uptime()
+    )
+
+    public_result = (
+        scan_redact_result(
+            result
+        )
+    )
+
+    SCAN_LAST_RESULT = (
+        public_result
+    )
+
+    scan_final_report(
+        public_result
+    )
+
+    return public_result
+
+
+# ============================================================
+# SCAN 114
+# COMPLETE SINGLE SCAN
+#
+# ONE ACCOUNT CONTEXT
+# ONE COORDINATED EXECUTION SEQUENCE
+# ONE FINAL RESULT
+#
+# NO RECURSIVE SCAN CALL.
+# ============================================================
+
+def scan_one_cycle():
+
+    global SCAN_NUMBER
+
+    with SCAN_LOCK:
+
+        started = time.monotonic()
+
+        SCAN_NUMBER += 1
+
+        result = scan_base_result(
+            SCAN_NUMBER
+        )
+
+        inputs = None
+
+        try:
+
+            # --------------------------------
+            # CURRENT RENDER CONFIGURATION
+            # --------------------------------
+
+            config = (
+                scan_refresh_configuration()
+            )
+
+            result["bot_mode"] = (
+                scan_bot_mode(config)
+            )
+
+            # --------------------------------
+            # ACCOUNT / SYMBOL / MARKET DATA
+            # --------------------------------
+
+            inputs = scan_prepare_inputs(
+                config
+            )
+
+            scan_publish_inputs(
+                result,
+                inputs
+            )
+
+            scan_account_report(
+                inputs["context"],
+                inputs["account"]
+            )
+
+            scan_market_report(
+                inputs["market_data"]
+            )
+
+            # --------------------------------
+            # ENSURE REPORTING WORKER EXISTS
+            # --------------------------------
+
+            reporting_start = (
+                scan_run_component(
+                    "REPORTING_START",
+                    scan_ensure_reporting,
+                    inputs
+                )
+            )
+
+            scan_register_component(
+                result,
+                "REPORTING_START",
+                reporting_start
+            )
+
+            # --------------------------------
+            # EXISTING POSITION MANAGEMENT
+            # MANUAL CONTROLLER
+            # NEW ENTRY
+            # --------------------------------
+
+            trading_component = (
+                scan_run_component(
+                    "TRADING_SEQUENCE",
+                    scan_execute_complete_sequence,
+                    inputs,
+                    result
+                )
+            )
+
+            trading = (
+                scan_register_component(
+                    result,
+                    "TRADING_SEQUENCE",
+                    trading_component
+                )
+            )
+
+            if trading is not None:
+
+                result["trading"] = (
+                    trading
+                )
+
+                scan_execution_report(
+                    result,
+                    trading
+                )
+
+            else:
+
+                if result[
+                    "management_success"
+                ] is None:
+
+                    result[
+                        "management_success"
+                    ] = False
+
+                if result[
+                    "entry_pipeline_success"
+                ] is None:
+
+                    result[
+                        "entry_pipeline_success"
+                    ] = False
+
+            # --------------------------------
+            # FINAL ACCOUNT STATE
+            # --------------------------------
+
+            scan_publish_final_account(
+                inputs,
+                result
+            )
+
+        except Exception as exc:
+
+            error = scan_component_error(
+                "SCAN_CYCLE",
+                exc
+            )
+
+            result["fatal_error"] = (
+                error["error"]
+            )
+
+            result["errors"].append(
+                error
+            )
+
+        finally:
+
+            # --------------------------------
+            # REPORTING IS ATTEMPTED EVEN
+            # WHEN TRADING SEQUENCE FAILED.
+            # --------------------------------
+
+            if inputs is not None:
+
+                reporting_component = (
+                    scan_run_component(
+                        "REPORTING_SEQUENCE",
+                        scan_publish_reporting,
+                        inputs,
+                        result
+                    )
+                )
+
+                reporting = (
+                    scan_register_component(
+                        result,
+                        "REPORTING_SEQUENCE",
+                        reporting_component
+                    )
+                )
+
+                if reporting is None:
+
+                    result[
+                        "reporting_success"
+                    ] = False
+
+                else:
+
+                    result["reporting"] = (
+                        reporting
+                    )
+
+            else:
+
+                result["reporting"] = (
+                    scan_reporting_failure_state()
+                )
+
+        return scan_finalize(
+            result,
+            started
+        )
+
+
+# ============================================================
+# SCAN 115
+# LAST SCAN RESULT ACCESS
+#
+# DOES NOT TRIGGER ANOTHER SCAN.
+# DOES NOT SUBMIT ORDERS.
+# ============================================================
+
+def scan_last_result():
+
+    with SCAN_LOCK:
+
+        if SCAN_LAST_RESULT is None:
+
+            return None
+
+        return copy.deepcopy(
+            SCAN_LAST_RESULT
+        )
+
+
+# ============================================================
+# SCAN 116
+# CONTINUOUS SCAN STATUS
+# ============================================================
+
+def scan_status():
+
+    return {
+        "version":
+            SCAN_VERSION,
+
+        "application_started":
+            SCAN_APPLICATION_STARTED,
+
+        "loop_running":
+            SCAN_LOOP_RUNNING,
+
+        "scan_number":
+            SCAN_NUMBER,
+
+        "last_status":
+            SCAN_LAST_STATUS,
+
+        "last_completed_at":
+            SCAN_LAST_COMPLETED_AT,
+
+        "last_duration":
+            SCAN_LAST_DURATION,
+
+        "uptime_seconds":
+            scan_application_uptime(),
+
+        "reporting_initialized":
+            SCAN_REPORTING_INITIALIZED,
+
+        "manual_controller_registered":
+            callable(
+                SCAN_MANUAL_CONTROLLER
+            ),
+
+        "stop_requested":
+            SCAN_STOP_EVENT.is_set(),
+
+        "shutdown_reason":
+            SCAN_SHUTDOWN_REASON,
+
+        "health":
+            scan_component_health(),
+    }
+
+
+# ============================================================
+# SCAN 117
+# CURRENT LOOP INTERVAL
+#
+# READ EXISTING RENDER SETTING.
+# NO EXTRA COOLDOWN.
+# NO STRATEGY COOLDOWN DUPLICATION.
+# ============================================================
+
+def scan_current_interval(
+    last_result=None
+):
+
+    config = {}
+
+    if isinstance(
+        last_result,
+        dict
+    ):
+
+        configuration = (
+            last_result.get(
+                "configuration"
+            ) or {}
+        )
+
+        config = {
+            "scan": {
+                "interval_seconds":
+                    configuration.get(
+                        "scan_interval_seconds",
+                        3
+                    )
+            }
+        }
+
+    return scan_interval(
+        config
+    )
+
+
+# ============================================================
+# SCAN 118
+# CONTINUOUS LOOP WAIT
+#
+# ACCOUNT FOR TIME ALREADY SPENT
+# EXECUTING THE CURRENT SCAN.
+#
+# DO NOT ADD ANOTHER FULL INTERVAL
+# WHEN SCAN DURATION EXCEEDS IT.
+# ============================================================
+
+def scan_wait_next_cycle(
+    cycle_started,
+    interval
+):
+
+    elapsed = (
+        time.monotonic()
+        - cycle_started
+    )
+
+    remaining = max(
+        0.0,
+        interval - elapsed
+    )
+
+    if remaining > 0:
+
+        SCAN_STOP_EVENT.wait(
+            remaining
+        )
+
+    return {
+        "interval_seconds":
+            interval,
+
+        "elapsed_seconds":
+            elapsed,
+
+        "wait_seconds":
+            remaining,
+    }
+
+
+# ============================================================
+# SCAN 119
+# REQUEST CONTROLLED SHUTDOWN
+#
+# DO NOT CLOSE EXCHANGE POSITIONS
+# AUTOMATICALLY ON PROCESS EXIT.
+# ============================================================
+
+def scan_request_stop(
+    reason="STOP_REQUESTED"
+):
+
+    global SCAN_SHUTDOWN_REASON
+
+    SCAN_SHUTDOWN_REASON = (
+        str(reason)
+    )
+
+    SCAN_STOP_EVENT.set()
+
+    return {
+        "status": "STOP_REQUESTED",
+        "reason":
+            SCAN_SHUTDOWN_REASON,
+    }
+
+
+# ============================================================
+# SCAN 120
+# OPERATING SYSTEM SIGNAL HANDLER
+#
+# ALLOW RENDER PROCESS SHUTDOWN.
+#
+# NO EXCHANGE ORDER SUBMISSION
+# FROM SIGNAL HANDLER.
+# ============================================================
+
+def scan_signal_handler(
+    signum,
+    frame
+):
+
+    scan_request_stop(
+        "SYSTEM_SIGNAL_"
+        + str(signum)
+    )
+
+
+# ============================================================
+# SCAN 121
+# INSTALL SHUTDOWN HANDLERS
+# ============================================================
+
+def scan_install_signal_handlers():
+
+    if threading.current_thread() is not (
+        threading.main_thread()
+    ):
+
+        return {
+            "status": "NOT_MAIN_THREAD",
+        }
+
+    signal.signal(
+        signal.SIGTERM,
+        scan_signal_handler
+    )
+
+    signal.signal(
+        signal.SIGINT,
+        scan_signal_handler
+    )
+
+    return {
+        "status": "INSTALLED",
+    }
+
+
+# ============================================================
+# SCAN 122
+# STOP REPORTING WORKER
+#
+# ONLY ON APPLICATION SHUTDOWN.
+#
+# NOT ON ORDINARY SCAN FAILURE.
+# ============================================================
+
+def scan_shutdown_reporting():
+
+    global SCAN_REPORTING_INITIALIZED
+
+    try:
+
+        value = unit15_stop_worker(
+            timeout=2
+        )
+
+        SCAN_REPORTING_INITIALIZED = (
+            False
+        )
+
+        return {
+            "status": "STOP_REQUESTED",
+            "result": value,
+        }
+
+    except Exception as exc:
+
+        return scan_component_error(
+            "REPORTING_SHUTDOWN",
+            exc
+        )
+
+
+# ============================================================
+# SCAN 123
+# APPLICATION SHUTDOWN
+#
+# NO HISTORY DELETION.
+# NO POSITION CLOSURE.
+# NO RESET OF PENDING TRANSACTIONS.
+# ============================================================
+
+def scan_shutdown_application():
+
+    global SCAN_APPLICATION_STARTED
+
+    global SCAN_LOOP_RUNNING
+
+    reporting = (
+        scan_shutdown_reporting()
+    )
+
+    SCAN_LOOP_RUNNING = False
+
+    SCAN_APPLICATION_STARTED = False
+
+    scan_log(
+        "APPLICATION SHUTDOWN",
+        SCAN_SHUTDOWN_REASON
+    )
+
+    scan_log(
+        "TOTAL COMPLETED",
+        SCAN_TOTAL_COMPLETED
+    )
+
+    scan_log(
+        "TOTAL ERRORS",
+        SCAN_TOTAL_ERRORS
+    )
+
+    scan_log(
+        "TOTAL PARTIAL",
+        SCAN_TOTAL_PARTIAL
+    )
+
+    scan_log(
+        "EXECUTION HISTORY PRESERVED",
+        True
+    )
+
+    return {
+        "status": "STOPPED",
+
+        "reason":
+            SCAN_SHUTDOWN_REASON,
+
+        "reporting":
+            reporting,
+
+        "total_completed":
+            SCAN_TOTAL_COMPLETED,
+    }
+
+
+# ============================================================
+# SCAN 124
+# CONTINUOUS SCAN SUPERVISOR
+#
+# NO AUTOMATIC RECURSION.
+# NO DUPLICATE LOOP.
+#
+# ORDINARY COMPONENT ERRORS DO NOT
+# TERMINATE CONTINUOUS EXECUTION.
+# ============================================================
+
+def scan_forever():
+
+    global SCAN_LOOP_RUNNING
+
+    with SCAN_LOCK:
+
+        if SCAN_LOOP_RUNNING:
+
+            return {
+                "status":
+                    "ALREADY_RUNNING",
+            }
+
+        SCAN_LOOP_RUNNING = True
+
+    try:
+
+        scan_initialize_application()
+
+        scan_install_signal_handlers()
+
+        scan_log(
+            "CONTINUOUS LOOP",
+            "STARTED"
+        )
+
+        while not SCAN_STOP_EVENT.is_set():
+
+            cycle_started = (
+                time.monotonic()
+            )
+
+            result = None
+
+            try:
+
+                result = scan_one_cycle()
+
+            except Exception as exc:
+
+                scan_component_error(
+                    "CONTINUOUS_SUPERVISOR",
+                    exc
+                )
+
+            if SCAN_STOP_EVENT.is_set():
+
+                break
+
+            interval = (
+                scan_current_interval(
+                    result
+                )
+            )
+
+            scan_wait_next_cycle(
+                cycle_started,
+                interval
+            )
+
+    except KeyboardInterrupt:
+
+        scan_request_stop(
+            "KEYBOARD_INTERRUPT"
+        )
+
+    finally:
+
+        scan_shutdown_application()
+
+    return {
+        "status": "STOPPED",
+
+        "reason":
+            SCAN_SHUTDOWN_REASON,
+    }
+
+
+# ============================================================
+# SCAN 125
+# OPTIONAL INTERFACE DIAGNOSTICS
+#
+# DIAGNOSTIC ONLY.
+#
+# NOT CALLED AS A STARTUP GATE.
+# DOES NOT PREVENT ORDER EXECUTION.
+# ============================================================
+
+def scan_interface_diagnostics():
+
+    names = (
+
+        "fresh_reconstruction_unit_2",
+
+        "fresh_reconstruction_unit_3",
+
+        "fresh_reconstruction_unit_4",
+
+        "fresh_reconstruction_unit_5",
+
+        "fresh_reconstruction_unit_6",
+
+        "fresh_reconstruction_unit_7",
+
+        "fresh_reconstruction_unit_8",
+
+        "fresh_reconstruction_unit_9",
+
+        "fresh_reconstruction_unit_10",
+
+        "fresh_reconstruction_unit_11",
+
+        "fresh_reconstruction_unit_12",
+
+        "fresh_reconstruction_unit_13",
+
+        "fresh_reconstruction_unit_14",
+
+        "fresh_reconstruction_unit_15",
+
+        "unit15_start_worker",
+
+        "unit15_stop_worker",
+
+        "fresh_unit_15_hybrid_adapter",
+
+        "unit_8_account_context",
+
+        "unit_8_account_positions",
+
+        "unit_8_account_balance",
+
+        "unit_8_symbol_switch",
+
+        "unit_8_apply_symbol_state",
+
+        "unit_8_market_from_order_symbol",
+
+        "unit_8_contract_specifications",
+
+        "unit_4_market_atr",
+
+        "unit_12_pending_transactions",
+
+        "unit_13_active_lots",
+
+        "unit_13_pending_orders",
+
+        "unit_13_protection_handover",
+
+        "unit_13_import_management_handovers",
+
+        "unit_14_pending_orders",
+    )
+
+    available = {}
+
+    missing = []
+
+    namespace = globals()
+
+    for name in names:
+
+        exists = callable(
+            namespace.get(name)
+        )
+
+        available[name] = exists
+
+        if not exists:
+
+            missing.append(name)
+
+    return {
+        "version": SCAN_VERSION,
+
+        "interfaces":
+            available,
+
+        "missing":
+            missing,
+
+        "available_count":
+            sum(
+                bool(value)
+                for value in available.values()
+            ),
+
+        "total":
+            len(names),
+
+        "all_available":
+            not missing,
+
+        "execution_gate":
+            False,
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# SCAN 126
+# OPTIONAL PART 3 LOCAL TEST
+#
+# NO EXCHANGE REQUESTS.
+# NO ORDER SUBMISSION.
+# NO DATABASE DELETION.
+# ============================================================
+
+def scan_part3_local_test():
+
+    passed_result = {
+        "management_success": True,
+        "entry_pipeline_success": True,
+        "reporting_success": True,
+        "errors": [],
+    }
+
+    partial_result = {
+        **passed_result,
+        "reporting_success": False,
+    }
+
+    failed_result = {
+        "fatal_error": "TEST_ERROR",
+    }
+
+    manual_close = {
+        "command": "CLOSE_ALL",
+        "exchange_write": True,
+    }
+
+    manual_inspect = {
+        "command": "INSPECT",
+        "exchange_write": False,
+    }
+
+    sensitive = {
+        "api_key": "TEST_KEY",
+        "api_secret": "TEST_SECRET",
+        "account_id": "TEST_ACCOUNT",
+
+        "nested": {
+            "passphrase": "TEST_PHRASE",
+        },
+    }
+
+    cleaned = scan_redact_result(
+        sensitive
+    )
+
+    tests = {
+
+        "SUCCESS_CLASSIFICATION":
+            scan_classify_outcome(
+                passed_result
+            ) == "PASS",
+
+        "PARTIAL_CLASSIFICATION":
+            scan_classify_outcome(
+                partial_result
+            ) == "PARTIAL",
+
+        "ERROR_CLASSIFICATION":
+            scan_classify_outcome(
+                failed_result
+            ) == "ERROR",
+
+        "MANUAL_CLOSE_CONFLICT":
+            scan_manual_entry_conflict(
+                manual_close
+            ),
+
+        "INSPECTION_NOT_ENTRY_CONFLICT":
+            not scan_manual_entry_conflict(
+                manual_inspect
+            ),
+
+        "API_KEY_REDACTED":
+            cleaned["api_key"]
+            == "[REDACTED]",
+
+        "API_SECRET_REDACTED":
+            cleaned["api_secret"]
+            == "[REDACTED]",
+
+        "NESTED_SECRET_REDACTED":
+            cleaned["nested"]["passphrase"]
+            == "[REDACTED]",
+
+        "ACCOUNT_ID_PRESERVED":
+            cleaned["account_id"]
+            == "TEST_ACCOUNT",
+
+        "REPORTING_FAILURE_NOT_FATAL":
+            scan_classify_outcome(
+                partial_result
+            ) != "ERROR",
+
+        "MANUAL_OFF_CONTINUES":
+            scan_manual_idle()[
+                "scan_continues"
+            ] is True,
+    }
+
+    return {
+        "version":
+            SCAN_VERSION,
+
+        "tests":
+            tests,
+
+        "passed":
+            sum(
+                bool(value)
+                for value in tests.values()
+            ),
+
+        "total":
+            len(tests),
+
+        "all_pass":
+            all(
+                tests.values()
+            ),
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# SCAN 127
+# COMPLETE OPTIONAL LOCAL TEST
+#
+# PARTS 1, 2 AND 3.
+#
+# NEVER USED TO BLOCK STARTUP.
+# ============================================================
+
+def scan_local_test():
+
+    part1 = scan_part1_local_test()
+
+    part2 = scan_part2_local_test()
+
+    part3 = scan_part3_local_test()
+
+    parts = (
+        part1,
+        part2,
+        part3
+    )
+
+    passed = sum(
+        part["passed"]
+        for part in parts
+    )
+
+    total = sum(
+        part["total"]
+        for part in parts
+    )
+
+    return {
+        "version":
+            SCAN_VERSION,
+
+        "part_1":
+            part1,
+
+        "part_2":
+            part2,
+
+        "part_3":
+            part3,
+
+        "passed":
+            passed,
+
+        "total":
+            total,
+
+        "all_pass":
+            passed == total,
+
+        "execution_gate":
+            False,
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# SCAN 128
+# SINGLE APPLICATION ENTRY FUNCTION
+#
+# MANUAL CONTROLLER MAY REGISTER
+# BEFORE APPLICATION STARTUP.
+# ============================================================
+
+def scan_main():
+
+    return scan_forever()
+
+
+# ============================================================
+# END COMPLETE CONTINUOUS SCAN V10
+# PART 3 OF 3
+#
+# ALL CONTINUOUS SCAN FUNCTIONS
+# NOW DEFINED.
+#
+# APPLICATION STARTUP CALL MUST
+# APPEAR AFTER MANUAL CONTROLLER
+# DEFINITIONS AT THE END OF MAIN.PY.
+#
+# ZERO INDENTATION
+# ============================================================
