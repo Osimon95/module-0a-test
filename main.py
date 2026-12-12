@@ -81847,3 +81847,3014 @@ def dpc_part2_local_test():
 # ============================================================
 
 
+# ============================================================
+# COMPLETE WEEX MANUAL DEMO CONTROLLER V4
+# PART 3 OF 3
+#
+# MANUAL COMMAND CONTROLLER
+# INDEPENDENT POSITION REGISTRATION
+# PERSISTENT CLOSE ATTRIBUTION
+# UNIT 13 MANAGEMENT HANDOVER
+# UNIT 14 COORDINATION
+# UNIT 15 REPORTING HANDOVER
+# CONTINUOUS SCAN INTEGRATION
+#
+# ZERO INDENTATION
+# ============================================================
+
+
+DPC_INITIALIZED = False
+
+DPC_LAST_INSPECTION = None
+
+DPC_LAST_COMMAND_SIGNATURE = None
+
+
+# ============================================================
+# DPC 58
+# ADDITIONAL PERSISTENT INTEGRATION TABLES
+# ============================================================
+
+def dpc_initialize_integration():
+
+    db = dpc_db()
+
+    try:
+
+        db.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS
+                dpc_close_allocations (
+
+                allocation_id TEXT PRIMARY KEY,
+
+                handover_id TEXT NOT NULL,
+
+                account_id TEXT NOT NULL,
+
+                lot_id TEXT NOT NULL,
+
+                quantity TEXT NOT NULL,
+
+                execution_price TEXT,
+
+                delivered INTEGER
+                    NOT NULL DEFAULT 0,
+
+                created_at REAL NOT NULL,
+
+                delivered_at REAL
+
+            );
+
+            CREATE TABLE IF NOT EXISTS
+                dpc_integration_state (
+
+                state_key TEXT PRIMARY KEY,
+
+                state_value TEXT,
+
+                updated_at REAL NOT NULL
+
+            );
+
+            CREATE TABLE IF NOT EXISTS
+                dpc_notifications (
+
+                notification_id TEXT PRIMARY KEY,
+
+                account_id TEXT NOT NULL,
+
+                message TEXT NOT NULL,
+
+                status TEXT NOT NULL,
+
+                created_at REAL NOT NULL,
+
+                updated_at REAL NOT NULL
+
+            );
+            """
+        )
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# DPC 59
+# PERSISTENT INTEGRATION STATE
+# ============================================================
+
+def dpc_state_get(key, default=None):
+
+    db = dpc_db()
+
+    try:
+
+        row = db.execute(
+            """
+            SELECT state_value
+
+            FROM dpc_integration_state
+
+            WHERE state_key = ?
+            """,
+            (key,)
+        ).fetchone()
+
+        if row is None:
+
+            return default
+
+        return json.loads(
+            row["state_value"]
+        )
+
+    finally:
+
+        db.close()
+
+
+def dpc_state_set(key, value):
+
+    db = dpc_db()
+
+    try:
+
+        db.execute(
+            """
+            INSERT INTO dpc_integration_state (
+
+                state_key,
+
+                state_value,
+
+                updated_at
+
+            )
+
+            VALUES (?, ?, ?)
+
+            ON CONFLICT(state_key)
+
+            DO UPDATE SET
+
+                state_value =
+                    excluded.state_value,
+
+                updated_at =
+                    excluded.updated_at
+            """,
+            (
+                key,
+
+                dpc_json(value),
+
+                dpc_now()
+            )
+        )
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# DPC 60
+# INITIALIZATION
+#
+# NO HISTORY DELETION.
+# NO EXCHANGE ORDER SUBMISSION.
+# NO ADDITIONAL WORKER THREAD.
+# ============================================================
+
+def dpc_initialize():
+
+    global DPC_INITIALIZED
+
+    with DPC_LOCK:
+
+        if DPC_INITIALIZED:
+
+            return True
+
+        db = dpc_db()
+
+        db.close()
+
+        dpc_initialize_integration()
+
+        DPC_INITIALIZED = True
+
+        dpc_log(
+            "INITIALIZED",
+            True
+        )
+
+        dpc_log(
+            "VERSION",
+            DPC_VERSION
+        )
+
+        dpc_log(
+            "SQLITE",
+            DPC_DB_PATH
+        )
+
+        return True
+
+
+# ============================================================
+# DPC 61
+# MANUAL COMMAND ACTIVATION
+#
+# BOT_MODE IS NOT AN ACTIVATION CONDITION.
+# ============================================================
+
+def dpc_activation(settings, context):
+
+    command = settings["command"]
+
+    if context.get(
+        "execution_environment"
+    ) != "DEMO":
+
+        return {
+
+            "enabled": False,
+
+            "status":
+                "DEMO_ENVIRONMENT_REQUIRED",
+        }
+
+    if command == "OFF":
+
+        return {
+
+            "enabled": False,
+
+            "status": "OFF",
+        }
+
+    if command not in DPC_COMMANDS:
+
+        return {
+
+            "enabled": False,
+
+            "status":
+                "UNKNOWN_COMMAND",
+        }
+
+    if command in (
+        "INSPECT",
+        "STATUS"
+    ):
+
+        return {
+
+            "enabled": True,
+
+            "read_only": True,
+
+            "status": "READY",
+        }
+
+    if not settings["armed"]:
+
+        return {
+
+            "enabled": False,
+
+            "status": "NOT_ARMED",
+        }
+
+    if not settings["command_id"]:
+
+        return {
+
+            "enabled": False,
+
+            "status":
+                "COMMAND_ID_REQUIRED",
+        }
+
+    return {
+
+        "enabled": True,
+
+        "read_only": False,
+
+        "status": "READY",
+    }
+
+
+# ============================================================
+# DPC 62
+# EXISTING COMMAND SELECTION
+#
+# DO NOT RECALCULATE AN ALREADY
+# CLAIMED COMMAND TARGET.
+# ============================================================
+
+def dpc_existing_command(
+    context,
+    settings,
+    direction
+):
+
+    command_key = dpc_command_key(
+        context,
+        settings["command_id"],
+        direction
+    )
+
+    return dpc_get_command(
+        command_key
+    )
+
+
+# ============================================================
+# DPC 63
+# MANUAL COMMAND REGISTRATION
+# ============================================================
+
+def dpc_register_current_commands(
+    config,
+    context,
+    settings,
+    symbols,
+    position_snapshot,
+    market_data,
+    contracts
+):
+
+    commands = []
+
+    for direction in dpc_command_directions(
+        settings["command"]
+    ):
+
+        existing = dpc_existing_command(
+            context,
+            settings,
+            direction
+        )
+
+        if existing is not None:
+
+            commands.append(existing)
+
+            continue
+
+        plan = dpc_plan(
+            config,
+            context,
+            settings,
+            symbols,
+            direction,
+            position_snapshot,
+            market_data,
+            contracts
+        )
+
+        claimed = dpc_claim_command(
+            context,
+            settings,
+            plan
+        )
+
+        commands.append(
+            claimed["command"]
+        )
+
+    return commands
+
+
+# ============================================================
+# DPC 64
+# CURRENT MANUAL COMMAND MATCH
+#
+# A PREVIOUSLY CLAIMED COMMAND
+# MUST NOT SUBMIT NEW ORDERS
+# AFTER THE OPERATOR DISARMS IT.
+#
+# PREVIOUS SUBMISSIONS STILL RECONCILE.
+# ============================================================
+
+def dpc_command_is_current(
+    command,
+    settings
+):
+
+    return bool(
+
+        settings["armed"]
+
+        and command["command_id"]
+            == settings["command_id"]
+
+        and command["command"]
+            == settings["command"]
+    )
+
+
+# ============================================================
+# DPC 65
+# PERSISTENT COMMAND HISTORY
+# ============================================================
+
+def dpc_recent_commands(
+    account_id,
+    limit=20
+):
+
+    db = dpc_db()
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT *
+
+            FROM dpc_commands
+
+            WHERE account_id = ?
+
+            ORDER BY created_at DESC
+
+            LIMIT ?
+            """,
+            (
+                account_id,
+                int(limit)
+            )
+        ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# DPC 66
+# MANUAL OPEN COMMAND IDENTITIES
+# ============================================================
+
+def dpc_pending_open_commands(account_id):
+
+    handovers = dpc_pending_handovers(
+        account_id,
+        "MANUAL_OPEN_FILL"
+    )
+
+    return list(
+        dict.fromkeys(
+
+            item["command_key"]
+
+            for item in handovers
+        )
+    )
+
+
+# ============================================================
+# DPC 67
+# UNIT 13 MANUAL OPEN RECEIVER
+#
+# ONE MANUAL COMMAND
+# ONE INDEPENDENT ORIGINAL LOT.
+#
+# CONFIRMED CUMULATIVE QUANTITY.
+# ACTUAL WEIGHTED ENTRY PRICE.
+# ============================================================
+
+def dpc_register_manual_lot(
+    config,
+    context,
+    command_key,
+    contracts
+):
+
+    handover = dpc_prepare_open_handover(
+        context,
+        command_key
+    )
+
+    if handover is None:
+
+        return {
+
+            "applied": False,
+
+            "status":
+                "FILL_DETAILS_INCOMPLETE",
+        }
+
+    contract = contracts.get(
+        handover["market_symbol"]
+    )
+
+    lot_id = handover["lot_id"]
+
+    existing = unit_13_get_lot(
+        lot_id
+    )
+
+    if existing is not None:
+
+        if existing["account_id"] != (
+            context["account_id"]
+        ):
+
+            raise RuntimeError(
+                "MANUAL_LOT_ACCOUNT_CONFLICT"
+            )
+
+    unit_13_register_lot(
+        config,
+        handover,
+        contract
+    )
+
+    persisted = unit_13_get_lot(
+        lot_id
+    )
+
+    if persisted is None:
+
+        return {
+
+            "applied": False,
+
+            "status":
+                "LOT_NOT_PERSISTED",
+        }
+
+    actual = dpc_decimal(
+        persisted["original_quantity"]
+    )
+
+    expected = dpc_decimal(
+        handover[
+            "cumulative_filled_quantity"
+        ]
+    )
+
+    if actual != expected:
+
+        return {
+
+            "applied": False,
+
+            "status":
+                "LOT_QUANTITY_MISMATCH",
+
+            "expected_quantity":
+                expected,
+
+            "persisted_quantity":
+                actual,
+        }
+
+    return {
+
+        "applied": True,
+
+        "lot_id": lot_id,
+
+        "confirmed_quantity":
+            actual,
+
+        "average_entry_price":
+            persisted["entry_price"],
+
+        "status":
+            "REGISTERED",
+    }
+
+
+# ============================================================
+# DPC 68
+# DELIVER CONFIRMED MANUAL OPEN FILLS
+#
+# NO REPEATED LOT ADDITION.
+# NO DUPLICATE E0 REGISTRATION.
+# ============================================================
+
+def dpc_deliver_open_handovers(
+    config,
+    context,
+    contracts
+):
+
+    results = []
+
+    errors = []
+
+    commands = dpc_pending_open_commands(
+        context["account_id"]
+    )
+
+    for command_key in commands:
+
+        try:
+
+            pending = [
+
+                item
+
+                for item in dpc_pending_handovers(
+                    context["account_id"],
+                    "MANUAL_OPEN_FILL"
+                )
+
+                if item["command_key"]
+                    == command_key
+            ]
+
+            result = dpc_register_manual_lot(
+                config,
+                context,
+                command_key,
+                contracts
+            )
+
+            if result.get("applied"):
+
+                for item in pending:
+
+                    dpc_mark_handover_delivered(
+                        item["handover_id"]
+                    )
+
+            results.append(result)
+
+        except Exception as exc:
+
+            errors.append({
+
+                "command_key":
+                    command_key,
+
+                "error":
+                    str(exc),
+            })
+
+    return {
+
+        "results": results,
+
+        "errors": errors,
+
+        "pending": len(
+            dpc_pending_handovers(
+                context["account_id"],
+                "MANUAL_OPEN_FILL"
+            )
+        ),
+    }
+
+
+# ============================================================
+# DPC 69
+# INDEPENDENT OWNED LOT SELECTION
+#
+# SELECT BY:
+#
+# ACCOUNT
+# ORDER SYMBOL
+# DIRECTION
+#
+# NEVER COMBINE LONG AND SHORT.
+# ============================================================
+
+def dpc_owned_lots(
+    context,
+    order_symbol,
+    direction
+):
+
+    lots = unit_13_active_lots(
+        context["account_id"]
+    )
+
+    selected = []
+
+    for lot in lots:
+
+        if lot["account_id"] != (
+            context["account_id"]
+        ):
+
+            continue
+
+        if lot["order_symbol"] != order_symbol:
+
+            continue
+
+        if lot["direction"] != direction:
+
+            continue
+
+        remaining = dpc_decimal(
+            lot["remaining_quantity"]
+        )
+
+        if remaining <= 0:
+
+            continue
+
+        selected.append({
+
+            **lot,
+
+            "remaining_quantity":
+                remaining,
+        })
+
+    return sorted(
+
+        selected,
+
+        key=lambda lot: (
+
+            lot.get("created_at", 0),
+
+            lot["lot_id"]
+        )
+    )
+
+
+# ============================================================
+# DPC 70
+# CLOSE ALLOCATION IDENTITY
+# ============================================================
+
+def dpc_close_allocation_id(
+    handover_id,
+    lot_id
+):
+
+    identity = (
+
+        handover_id
+
+        + ":"
+
+        + lot_id
+    )
+
+    return (
+
+        "DPCA-"
+
+        + hashlib.sha256(
+            identity.encode()
+        ).hexdigest()[:32]
+    )
+
+
+# ============================================================
+# DPC 71
+# PERSISTED CLOSE ALLOCATION RETRIEVAL
+# ============================================================
+
+def dpc_close_allocations(
+    handover_id
+):
+
+    db = dpc_db()
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT *
+
+            FROM dpc_close_allocations
+
+            WHERE handover_id = ?
+
+            ORDER BY created_at
+            """,
+            (handover_id,)
+        ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# DPC 72
+# MANUAL CLOSE OWNERSHIP PLAN
+#
+# OLDEST OWNED LOT FIRST.
+#
+# UNATTRIBUTED PHYSICAL QUANTITY
+# IS REPORTED SEPARATELY.
+#
+# DO NOT FABRICATE OWNERSHIP.
+# ============================================================
+
+def dpc_plan_close_allocations(
+    context,
+    handover
+):
+
+    payload = handover["payload"]
+
+    quantity = dpc_decimal(
+        payload["quantity"]
+    )
+
+    remaining = quantity
+
+    allocations = []
+
+    lots = dpc_owned_lots(
+        context,
+        payload["order_symbol"],
+        payload["direction"]
+    )
+
+    for lot in lots:
+
+        if remaining <= 0:
+
+            break
+
+        owned = dpc_decimal(
+            lot["remaining_quantity"]
+        )
+
+        allocated = min(
+            remaining,
+            owned
+        )
+
+        if allocated <= 0:
+
+            continue
+
+        allocations.append({
+
+            "allocation_id":
+                dpc_close_allocation_id(
+                    handover["handover_id"],
+                    lot["lot_id"]
+                ),
+
+            "handover_id":
+                handover["handover_id"],
+
+            "account_id":
+                context["account_id"],
+
+            "lot_id":
+                lot["lot_id"],
+
+            "quantity":
+                allocated,
+
+            "execution_price":
+                payload.get(
+                    "execution_price"
+                ),
+        })
+
+        remaining -= allocated
+
+    return {
+
+        "requested_quantity":
+            quantity,
+
+        "allocated_quantity":
+            quantity - remaining,
+
+        "unattributed_quantity":
+            remaining,
+
+        "allocations":
+            allocations,
+    }
+
+
+# ============================================================
+# DPC 73
+# PERSIST CLOSE ALLOCATION PLAN
+#
+# PLAN MUST SURVIVE RESTART.
+#
+# DO NOT REALLOCATE A PREVIOUSLY
+# PERSISTED MANUAL CLOSE.
+# ============================================================
+
+def dpc_persist_close_plan(
+    context,
+    handover,
+    plan
+):
+
+    db = dpc_db()
+
+    try:
+
+        db.execute(
+            "BEGIN IMMEDIATE"
+        )
+
+        state_key = (
+
+            "CLOSE_PLAN:"
+
+            + handover["handover_id"]
+        )
+
+        existing = db.execute(
+            """
+            SELECT state_value
+
+            FROM dpc_integration_state
+
+            WHERE state_key = ?
+            """,
+            (state_key,)
+        ).fetchone()
+
+        if existing is not None:
+
+            db.commit()
+
+            return json.loads(
+                existing["state_value"]
+            )
+
+        for allocation in plan["allocations"]:
+
+            db.execute(
+                """
+                INSERT INTO dpc_close_allocations (
+
+                    allocation_id,
+
+                    handover_id,
+
+                    account_id,
+
+                    lot_id,
+
+                    quantity,
+
+                    execution_price,
+
+                    created_at
+
+                )
+
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    allocation["allocation_id"],
+
+                    allocation["handover_id"],
+
+                    allocation["account_id"],
+
+                    allocation["lot_id"],
+
+                    dpc_amount(
+                        allocation["quantity"]
+                    ),
+
+                    allocation[
+                        "execution_price"
+                    ],
+
+                    dpc_now()
+                )
+            )
+
+        db.execute(
+            """
+            INSERT INTO dpc_integration_state (
+
+                state_key,
+
+                state_value,
+
+                updated_at
+
+            )
+
+            VALUES (?, ?, ?)
+            """,
+            (
+                state_key,
+
+                dpc_json(plan),
+
+                dpc_now()
+            )
+        )
+
+        db.commit()
+
+        return plan
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# DPC 74
+# UNIT 13 MOVEMENT PERSISTENCE CHECK
+#
+# CHECK THE ACTUAL MOVEMENT ID.
+#
+# DO NOT ASSUME SUCCESS FROM
+# A NONEMPTY FUNCTION RESPONSE.
+# ============================================================
+
+def dpc_unit13_movement_exists(
+    movement_id,
+    lot_id
+):
+
+    db = unit_13_db()
+
+    try:
+
+        row = db.execute(
+            """
+            SELECT movement_id, lot_id
+
+            FROM unit13_external_movements
+
+            WHERE movement_id = ?
+
+            AND lot_id = ?
+            """,
+            (
+                movement_id,
+
+                lot_id
+            )
+        ).fetchone()
+
+        return row is not None
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# DPC 75
+# APPLY INDEPENDENT MANUAL CLOSE
+# ============================================================
+
+def dpc_apply_close_allocation(
+    allocation
+):
+
+    movement_id = allocation[
+        "allocation_id"
+    ]
+
+    lot_id = allocation[
+        "lot_id"
+    ]
+
+    if dpc_unit13_movement_exists(
+        movement_id,
+        lot_id
+    ):
+
+        return {
+
+            "applied": True,
+
+            "already_applied": True,
+
+            "lot_id": lot_id,
+        }
+
+    unit_13_apply_external_movement(
+
+        lot_id=lot_id,
+
+        movement_id=movement_id,
+
+        movement_type="MANUAL_CLOSE",
+
+        quantity=dpc_decimal(
+            allocation["quantity"]
+        ),
+
+        execution_price=(
+            dpc_optional_decimal(
+                allocation.get(
+                    "execution_price"
+                )
+            )
+        ),
+
+        source_transaction_id=(
+            allocation["handover_id"]
+        )
+    )
+
+    applied = dpc_unit13_movement_exists(
+        movement_id,
+        lot_id
+    )
+
+    return {
+
+        "applied": applied,
+
+        "lot_id": lot_id,
+
+        "movement_id": movement_id,
+    }
+
+
+# ============================================================
+# DPC 76
+# ACKNOWLEDGE CLOSE ALLOCATION
+# ============================================================
+
+def dpc_mark_allocation_delivered(
+    allocation_id
+):
+
+    db = dpc_db()
+
+    try:
+
+        db.execute(
+            """
+            UPDATE dpc_close_allocations
+
+            SET delivered = 1,
+
+                delivered_at = ?
+
+            WHERE allocation_id = ?
+
+            AND delivered = 0
+            """,
+            (
+                dpc_now(),
+
+                allocation_id
+            )
+        )
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# DPC 77
+# DELIVER ONE MANUAL CLOSE HANDOVER
+# ============================================================
+
+def dpc_deliver_close_handover(
+    context,
+    handover
+):
+
+    handover_id = handover[
+        "handover_id"
+    ]
+
+    state_key = (
+        "CLOSE_PLAN:" + handover_id
+    )
+
+    plan = dpc_state_get(
+        state_key
+    )
+
+    if plan is None:
+
+        plan = dpc_plan_close_allocations(
+            context,
+            handover
+        )
+
+        plan = dpc_persist_close_plan(
+            context,
+            handover,
+            plan
+        )
+
+    allocations = dpc_close_allocations(
+        handover_id
+    )
+
+    results = []
+
+    for allocation in allocations:
+
+        if allocation["delivered"]:
+
+            continue
+
+        result = dpc_apply_close_allocation(
+            allocation
+        )
+
+        results.append(result)
+
+        if result.get("applied"):
+
+            dpc_mark_allocation_delivered(
+                allocation["allocation_id"]
+            )
+
+    final = dpc_close_allocations(
+        handover_id
+    )
+
+    delivered = all(
+
+        bool(item["delivered"])
+
+        for item in final
+    )
+
+    unattributed = dpc_decimal(
+        plan["unattributed_quantity"]
+    )
+
+    if delivered and unattributed == 0:
+
+        dpc_mark_handover_delivered(
+            handover_id
+        )
+
+    return {
+
+        "handover_id":
+            handover_id,
+
+        "allocated_quantity":
+            plan["allocated_quantity"],
+
+        "unattributed_quantity":
+            unattributed,
+
+        "allocation_results":
+            results,
+
+        "delivered": (
+            delivered
+            and unattributed == 0
+        ),
+
+        "status": (
+
+            "DELIVERED"
+
+            if delivered
+                and unattributed == 0
+
+            else "OWNERSHIP_RECONCILIATION_REQUIRED"
+        ),
+    }
+
+
+# ============================================================
+# DPC 78
+# DELIVER ALL MANUAL CLOSE FILLS
+# ============================================================
+
+def dpc_deliver_close_handovers(
+    context
+):
+
+    results = []
+
+    errors = []
+
+    pending = dpc_pending_handovers(
+        context["account_id"],
+        "MANUAL_CLOSE_FILL"
+    )
+
+    for handover in pending:
+
+        try:
+
+            result = (
+                dpc_deliver_close_handover(
+                    context,
+                    handover
+                )
+            )
+
+            results.append(result)
+
+            if not result["delivered"]:
+
+                break
+
+        except Exception as exc:
+
+            errors.append({
+
+                "handover_id":
+                    handover["handover_id"],
+
+                "error":
+                    str(exc),
+            })
+
+            break
+
+    return {
+
+        "results": results,
+
+        "errors": errors,
+
+        "pending": len(
+            dpc_pending_handovers(
+                context["account_id"],
+                "MANUAL_CLOSE_FILL"
+            )
+        ),
+    }
+
+
+# ============================================================
+# DPC 79
+# COMPLETE MANUAL HANDOVER DELIVERY
+#
+# OPEN REGISTRATION BEFORE
+# CLOSE ATTRIBUTION.
+# ============================================================
+
+def dpc_deliver_handovers(
+    config,
+    context,
+    contracts
+):
+
+    opens = dpc_deliver_open_handovers(
+        config,
+        context,
+        contracts
+    )
+
+    closes = dpc_deliver_close_handovers(
+        context
+    )
+
+    return {
+
+        "open_handovers":
+            opens,
+
+        "close_handovers":
+            closes,
+
+        "pending_handovers": len(
+            dpc_pending_handovers(
+                context["account_id"]
+            )
+        ),
+    }
+
+
+# ============================================================
+# DPC 80
+# MANUAL PENDING CLOSE MAP
+#
+# PROVIDED TO UNIT 13.
+#
+# PREVENT MULTIPLE EXECUTORS
+# FROM CLOSING THE SAME QUANTITY.
+# ============================================================
+
+def dpc_external_pending_close_map(
+    account_id
+):
+
+    result = {}
+
+    for order in dpc_pending_orders(
+        account_id
+    ):
+
+        if order["action"] != "CLOSE":
+
+            continue
+
+        key = (
+
+            order["order_symbol"],
+
+            order["direction"]
+        )
+
+        result[key] = (
+
+            result.get(
+                key,
+                Decimal("0")
+            )
+
+            + dpc_order_outstanding(
+                order
+            )
+        )
+
+    return result
+
+
+# ============================================================
+# DPC 81
+# MANUAL OPENING ORDERS
+#
+# PROVIDED TO AUTOMATED ENTRY
+# AND SYMBOL SWITCH COORDINATORS.
+# ============================================================
+
+def dpc_pending_open_orders(
+    account_id
+):
+
+    return [
+
+        order
+
+        for order in dpc_pending_orders(
+            account_id
+        )
+
+        if order["action"] == "OPEN"
+    ]
+
+
+# ============================================================
+# DPC 82
+# MANUAL COMMAND EXECUTION
+#
+# NO SIGNAL QUALIFICATION.
+# NO BOT_MODE CHECK.
+# ============================================================
+
+def dpc_execute_current_commands(
+    context,
+    settings,
+    commands,
+    contracts
+):
+
+    results = []
+
+    errors = []
+
+    for command in commands:
+
+        if not dpc_command_is_current(
+            command,
+            settings
+        ):
+
+            continue
+
+        if command["completed_at"] is not None:
+
+            continue
+
+        try:
+
+            positions = unit_8_account_positions(
+                context
+            )
+
+            result = (
+                dpc_execute_claimed_command(
+                    context,
+                    command,
+                    positions,
+                    contracts
+                )
+            )
+
+            results.append(result)
+
+            if result.get(
+                "submission_attempted"
+            ):
+
+                dpc_execution_report(
+                    result
+                )
+
+        except Exception as exc:
+
+            errors.append({
+
+                "command_key":
+                    command["command_key"],
+
+                "error":
+                    str(exc),
+            })
+
+    return {
+
+        "results":
+            results,
+
+        "errors":
+            errors,
+
+        "exchange_write": any(
+
+            result.get(
+                "exchange_write",
+                False
+            )
+
+            for result in results
+        ),
+    }
+
+
+# ============================================================
+# DPC 83
+# PERSISTENT MANUAL NOTIFICATION
+#
+# ONE MESSAGE PER TERMINAL COMMAND.
+# ============================================================
+
+def dpc_queue_command_notification(
+    context,
+    command
+):
+
+    if command["completed_at"] is None:
+
+        return False
+
+    notification_id = (
+
+        "DPC-COMPLETED:"
+
+        + command["command_key"]
+    )
+
+    message = "\n".join((
+
+        "WEEX MANUAL DEMO",
+
+        "Command: "
+            + command["command"],
+
+        "Command ID: "
+            + command["command_id"],
+
+        "Symbol: "
+            + command["order_symbol"],
+
+        "Direction: "
+            + command["direction"],
+
+        "Target quantity: "
+            + str(command["target_quantity"]),
+
+        "Confirmed quantity: "
+            + str(command["confirmed_quantity"]),
+
+        "Status: "
+            + command["status"],
+    ))
+
+    db = dpc_db()
+
+    try:
+
+        cursor = db.execute(
+            """
+            INSERT OR IGNORE INTO
+                dpc_notifications (
+
+                notification_id,
+
+                account_id,
+
+                message,
+
+                status,
+
+                created_at,
+
+                updated_at
+
+            )
+
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                notification_id,
+
+                context["account_id"],
+
+                message,
+
+                "PENDING",
+
+                dpc_now(),
+
+                dpc_now()
+            )
+        )
+
+        return cursor.rowcount > 0
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# DPC 84
+# TRANSFER NOTIFICATIONS TO UNIT 15
+#
+# UNIT 15 OWNS TELEGRAM DELIVERY.
+#
+# NO SECOND TELEGRAM POLLING THREAD.
+# ============================================================
+
+def dpc_transfer_notifications(
+    context
+):
+
+    db = dpc_db()
+
+    transferred = 0
+
+    errors = []
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT *
+
+            FROM dpc_notifications
+
+            WHERE account_id = ?
+
+            AND status = 'PENDING'
+
+            ORDER BY created_at
+            """,
+            (context["account_id"],)
+        ).fetchall()
+
+        for raw in rows:
+
+            item = dict(raw)
+
+            try:
+
+                unit15_queue_notification(
+
+                    context,
+
+                    item["notification_id"],
+
+                    item["message"],
+
+                    notification_type=(
+                        "MANUAL_DEMO"
+                    )
+                )
+
+                reporting_db = unit15_db()
+
+                try:
+
+                    persisted = (
+                        reporting_db.execute(
+                            """
+                            SELECT notification_id
+
+                            FROM unit15_notifications
+
+                            WHERE notification_id = ?
+                            """,
+                            (
+                                item[
+                                    "notification_id"
+                                ],
+                            )
+                        ).fetchone()
+                    )
+
+                finally:
+
+                    reporting_db.close()
+
+                if persisted is None:
+
+                    continue
+
+                db.execute(
+                    """
+                    UPDATE dpc_notifications
+
+                    SET status = 'TRANSFERRED',
+
+                        updated_at = ?
+
+                    WHERE notification_id = ?
+                    """,
+                    (
+                        dpc_now(),
+
+                        item["notification_id"]
+                    )
+                )
+
+                transferred += 1
+
+            except Exception as exc:
+
+                errors.append(
+                    str(exc)
+                )
+
+    finally:
+
+        db.close()
+
+    return {
+
+        "transferred":
+            transferred,
+
+        "errors":
+            errors,
+    }
+
+
+# ============================================================
+# DPC 85
+# TERMINAL COMMAND NOTIFICATIONS
+# ============================================================
+
+def dpc_notify_completed_commands(
+    context
+):
+
+    db = dpc_db()
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT *
+
+            FROM dpc_commands
+
+            WHERE account_id = ?
+
+            AND completed_at IS NOT NULL
+
+            AND NOT EXISTS (
+
+                SELECT 1
+
+                FROM dpc_notifications
+
+                WHERE notification_id =
+
+                    'DPC-COMPLETED:'
+                    || dpc_commands.command_key
+            )
+            """,
+            (context["account_id"],)
+        ).fetchall()
+
+    finally:
+
+        db.close()
+
+    for row in rows:
+
+        dpc_queue_command_notification(
+            context,
+            dict(row)
+        )
+
+    return dpc_transfer_notifications(
+        context
+    )
+
+
+# ============================================================
+# DPC 86
+# REPAIR MISSING MANUAL FILL PRICES
+#
+# USE CONFIRMED ORDER AVERAGE ONLY
+# WHERE EXACTLY ONE FILL RECORD EXISTS.
+#
+# DO NOT INVENT INDIVIDUAL PRICES
+# FOR MULTIPLE PARTIAL FILLS.
+# ============================================================
+
+def dpc_repair_fill_details(
+    context
+):
+
+    db = dpc_db()
+
+    repaired = 0
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT
+
+                f.fill_id,
+
+                f.quantity,
+
+                f.client_order_id,
+
+                o.average_fill_price,
+
+                o.confirmed_quantity
+
+            FROM dpc_fills f
+
+            JOIN dpc_orders o
+
+            ON o.client_order_id =
+                f.client_order_id
+
+            WHERE f.account_id = ?
+
+            AND f.execution_price IS NULL
+
+            AND o.average_fill_price
+                IS NOT NULL
+
+            AND (
+
+                SELECT COUNT(*)
+
+                FROM dpc_fills x
+
+                WHERE x.client_order_id =
+                    f.client_order_id
+
+            ) = 1
+            """,
+            (context["account_id"],)
+        ).fetchall()
+
+        for row in rows:
+
+            if dpc_decimal(
+                row["quantity"]
+            ) != dpc_decimal(
+                row["confirmed_quantity"]
+            ):
+
+                continue
+
+            price = dpc_optional_decimal(
+                row["average_fill_price"]
+            )
+
+            if price is None or price <= 0:
+
+                continue
+
+            db.execute(
+                """
+                UPDATE dpc_fills
+
+                SET execution_price = ?
+
+                WHERE fill_id = ?
+                """,
+                (
+                    dpc_amount(price),
+
+                    row["fill_id"]
+                )
+            )
+
+            repaired += 1
+
+    finally:
+
+        db.close()
+
+    return repaired
+
+
+# ============================================================
+# DPC 87
+# MANUAL EXECUTION REPORTING RECORDS
+#
+# UNIT 15 CAN CONSUME THESE RECORDS
+# WITHOUT ACCESSING THE EXECUTION
+# CONTROLLER DIRECTLY.
+# ============================================================
+
+def dpc_reporting_records(
+    account_id,
+    start_time=None,
+    end_time=None
+):
+
+    db = dpc_db()
+
+    try:
+
+        query = """
+            SELECT
+
+                f.*,
+
+                c.execution_environment,
+
+                c.market_symbol,
+
+                c.order_symbol,
+
+                o.exchange_order_id
+
+            FROM dpc_fills f
+
+            JOIN dpc_commands c
+
+            ON c.command_key =
+                f.command_key
+
+            JOIN dpc_orders o
+
+            ON o.client_order_id =
+                f.client_order_id
+
+            WHERE f.account_id = ?
+        """
+
+        params = [
+            account_id
+        ]
+
+        if start_time is not None:
+
+            query += (
+                " AND f.created_at > ?"
+            )
+
+            params.append(
+                start_time
+            )
+
+        if end_time is not None:
+
+            query += (
+                " AND f.created_at <= ?"
+            )
+
+            params.append(
+                end_time
+            )
+
+        rows = db.execute(
+            query,
+            params
+        ).fetchall()
+
+        results = []
+
+        for raw in rows:
+
+            item = dict(raw)
+
+            results.append({
+
+                **item,
+
+                "source_unit":
+                    "MANUAL_DEMO",
+
+                "source_transaction_id":
+                    item["fill_id"],
+
+                "stage": (
+
+                    "E0"
+
+                    if item["action"] == "OPEN"
+
+                    else "MANUAL_CLOSE"
+                ),
+
+                "lot_id": (
+
+                    dpc_manual_lot_id(
+                        item["command_key"]
+                    )
+
+                    if item["action"] == "OPEN"
+
+                    else None
+                ),
+
+                "confirmed_quantity":
+                    item["quantity"],
+
+                "average_fill_price":
+                    item["execution_price"],
+
+                "execution_time":
+                    None,
+
+                "accounted_time":
+                    int(
+                        item["created_at"] * 1000
+                    ),
+            })
+
+        return results
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# DPC 88
+# UNIT 15 MANUAL REPORTING HANDOVER
+#
+# REPORT UNKNOWN PNL AS UNKNOWN.
+# ============================================================
+
+def dpc_reporting_handover(
+    account_id,
+    start_time=None,
+    end_time=None
+):
+
+    return {
+
+        "version":
+            DPC_VERSION,
+
+        "account_id":
+            account_id,
+
+        "transactions":
+            dpc_reporting_records(
+                account_id,
+                start_time,
+                end_time
+            ),
+
+        "summary":
+            dpc_transaction_summary(
+                account_id,
+                start_time,
+                end_time
+            ),
+
+        "pending_orders":
+            len(
+                dpc_pending_orders(
+                    account_id
+                )
+            ),
+
+        "pending_handovers":
+            len(
+                dpc_pending_handovers(
+                    account_id
+                )
+            ),
+
+        "read_only":
+            True,
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# DPC 89
+# MANUAL CONTROLLER STATUS
+# ============================================================
+
+def dpc_status(
+    context,
+    settings
+):
+
+    account_id = context[
+        "account_id"
+    ]
+
+    return {
+
+        "version":
+            DPC_VERSION,
+
+        "command":
+            settings["command"],
+
+        "armed":
+            settings["armed"],
+
+        "command_id":
+            settings["command_id"],
+
+        "execution_environment":
+            context[
+                "execution_environment"
+            ],
+
+        "recent_commands":
+            dpc_recent_commands(
+                account_id
+            ),
+
+        "pending_orders":
+            dpc_pending_orders(
+                account_id
+            ),
+
+        "pending_handovers":
+            dpc_pending_handovers(
+                account_id
+            ),
+
+        "transaction_summary":
+            dpc_transaction_summary(
+                account_id
+            ),
+
+        "independent_of_bot_mode":
+            True,
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# DPC 90
+# NONREPEATING INSPECTION LOG
+# ============================================================
+
+def dpc_report_inspection(
+    context,
+    result
+):
+
+    state_key = (
+
+        "LAST_INSPECTION:"
+
+        + context["account_id"]
+    )
+
+    signature = hashlib.sha256(
+        dpc_json(result).encode()
+    ).hexdigest()
+
+    previous = dpc_state_get(
+        state_key
+    )
+
+    if previous == signature:
+
+        return False
+
+    dpc_log(
+        "INSPECTION",
+        dpc_json(result)
+    )
+
+    dpc_state_set(
+        state_key,
+        signature
+    )
+
+    return True
+
+
+# ============================================================
+# DPC 91
+# COMPLETE MANUAL DEMO CONTROLLER
+#
+# EXECUTION SEQUENCE:
+#
+# 1. RECONCILE PREVIOUS ORDERS
+# 2. DELIVER PREVIOUS FILLS
+# 3. READ CURRENT MANUAL COMMAND
+# 4. REGISTER CURRENT COMMAND
+# 5. SUBMIT DIRECT DEMO ORDER
+# 6. DELIVER NEW CONFIRMED FILLS
+# 7. UPDATE REPORTING
+#
+# NO INDEPENDENT SCAN LOOP.
+# ============================================================
+
+def fresh_reconstruction_manual_demo_controller(
+    config,
+    context=None,
+    position_snapshot=None,
+    market_data=None,
+    contracts=None,
+    symbols=None
+):
+
+    global DPC_LAST_RESULT
+
+    with DPC_LOCK:
+
+        dpc_initialize()
+
+        if context is None:
+
+            context = unit_8_account_context(
+                config
+            )
+
+        market_data = market_data or {}
+
+        contracts = contracts or {}
+
+        if context.get(
+            "execution_environment"
+        ) != "DEMO":
+
+            DPC_LAST_RESULT = {
+
+                "version":
+                    DPC_VERSION,
+
+                "status":
+                    "DEMO_ENVIRONMENT_REQUIRED",
+
+                "exchange_write":
+                    False,
+            }
+
+            return DPC_LAST_RESULT
+
+        errors = []
+
+        # ------------------------------------
+        # EXISTING ORDER RECONCILIATION
+        #
+        # INDEPENDENT OF CURRENT COMMAND.
+        # ------------------------------------
+
+        try:
+
+            reconciliation = (
+                dpc_reconcile_pending_orders(
+                    context
+                )
+            )
+
+        except Exception as exc:
+
+            reconciliation = {}
+
+            errors.append({
+
+                "component":
+                    "RECONCILIATION",
+
+                "error":
+                    str(exc),
+            })
+
+        # ------------------------------------
+        # REPAIR AVAILABLE EXECUTION DETAILS
+        # ------------------------------------
+
+        try:
+
+            repaired = dpc_repair_fill_details(
+                context
+            )
+
+        except Exception as exc:
+
+            repaired = 0
+
+            errors.append({
+
+                "component":
+                    "FILL_DETAIL_REPAIR",
+
+                "error":
+                    str(exc),
+            })
+
+        # ------------------------------------
+        # DELIVER PREVIOUS CONFIRMED FILLS
+        # ------------------------------------
+
+        try:
+
+            previous_handovers = (
+                dpc_deliver_handovers(
+                    config,
+                    context,
+                    contracts
+                )
+            )
+
+        except Exception as exc:
+
+            previous_handovers = {}
+
+            errors.append({
+
+                "component":
+                    "PREVIOUS_HANDOVERS",
+
+                "error":
+                    str(exc),
+            })
+
+        # ------------------------------------
+        # CURRENT MANUAL COMMAND
+        # ------------------------------------
+
+        execution = {
+
+            "results": [],
+
+            "errors": [],
+
+            "exchange_write": False,
+        }
+
+        commands = []
+
+        inspection = None
+
+        try:
+
+            settings = dpc_configuration()
+
+            activation = dpc_activation(
+                settings,
+                context
+            )
+
+            status = activation["status"]
+
+            if activation["enabled"]:
+
+                if position_snapshot is None:
+
+                    position_snapshot = (
+                        unit_8_account_positions(
+                            context
+                        )
+                    )
+
+                if settings["command"] == "INSPECT":
+
+                    inspection = dpc_inspect(
+                        context,
+                        position_snapshot
+                    )
+
+                    dpc_report_inspection(
+                        context,
+                        inspection
+                    )
+
+                    status = "INSPECTED"
+
+                elif settings["command"] == "STATUS":
+
+                    inspection = dpc_status(
+                        context,
+                        settings
+                    )
+
+                    dpc_report_inspection(
+                        context,
+                        inspection
+                    )
+
+                    status = "STATUS_REPORTED"
+
+                else:
+
+                    if symbols is None:
+
+                        symbols = dpc_symbols(
+                            config,
+                            context,
+                            position_snapshot
+                        )
+
+                    commands = (
+                        dpc_register_current_commands(
+                            config,
+                            context,
+                            settings,
+                            symbols,
+                            position_snapshot,
+                            market_data,
+                            contracts
+                        )
+                    )
+
+                    execution = (
+                        dpc_execute_current_commands(
+                            context,
+                            settings,
+                            commands,
+                            contracts
+                        )
+                    )
+
+                    status = "COMMAND_PROCESSED"
+
+        except Exception as exc:
+
+            status = "COMMAND_ERROR"
+
+            errors.append({
+
+                "component":
+                    "CURRENT_COMMAND",
+
+                "error":
+                    str(exc),
+            })
+
+        # ------------------------------------
+        # DELIVER NEW CONFIRMED FILLS
+        # ------------------------------------
+
+        try:
+
+            new_handovers = (
+                dpc_deliver_handovers(
+                    config,
+                    context,
+                    contracts
+                )
+            )
+
+        except Exception as exc:
+
+            new_handovers = {}
+
+            errors.append({
+
+                "component":
+                    "NEW_HANDOVERS",
+
+                "error":
+                    str(exc),
+            })
+
+        # ------------------------------------
+        # NONREPEATING NOTIFICATIONS
+        # ------------------------------------
+
+        try:
+
+            notifications = (
+                dpc_notify_completed_commands(
+                    context
+                )
+            )
+
+        except Exception as exc:
+
+            notifications = {}
+
+            errors.append({
+
+                "component":
+                    "NOTIFICATIONS",
+
+                "error":
+                    str(exc),
+            })
+
+        # ------------------------------------
+        # FINAL EXECUTION STATE
+        # ------------------------------------
+
+        account_id = context[
+            "account_id"
+        ]
+
+        result = {
+
+            "version":
+                DPC_VERSION,
+
+            "status":
+                status,
+
+            "account_id":
+                account_id,
+
+            "execution_environment":
+                "DEMO",
+
+            "commands":
+                commands,
+
+            "reconciliation":
+                reconciliation,
+
+            "repaired_fill_details":
+                repaired,
+
+            "previous_handovers":
+                previous_handovers,
+
+            "execution":
+                execution,
+
+            "new_handovers":
+                new_handovers,
+
+            "inspection":
+                inspection,
+
+            "notifications":
+                notifications,
+
+            "pending_orders":
+                dpc_pending_orders(
+                    account_id
+                ),
+
+            "pending_open_orders":
+                dpc_pending_open_orders(
+                    account_id
+                ),
+
+            "external_pending_close":
+                dpc_external_pending_close_map(
+                    account_id
+                ),
+
+            "pending_handovers":
+                dpc_pending_handovers(
+                    account_id
+                ),
+
+            "errors":
+                errors,
+
+            "exchange_write":
+                execution.get(
+                    "exchange_write",
+                    False
+                ),
+
+            "independent_of_bot_mode":
+                True,
+        }
+
+        DPC_LAST_RESULT = result
+
+        return result
+
+
+# ============================================================
+# DPC 92
+# CONTINUOUS SCAN ADAPTER
+#
+# USE THE EXISTING SCAN THREAD.
+# ============================================================
+
+def fresh_manual_demo_hybrid_adapter(
+    execution_config,
+    account_context,
+    position_snapshot=None,
+    market_data=None,
+    contracts=None,
+    symbols=None,
+    report=False
+):
+
+    result = (
+        fresh_reconstruction_manual_demo_controller(
+
+            config=execution_config,
+
+            context=account_context,
+
+            position_snapshot=position_snapshot,
+
+            market_data=market_data,
+
+            contracts=contracts,
+
+            symbols=symbols
+        )
+    )
+
+    if report:
+
+        dpc_controller_report(
+            result
+        )
+
+    return result
+
+
+# ============================================================
+# DPC 93
+# CONTROLLER DIAGNOSTICS
+# ============================================================
+
+def dpc_controller_report(result):
+
+    dpc_log(
+        "VERSION",
+        result.get("version")
+    )
+
+    dpc_log(
+        "STATUS",
+        result.get("status")
+    )
+
+    dpc_log(
+        "ENVIRONMENT",
+        result.get(
+            "execution_environment"
+        )
+    )
+
+    dpc_log(
+        "PENDING ORDERS",
+        len(
+            result.get(
+                "pending_orders",
+                []
+            )
+        )
+    )
+
+    dpc_log(
+        "PENDING HANDOVERS",
+        len(
+            result.get(
+                "pending_handovers",
+                []
+            )
+        )
+    )
+
+    dpc_log(
+        "EXCHANGE WRITE",
+        result.get(
+            "exchange_write",
+            False
+        )
+    )
+
+    dpc_log(
+        "INDEPENDENT OF BOT MODE",
+        result.get(
+            "independent_of_bot_mode",
+            True
+        )
+    )
+
+    if result.get("errors"):
+
+        dpc_log(
+            "ERRORS",
+            dpc_json(
+                result["errors"]
+            )
+        )
+
+
+# ============================================================
+# DPC 94
+# LAST CONTROLLER RESULT
+# ============================================================
+
+def dpc_last_result():
+
+    return DPC_LAST_RESULT
+
+
+# ============================================================
+# DPC 95
+# COMBINED PENDING ORDER COORDINATION
+#
+# READ-ONLY COORDINATION HELPERS.
+# ============================================================
+
+def dpc_combined_entry_pending(
+    account_id,
+    automated_pending=None
+):
+
+    return (
+
+        list(
+            automated_pending or []
+        )
+
+        + dpc_pending_open_orders(
+            account_id
+        )
+    )
+
+
+def dpc_combined_close_pending(
+    account_id,
+    external_pending=None
+):
+
+    result = dict(
+        external_pending or {}
+    )
+
+    manual = (
+        dpc_external_pending_close_map(
+            account_id
+        )
+    )
+
+    for key, quantity in manual.items():
+
+        result[key] = (
+
+            dpc_decimal(
+                result.get(key, 0)
+            )
+
+            + quantity
+        )
+
+    return result
+
+
+# ============================================================
+# DPC 96
+# OPTIONAL PART 3 LOCAL TEST
+#
+# NO NETWORK REQUEST.
+# NO EXCHANGE WRITE.
+# NO PRODUCTION DATABASE MUTATION.
+# ============================================================
+
+def dpc_part3_local_test():
+
+    context = {
+
+        "account_id":
+            "TEST_ACCOUNT",
+
+        "execution_environment":
+            "DEMO",
+    }
+
+    settings = {
+
+        "command":
+            "OPEN_LONG",
+
+        "armed":
+            True,
+
+        "command_id":
+            "TEST001",
+    }
+
+    command = {
+
+        "command":
+            "OPEN_LONG",
+
+        "command_id":
+            "TEST001",
+    }
+
+    tests = {
+
+        "MANUAL_COMMAND_ENABLED":
+
+            dpc_activation(
+                settings,
+                context
+            )["enabled"],
+
+        "OFF_DISABLED":
+
+            not dpc_activation(
+                {
+                    **settings,
+                    "command": "OFF"
+                },
+                context
+            )["enabled"],
+
+        "DISARMED_DISABLED":
+
+            not dpc_activation(
+                {
+                    **settings,
+                    "armed": False
+                },
+                context
+            )["enabled"],
+
+        "LIVE_ORDER_DISABLED":
+
+            not dpc_activation(
+                settings,
+                {
+                    **context,
+                    "execution_environment":
+                        "LIVE"
+                }
+            )["enabled"],
+
+        "CURRENT_COMMAND_MATCH":
+
+            dpc_command_is_current(
+                command,
+                settings
+            ),
+
+        "OLD_COMMAND_NOT_RESUBMITTED":
+
+            not dpc_command_is_current(
+                command,
+                {
+                    **settings,
+                    "command_id": "TEST002"
+                }
+            ),
+
+        "CLOSE_ALLOCATION_ID_STABLE":
+
+            dpc_close_allocation_id(
+                "FILL1",
+                "LOT1"
+            ) == dpc_close_allocation_id(
+                "FILL1",
+                "LOT1"
+            ),
+
+        "INDEPENDENT_CLOSE_ALLOCATIONS":
+
+            dpc_close_allocation_id(
+                "FILL1",
+                "LOT1"
+            ) != dpc_close_allocation_id(
+                "FILL1",
+                "LOT2"
+            ),
+
+        "READ_ONLY_INSPECTION":
+
+            dpc_activation(
+                {
+                    **settings,
+                    "command": "INSPECT",
+                    "armed": False
+                },
+                context
+            )["read_only"],
+    }
+
+    return {
+
+        "version":
+            DPC_VERSION,
+
+        "tests":
+            tests,
+
+        "passed":
+            sum(
+                bool(value)
+                for value in tests.values()
+            ),
+
+        "total":
+            len(tests),
+
+        "all_pass":
+            all(tests.values()),
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# DPC 97
+# COMPLETE MANUAL CONTROLLER LOCAL TEST
+# ============================================================
+
+def dpc_local_test():
+
+    parts = [
+
+        dpc_part1_local_test(),
+
+        dpc_part2_local_test(),
+
+        dpc_part3_local_test(),
+    ]
+
+    return {
+
+        "version":
+            DPC_VERSION,
+
+        "parts":
+            parts,
+
+        "passed": sum(
+
+            part["passed"]
+
+            for part in parts
+        ),
+
+        "total": sum(
+
+            part["total"]
+
+            for part in parts
+        ),
+
+        "all_pass": all(
+
+            part["all_pass"]
+
+            for part in parts
+        ),
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# END COMPLETE MANUAL DEMO CONTROLLER V4
+# PART 3 OF 3
+#
+# ZERO INDENTATION
+# ============================================================
+
+
