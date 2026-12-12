@@ -47299,7 +47299,7 @@ def fresh_reconstruction_unit_13(
             )
         )
 
-            for discovered in discovered_positions:
+        for discovered in discovered_positions:
 
             try:
 
