@@ -50406,3 +50406,3830 @@ def unit_14_part1_local_test():
 # ============================================================
 
 
+# ============================================================
+# START UNIT 14 V9
+# PART 2 OF 3
+#
+# DIRECT H1 / H2 / R1 / R2 EXECUTION
+# PROGRESSIVE QUANTITY TRANSFER
+# PERSISTENT CONFIRMED TRANSACTIONS
+# UNIT 13 MOVEMENT HANDOVER
+#
+# ZERO INDENTATION
+# ============================================================
+
+UNIT_14_DEMO_ORDER_ENDPOINT = "/capi/v3/sim/order"
+
+UNIT_14_DEMO_HISTORY_ENDPOINT = "/capi/v3/sim/order/history"
+
+UNIT_14_MAX_PROGRESSIONS = 12
+
+
+# ============================================================
+# 14.26 EXECUTION ENDPOINTS
+# ============================================================
+
+def unit_14_execution_endpoints(context):
+
+    if context["execution_environment"] == "DEMO":
+
+        return {
+            "order": UNIT_14_DEMO_ORDER_ENDPOINT,
+            "history": UNIT_14_DEMO_HISTORY_ENDPOINT,
+        }
+
+    endpoints = context.get(
+        "execution_endpoints", {}
+    )
+
+    if not endpoints.get("order"):
+        raise ValueError("CASH ORDER ENDPOINT UNAVAILABLE")
+
+    if not endpoints.get("history"):
+        raise ValueError("CASH HISTORY ENDPOINT UNAVAILABLE")
+
+    return endpoints
+
+
+# ============================================================
+# 14.27 INDEPENDENT SIGNED REQUEST
+#
+# NO AUTOMATIC POST RETRY.
+# ============================================================
+
+def unit_14_v3_signed_request(
+    method,
+    path,
+    payload=None,
+    context=None
+):
+
+    if context is None:
+        context = unit_8_account_context()
+
+    method = str(method).upper()
+
+    query = (
+        urllib.parse.urlencode(payload)
+        if method == "GET" and payload
+        else ""
+    )
+
+    request_path = path + (
+        "?" + query if query else ""
+    )
+
+    body = (
+        unit_14_json(payload)
+        if method == "POST" and payload is not None
+        else ""
+    )
+
+    timestamp = str(int(time.time() * 1000))
+
+    message = (
+        timestamp
+        + method
+        + request_path
+        + body
+    )
+
+    signature = base64.b64encode(
+        hmac.new(
+            context["api_secret"].encode("utf-8"),
+            message.encode("utf-8"),
+            hashlib.sha256
+        ).digest()
+    ).decode("utf-8")
+
+    request = urllib.request.Request(
+        context["base_url"].rstrip("/")
+        + request_path,
+        method=method,
+        data=(
+            body.encode("utf-8")
+            if method == "POST"
+            else None
+        ),
+        headers={
+            "ACCESS-KEY": context["api_key"],
+            "ACCESS-SIGN": signature,
+            "ACCESS-TIMESTAMP": timestamp,
+            "ACCESS-PASSPHRASE": context["api_passphrase"],
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+    )
+
+    with urllib.request.urlopen(
+        request,
+        timeout=15
+    ) as response:
+
+        return json.loads(
+            response.read().decode("utf-8")
+        )
+
+
+# ============================================================
+# 14.28 UNIQUE CLIENT ORDER ID
+# ============================================================
+
+def unit_14_client_order_id(stage, action):
+
+    suffix = "C" if action == "CLOSE" else "O"
+
+    return (
+        "U14"
+        + stage
+        + suffix
+        + uuid.uuid4().hex[:22]
+    )
+
+
+# ============================================================
+# 14.29 DIRECT MARKET ORDER PAYLOAD
+#
+# OPEN LONG  = BUY  / LONG
+# CLOSE LONG = SELL / LONG
+#
+# OPEN SHORT  = SELL / SHORT
+# CLOSE SHORT = BUY  / SHORT
+# ============================================================
+
+def unit_14_order_payload(
+    order_symbol,
+    direction,
+    action,
+    quantity,
+    client_order_id
+):
+
+    direction = str(direction).upper()
+
+    action = str(action).upper()
+
+    if direction not in ("LONG", "SHORT"):
+        raise ValueError("INVALID ORDER DIRECTION")
+
+    if action not in ("OPEN", "CLOSE"):
+        raise ValueError("INVALID ORDER ACTION")
+
+    quantity = unit_14_v3_D(
+        quantity,
+        allow_zero=False
+    )
+
+    if action == "OPEN":
+
+        side = (
+            "BUY"
+            if direction == "LONG"
+            else "SELL"
+        )
+
+    else:
+
+        side = (
+            "SELL"
+            if direction == "LONG"
+            else "BUY"
+        )
+
+    return {
+        "symbol": order_symbol,
+        "side": side,
+        "positionSide": direction,
+        "type": "MARKET",
+        "quantity": unit_14_amount(quantity),
+        "newClientOrderId": client_order_id,
+    }
+
+
+# ============================================================
+# 14.30 PERSISTENT ORDER ACCESS
+# ============================================================
+
+def unit_14_get_order(client_order_id):
+
+    db = unit_14_db()
+
+    try:
+
+        row = db.execute(
+            """
+            SELECT *
+            FROM unit14_orders
+            WHERE client_order_id = ?
+            """,
+            (client_order_id,)
+        ).fetchone()
+
+        return dict(row) if row else None
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 14.31 MINIMUM EXECUTABLE QUANTITY
+# ============================================================
+
+def unit_14_minimum_order_quantity(
+    cycle,
+    mark_price,
+    contract=None
+):
+
+    contract = contract or {}
+
+    mark = unit_14_v3_D(
+        mark_price,
+        allow_zero=False
+    )
+
+    step = Decimal(cycle["quantity_step"])
+
+    minimum = Decimal(cycle["minimum_quantity"])
+
+    multiplier = Decimal(
+        cycle["contract_multiplier"]
+    )
+
+    minimum_notional = unit_14_v3_D(
+        contract.get("minimum_notional", 0)
+    )
+
+    if minimum_notional > 0:
+
+        minimum = max(
+            minimum,
+            minimum_notional / (mark * multiplier)
+        )
+
+    return unit_14_ceil(
+        minimum,
+        step
+    )
+
+
+# ============================================================
+# 14.32 PHYSICAL POSITION QUANTITY
+# ============================================================
+
+def unit_14_physical_quantity(
+    cycle,
+    direction,
+    position_snapshot
+):
+
+    if not position_snapshot.get(
+        "positions_received"
+    ):
+
+        return None
+
+    position = unit_14_select_active_position(
+        position_snapshot,
+        cycle["account_id"],
+        cycle["order_symbol"],
+        direction
+    )
+
+    if position is None:
+
+        return Decimal("0")
+
+    return unit_14_v3_D(
+        position["size"]
+    )
+
+
+# ============================================================
+# 14.33 CONFIRMED OWNERSHIP MOVEMENTS
+#
+# INCLUDE UNDELIVERED UNIT 13 HANDOVERS
+# WHEN CALCULATING CURRENT OWNERSHIP.
+# ============================================================
+
+def unit_14_undelivered_original_movement(
+    cycle_id
+):
+
+    db = unit_14_db()
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT payload
+            FROM unit14_handovers
+            WHERE cycle_id = ?
+            AND handover_type = 'EXTERNAL_MOVEMENT'
+            AND delivered = 0
+            """,
+            (cycle_id,)
+        ).fetchall()
+
+        adjustment = Decimal("0")
+
+        for row in rows:
+
+            movement = json.loads(
+                row["payload"]
+            )
+
+            quantity = Decimal(
+                movement["quantity"]
+            )
+
+            if movement["movement_type"] == "HEDGE_CLOSE":
+
+                adjustment -= quantity
+
+            elif movement["movement_type"] == "RECOVERY_OPEN":
+
+                adjustment += quantity
+
+        return adjustment
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 14.34 ORIGINAL LOT OWNERSHIP
+#
+# UNIT 13 REMAINS THE ORIGINAL LOT
+# ACCOUNTING AUTHORITY.
+# ============================================================
+
+def unit_14_original_owned_quantity(cycle):
+
+    lot = unit_13_get_lot(
+        cycle["lot_id"]
+    )
+
+    if lot is None:
+
+        raise ValueError(
+            "ORIGINAL LOT RECORD UNAVAILABLE"
+        )
+
+    if lot["account_id"] != cycle["account_id"]:
+
+        raise ValueError(
+            "ORIGINAL LOT ACCOUNT CONFLICT"
+        )
+
+    remaining = Decimal(
+        lot["remaining_quantity"]
+    )
+
+    adjustment = (
+        unit_14_undelivered_original_movement(
+            cycle["cycle_id"]
+        )
+    )
+
+    return max(
+        Decimal("0"),
+        remaining + adjustment
+    )
+
+
+# ============================================================
+# 14.35 INDEPENDENT OPPOSITE HEDGE OWNERSHIP
+#
+# ONLY THIS CYCLE'S CONFIRMED HEDGE
+# QUANTITY MAY BE CLOSED BY RECOVERY.
+# ============================================================
+
+def unit_14_opposite_owned_quantity(cycle):
+
+    return max(
+        Decimal("0"),
+        Decimal(cycle["hedge_opened_quantity"])
+        - Decimal(cycle["recovery_closed_quantity"])
+    )
+
+
+# ============================================================
+# 14.36 PENDING CLOSE QUANTITIES
+#
+# ACCOUNT FOR OTHER UNRESOLVED CLOSES
+# ON THE SAME PHYSICAL POSITION.
+# ============================================================
+
+def unit_14_pending_close_quantity(
+    account_id,
+    order_symbol,
+    direction
+):
+
+    pending = unit_14_pending_orders(
+        account_id
+    )
+
+    total = Decimal("0")
+
+    for order in pending:
+
+        if order["order_symbol"] != order_symbol:
+            continue
+
+        if order["direction"] != direction:
+            continue
+
+        if order["action"] != "CLOSE":
+            continue
+
+        total += max(
+            Decimal("0"),
+            Decimal(order["requested_quantity"])
+            - Decimal(order["confirmed_quantity"])
+        )
+
+    unit13_pending = unit_13_pending_orders(
+        account_id,
+        order_symbol,
+        direction
+    )
+
+    for order in unit13_pending:
+
+        total += max(
+            Decimal("0"),
+            Decimal(order["requested_quantity"])
+            - Decimal(order["confirmed_quantity"])
+        )
+
+    return total
+
+
+# ============================================================
+# 14.37 ACTUAL CLOSE CAPACITY
+#
+# NO AVAILABLE BALANCE REQUIREMENT.
+# ============================================================
+
+def unit_14_close_capacity(
+    cycle,
+    stage,
+    position_snapshot
+):
+
+    sides = unit_14_stage_sides(
+        cycle,
+        stage
+    )
+
+    direction = sides["close_direction"]
+
+    physical = unit_14_physical_quantity(
+        cycle,
+        direction,
+        position_snapshot
+    )
+
+    if physical is None:
+
+        return {
+            "quantity": Decimal("0"),
+            "reason": "PHYSICAL_POSITION_UNAVAILABLE",
+        }
+
+    if stage in ("H1", "H2"):
+
+        owned = unit_14_original_owned_quantity(
+            cycle
+        )
+
+    else:
+
+        owned = unit_14_opposite_owned_quantity(
+            cycle
+        )
+
+    pending = unit_14_pending_close_quantity(
+        cycle["account_id"],
+        cycle["order_symbol"],
+        direction
+    )
+
+    available = max(
+        Decimal("0"),
+        physical - pending
+    )
+
+    quantity = unit_14_v3_floor(
+        min(owned, available),
+        Decimal(cycle["quantity_step"])
+    )
+
+    return {
+        "quantity": quantity,
+        "physical_quantity": physical,
+        "owned_quantity": owned,
+        "pending_close_quantity": pending,
+        "direction": direction,
+        "reason": (
+            "CLOSE_CAPACITY_AVAILABLE"
+            if quantity > 0
+            else "NO_OWNED_CLOSE_CAPACITY"
+        ),
+    }
+
+
+# ============================================================
+# 14.38 DIRECTIONAL OPENING LEVERAGE
+#
+# USE ACTUAL EXISTING POSITION LEVERAGE
+# WHEN AVAILABLE.
+#
+# OTHERWISE USE RENDER CONFIGURATION.
+#
+# NO AUTOMATIC LEVERAGE MODIFICATION.
+# ============================================================
+
+def unit_14_opening_leverage(
+    config,
+    cycle,
+    direction,
+    position_snapshot
+):
+
+    position = unit_14_select_active_position(
+        position_snapshot,
+        cycle["account_id"],
+        cycle["order_symbol"],
+        direction
+    )
+
+    if position is not None:
+
+        leverage = position.get("leverage")
+
+        if leverage is not None:
+
+            return {
+                "leverage": unit_14_v3_D(
+                    leverage,
+                    allow_zero=False
+                ),
+                "source": "EXISTING_POSITION",
+            }
+
+    settings = unit_8_render_leverages(
+        config
+    )
+
+    key = (
+        "long_leverage"
+        if direction == "LONG"
+        else "short_leverage"
+    )
+
+    return {
+        "leverage": unit_14_v3_D(
+            settings[key],
+            allow_zero=False
+        ),
+        "source": "RENDER_CONFIGURATION",
+    }
+
+
+# ============================================================
+# 14.39 AVAILABLE BALANCE
+#
+# USED ONLY FOR OPENING QUANTITY.
+#
+# BALANCE FAILURE DOES NOT PREVENT
+# ORIGINAL OR OPPOSITE CLOSING.
+# ============================================================
+
+def unit_14_available_balance(context):
+
+    try:
+
+        balance = unit_8_account_balance(
+            context
+        )
+
+        available = unit_14_v3_D(
+            balance["available_balance"]
+        )
+
+        return {
+            "available": available,
+            "received": True,
+            "reason": "BALANCE_RECEIVED",
+        }
+
+    except Exception as exc:
+
+        return {
+            "available": None,
+            "received": False,
+            "reason": str(exc),
+        }
+
+
+# ============================================================
+# 14.40 PROGRESSIVE OPENING CAPACITY
+#
+# NO FIXED HEDGE MARGIN RESERVATION.
+#
+# USE AVAILABLE MARGIN PROGRESSIVELY.
+# ============================================================
+
+def unit_14_open_capacity(
+    config,
+    cycle,
+    direction,
+    mark_price,
+    balance,
+    position_snapshot,
+    contract=None
+):
+
+    mark = unit_14_v3_D(
+        mark_price,
+        allow_zero=False
+    )
+
+    step = Decimal(
+        cycle["quantity_step"]
+    )
+
+    multiplier = Decimal(
+        cycle["contract_multiplier"]
+    )
+
+    leverage_result = (
+        unit_14_opening_leverage(
+            config,
+            cycle,
+            direction,
+            position_snapshot
+        )
+    )
+
+    leverage = leverage_result["leverage"]
+
+    available = balance.get("available")
+
+    if available is None:
+
+        return {
+            "quantity": None,
+            "leverage": leverage,
+            "balance_received": False,
+            "reason": "OPEN_CAPACITY_UNKNOWN",
+        }
+
+    strategy = config.get("strategy", {})
+
+    fee_rate = (
+        unit_14_v3_D(
+            strategy.get(
+                "futures_taker_fee_percent",
+                "0.08"
+            )
+        )
+        / Decimal("100")
+    )
+
+    unit_notional = mark * multiplier
+
+    unit_margin = unit_notional / leverage
+
+    unit_fee = unit_notional * fee_rate
+
+    estimated_unit_cost = (
+        unit_margin + unit_fee
+    )
+
+    quantity = unit_14_v3_floor(
+        available / estimated_unit_cost,
+        step
+    )
+
+    if contract is not None:
+
+        maximum = contract.get(
+            "maximum_quantity"
+        )
+
+        if maximum is not None:
+
+            quantity = min(
+                quantity,
+                unit_14_v3_floor(
+                    maximum,
+                    step
+                )
+            )
+
+    return {
+        "quantity": quantity,
+        "available_balance": available,
+        "leverage": leverage,
+        "leverage_source": leverage_result["source"],
+        "estimated_unit_margin": unit_margin,
+        "estimated_unit_fee": unit_fee,
+        "balance_received": True,
+        "reason": "OPEN_CAPACITY_CALCULATED",
+    }
+
+
+# ============================================================
+# 14.41 PROGRESSIVE STAGE ACTION
+#
+# IF FULL OPENING CAPACITY EXISTS:
+# OPEN FIRST.
+#
+# OTHERWISE:
+# CLOSE FIRST AND RELEASE MARGIN.
+#
+# AFTER EACH CONFIRMED FILL:
+# RECALCULATE OUTSTANDING QUANTITIES.
+# ============================================================
+
+def unit_14_select_stage_action(
+    config,
+    cycle,
+    stage,
+    mark_price,
+    position_snapshot,
+    balance,
+    contract=None
+):
+
+    stage_record = unit_14_stage_targets(
+        cycle["cycle_id"]
+    )[stage]
+
+    state = unit_14_stage_completion(
+        stage_record
+    )
+
+    sides = unit_14_stage_sides(
+        cycle,
+        stage
+    )
+
+    result = {
+        "cycle_id": cycle["cycle_id"],
+        "stage": stage,
+        "action": None,
+        "direction": None,
+        "quantity": Decimal("0"),
+        "action_ready": False,
+        "reason": "NO_OUTSTANDING_ACTION",
+        "stage_state": state,
+    }
+
+    if state["complete"]:
+
+        result["reason"] = "STAGE_COMPLETE"
+
+        return result
+
+    if unit_14_pending_orders(
+        cycle["account_id"],
+        cycle["cycle_id"]
+    ):
+
+        result["reason"] = (
+            "EXISTING_ORDER_RECONCILIATION"
+        )
+
+        return result
+
+    minimum = unit_14_minimum_order_quantity(
+        cycle,
+        mark_price,
+        contract
+    )
+
+    step = Decimal(
+        cycle["quantity_step"]
+    )
+
+    close_outstanding = state[
+        "close_outstanding"
+    ]
+
+    open_outstanding = state[
+        "open_outstanding"
+    ]
+
+    close_capacity = unit_14_close_capacity(
+        cycle,
+        stage,
+        position_snapshot
+    )
+
+    close_quantity = unit_14_v3_floor(
+        min(
+            close_outstanding,
+            close_capacity["quantity"]
+        ),
+        step
+    )
+
+    try:
+
+        open_capacity = unit_14_open_capacity(
+            config,
+            cycle,
+            sides["open_direction"],
+            mark_price,
+            balance,
+            position_snapshot,
+            contract
+        )
+
+    except Exception as exc:
+
+        open_capacity = {
+            "quantity": None,
+            "reason": str(exc),
+        }
+
+    available_open = open_capacity["quantity"]
+
+    open_quantity = Decimal("0")
+
+    if available_open is not None:
+
+        open_quantity = unit_14_v3_floor(
+            min(
+                open_outstanding,
+                available_open
+            ),
+            step
+        )
+
+    result["close_capacity"] = close_capacity
+
+    result["open_capacity"] = open_capacity
+
+    # --------------------------------------------------------
+    # COMPLETE A PREVIOUSLY OPENED LEG.
+    #
+    # DO NOT KEEP ADDING OPPOSITE
+    # EXPOSURE WHILE ITS CLOSE LEG
+    # REMAINS OUTSTANDING.
+    # --------------------------------------------------------
+
+    opened = state["opened_quantity"]
+
+    closed = state["closed_quantity"]
+
+    if opened > closed and close_quantity >= minimum:
+
+        result.update({
+            "action": "CLOSE",
+            "direction": sides["close_direction"],
+            "quantity": close_quantity,
+            "action_ready": True,
+            "reason": "COMPLETE_PREVIOUS_OPEN_TRANSFER",
+        })
+
+        return result
+
+    # --------------------------------------------------------
+    # COMPLETE A PREVIOUSLY CLOSED LEG.
+    # --------------------------------------------------------
+
+    if closed > opened and open_quantity >= minimum:
+
+        result.update({
+            "action": "OPEN",
+            "direction": sides["open_direction"],
+            "quantity": open_quantity,
+            "action_ready": True,
+            "reason": "RESTORE_PREVIOUS_CLOSED_TRANSFER",
+        })
+
+        return result
+
+    # --------------------------------------------------------
+    # OPEN FIRST WHEN FULL REQUIRED
+    # OPENING CAPACITY IS AVAILABLE.
+    # --------------------------------------------------------
+
+    if (
+        open_outstanding > 0
+        and open_quantity >= open_outstanding
+        and open_quantity >= minimum
+        and (
+            close_outstanding == 0
+            or close_quantity >= minimum
+        )
+    ):
+
+        result.update({
+            "action": "OPEN",
+            "direction": sides["open_direction"],
+            "quantity": open_quantity,
+            "action_ready": True,
+            "reason": "INDEPENDENT_OPEN_FIRST",
+        })
+
+        return result
+
+    # --------------------------------------------------------
+    # CLOSE FIRST TO RELEASE MARGIN.
+    #
+    # NO AVAILABLE BALANCE GATE.
+    # --------------------------------------------------------
+
+    if close_quantity >= minimum:
+
+        result.update({
+            "action": "CLOSE",
+            "direction": sides["close_direction"],
+            "quantity": close_quantity,
+            "action_ready": True,
+            "reason": "CLOSE_FIRST_RELEASE_MARGIN",
+        })
+
+        return result
+
+    # --------------------------------------------------------
+    # PROGRESSIVE OPENING.
+    # --------------------------------------------------------
+
+    if (
+        open_quantity >= minimum
+        and (
+            closed > opened
+            or close_outstanding == 0
+        )
+    ):
+
+        result.update({
+            "action": "OPEN",
+            "direction": sides["open_direction"],
+            "quantity": open_quantity,
+            "action_ready": True,
+            "reason": "PROGRESSIVE_OPENING",
+        })
+
+        return result
+
+    # --------------------------------------------------------
+    # BALANCE UNAVAILABLE:
+    #
+    # AFTER THE CLOSE LEG HAS FINISHED,
+    # ALLOW THE EXCHANGE TO DECIDE
+    # WHETHER THE OPENING IS EXECUTABLE.
+    # --------------------------------------------------------
+
+    if (
+        available_open is None
+        and close_outstanding == 0
+        and open_outstanding >= minimum
+    ):
+
+        result.update({
+            "action": "OPEN",
+            "direction": sides["open_direction"],
+            "quantity": unit_14_v3_floor(
+                open_outstanding,
+                step
+            ),
+            "action_ready": True,
+            "reason": "DIRECT_OPEN_AFTER_CONFIRMED_CLOSE",
+        })
+
+        return result
+
+    result["reason"] = (
+        "OUTSTANDING_QUANTITY_NOT_CURRENTLY_EXECUTABLE"
+    )
+
+    return result
+
+
+# ============================================================
+# 14.42 RESERVE PERSISTENT STAGE ORDER
+#
+# PERSIST BEFORE POST.
+# ============================================================
+
+def unit_14_reserve_stage_order(
+    cycle,
+    action
+):
+
+    if not action["action_ready"]:
+
+        raise ValueError(
+            "STAGE ACTION NOT READY"
+        )
+
+    stage = action["stage"]
+
+    order_action = action["action"]
+
+    direction = action["direction"]
+
+    quantity = unit_14_v3_D(
+        action["quantity"],
+        allow_zero=False
+    )
+
+    client_id = unit_14_client_order_id(
+        stage,
+        order_action
+    )
+
+    payload = unit_14_order_payload(
+        cycle["order_symbol"],
+        direction,
+        order_action,
+        quantity,
+        client_id
+    )
+
+    db = unit_14_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        pending = db.execute(
+            """
+            SELECT client_order_id
+            FROM unit14_orders
+            WHERE cycle_id = ?
+            AND status IN (
+                'SUBMITTING',
+                'ACK_UNKNOWN',
+                'ACKNOWLEDGED',
+                'PARTIALLY_FILLED'
+            )
+            """,
+            (cycle["cycle_id"],)
+        ).fetchone()
+
+        if pending:
+
+            db.commit()
+
+            return {
+                "created": False,
+                "client_order_id": pending[
+                    "client_order_id"
+                ],
+            }
+
+        current = db.execute(
+            """
+            SELECT *
+            FROM unit14_stage_targets
+            WHERE cycle_id = ?
+            AND stage = ?
+            """,
+            (
+                cycle["cycle_id"],
+                stage
+            )
+        ).fetchone()
+
+        if current is None:
+
+            raise ValueError(
+                "STAGE TARGET UNAVAILABLE"
+            )
+
+        state = unit_14_stage_completion(
+            dict(current)
+        )
+
+        outstanding = (
+            state["close_outstanding"]
+            if order_action == "CLOSE"
+            else state["open_outstanding"]
+        )
+
+        if quantity > outstanding:
+
+            raise ValueError(
+                "ORDER EXCEEDS STAGE OUTSTANDING"
+            )
+
+        now = unit_14_now()
+
+        db.execute(
+            """
+            INSERT INTO unit14_orders (
+                client_order_id,
+                cycle_id,
+                account_id,
+                execution_environment,
+                order_symbol,
+                stage,
+                action,
+                direction,
+                requested_quantity,
+                status,
+                request_payload,
+                created_at,
+                updated_at
+            )
+            VALUES (
+                ?, ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?, ?
+            )
+            """,
+            (
+                client_id,
+                cycle["cycle_id"],
+                cycle["account_id"],
+                cycle["execution_environment"],
+                cycle["order_symbol"],
+                stage,
+                order_action,
+                direction,
+                unit_14_amount(quantity),
+                "SUBMITTING",
+                unit_14_json(payload),
+                now,
+                now
+            )
+        )
+
+        unit_14_event(
+            db,
+            cycle["cycle_id"],
+            "STAGE_ORDER_RESERVED",
+            {
+                "client_order_id": client_id,
+                "stage": stage,
+                "action": order_action,
+                "quantity": quantity,
+            }
+        )
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+        raise
+
+    finally:
+
+        db.close()
+
+    return {
+        "created": True,
+        "client_order_id": client_id,
+        "payload": payload,
+    }
+
+
+# ============================================================
+# 14.43 EXCHANGE RESPONSE NORMALIZATION
+#
+# ACKNOWLEDGMENT IS NOT EXECUTION.
+# ============================================================
+
+def unit_14_response_details(response):
+
+    if not isinstance(response, dict):
+
+        raise ValueError(
+            "INVALID ORDER RESPONSE"
+        )
+
+    record = dict(response)
+
+    if isinstance(
+        response.get("data"),
+        dict
+    ):
+
+        record.update(
+            response["data"]
+        )
+
+    exchange_id = (
+        record.get("orderId")
+        or record.get("order_id")
+    )
+
+    client_id = (
+        record.get("clientOrderId")
+        or record.get("newClientOrderId")
+    )
+
+    raw_status = str(
+        record.get("status")
+        or record.get("orderStatus")
+        or ""
+    ).upper()
+
+    if raw_status == "CANCELLED":
+
+        raw_status = "CANCELED"
+
+    raw_quantity = record.get(
+        "executedQty"
+    )
+
+    if raw_quantity is None:
+
+        raw_quantity = record.get(
+            "filledQty"
+        )
+
+    quantity_reported = (
+        raw_quantity is not None
+    )
+
+    filled = unit_14_v3_D(
+        raw_quantity
+        if quantity_reported
+        else 0
+    )
+
+    average_price = None
+
+    for key in (
+        "avgPrice",
+        "averagePrice",
+        "avgFillPrice",
+        "averageFillPrice"
+    ):
+
+        value = record.get(key)
+
+        if value is not None:
+
+            candidate = unit_14_v3_D(
+                value
+            )
+
+            if candidate > 0:
+
+                average_price = candidate
+                break
+
+    if average_price is None and filled > 0:
+
+        for key in (
+            "cumQuote",
+            "cumQuoteQty",
+            "executedQuoteQty"
+        ):
+
+            value = record.get(key)
+
+            if value is not None:
+
+                quote = unit_14_v3_D(
+                    value
+                )
+
+                if quote > 0:
+
+                    average_price = (
+                        quote / filled
+                    )
+
+                    break
+
+    if raw_status == "FILLED":
+
+        status = (
+            "FILLED"
+            if filled > 0
+            else "ACK_UNKNOWN"
+        )
+
+    elif raw_status in (
+        "REJECTED",
+        "CANCELED",
+        "EXPIRED"
+    ):
+
+        status = (
+            raw_status
+            if quantity_reported
+            else "ACK_UNKNOWN"
+        )
+
+    elif filled > 0:
+
+        status = "PARTIALLY_FILLED"
+
+    elif exchange_id:
+
+        status = "ACKNOWLEDGED"
+
+    else:
+
+        status = "ACK_UNKNOWN"
+
+    return {
+        "exchange_order_id": exchange_id,
+        "client_order_id": client_id,
+        "status": status,
+        "filled_quantity": filled,
+        "quantity_reported": quantity_reported,
+        "average_fill_price": average_price,
+        "symbol": record.get("symbol"),
+        "direction": record.get("positionSide"),
+        "side": record.get("side"),
+        "api_code": response.get("code"),
+        "api_message": (
+            response.get("msg")
+            or response.get("message")
+        ),
+    }
+
+
+# ============================================================
+# 14.44 EXACT ORDER IDENTITY
+# ============================================================
+
+def unit_14_order_identity_matches(
+    order,
+    details,
+    require_identity=True
+):
+
+    expected_client = str(
+        order["client_order_id"]
+    )
+
+    actual_client = str(
+        details.get("client_order_id")
+        or ""
+    )
+
+    expected_exchange = str(
+        order.get("exchange_order_id")
+        or ""
+    )
+
+    actual_exchange = str(
+        details.get("exchange_order_id")
+        or ""
+    )
+
+    if (
+        actual_client
+        and actual_client != expected_client
+    ):
+
+        return False
+
+    if (
+        expected_exchange
+        and actual_exchange
+        and expected_exchange != actual_exchange
+    ):
+
+        return False
+
+    if (
+        details.get("symbol")
+        and details["symbol"] != order["order_symbol"]
+    ):
+
+        return False
+
+    if (
+        details.get("direction")
+        and str(details["direction"]).upper()
+        != order["direction"]
+    ):
+
+        return False
+
+    expected_side = (
+        "BUY"
+        if (
+            order["direction"] == "LONG"
+            and order["action"] == "OPEN"
+        ) or (
+            order["direction"] == "SHORT"
+            and order["action"] == "CLOSE"
+        )
+        else "SELL"
+    )
+
+    if (
+        details.get("side")
+        and str(details["side"]).upper()
+        != expected_side
+    ):
+
+        return False
+
+    matched = (
+        actual_client == expected_client
+        or (
+            bool(expected_exchange)
+            and actual_exchange == expected_exchange
+        )
+    )
+
+    return (
+        bool(matched)
+        if require_identity
+        else True
+    )
+
+
+# ============================================================
+# 14.45 ACK_UNKNOWN PERSISTENCE
+# ============================================================
+
+def unit_14_mark_ack_unknown(
+    client_order_id,
+    error
+):
+
+    db = unit_14_db()
+
+    try:
+
+        db.execute(
+            """
+            UPDATE unit14_orders
+            SET
+                status = 'ACK_UNKNOWN',
+                last_error = ?,
+                updated_at = ?
+            WHERE client_order_id = ?
+            AND status NOT IN (
+                'FILLED',
+                'REJECTED',
+                'CANCELED',
+                'EXPIRED'
+            )
+            """,
+            (
+                str(error)[:1000],
+                unit_14_now(),
+                client_order_id
+            )
+        )
+
+    finally:
+
+        db.close()
+
+    return unit_14_get_order(
+        client_order_id
+    )
+
+
+# ============================================================
+# 14.46 INCREMENTAL FILL PRICE
+# ============================================================
+
+def unit_14_incremental_fill_price(
+    previous_quantity,
+    previous_average,
+    cumulative_quantity,
+    cumulative_average
+):
+
+    previous_quantity = Decimal(
+        str(previous_quantity)
+    )
+
+    cumulative_quantity = Decimal(
+        str(cumulative_quantity)
+    )
+
+    delta = (
+        cumulative_quantity
+        - previous_quantity
+    )
+
+    if delta <= 0:
+
+        return None
+
+    if cumulative_average is None:
+
+        return None
+
+    cumulative_average = Decimal(
+        str(cumulative_average)
+    )
+
+    if previous_quantity == 0:
+
+        return cumulative_average
+
+    if previous_average is None:
+
+        return None
+
+    previous_average = Decimal(
+        str(previous_average)
+    )
+
+    incremental_value = (
+        cumulative_quantity * cumulative_average
+        - previous_quantity * previous_average
+    )
+
+    if incremental_value <= 0:
+
+        return None
+
+    return incremental_value / delta
+
+
+# ============================================================
+# 14.47 PERSISTENT UNIT 13 MOVEMENT HANDOVER
+#
+# SAME DATABASE TRANSACTION AS
+# CONFIRMED UNIT 14 FILL ACCOUNTING.
+# ============================================================
+
+def unit_14_create_movement_handover(
+    db,
+    cycle,
+    transaction_id,
+    movement_type,
+    quantity,
+    execution_price
+):
+
+    handover_id = (
+        transaction_id + ":U13"
+    )
+
+    payload = {
+        "movement_id": handover_id,
+        "lot_id": cycle["lot_id"],
+        "account_id": cycle["account_id"],
+        "execution_environment": cycle[
+            "execution_environment"
+        ],
+        "market_symbol": cycle["market_symbol"],
+        "order_symbol": cycle["order_symbol"],
+        "direction": cycle["direction"],
+        "movement_type": movement_type,
+        "quantity": unit_14_amount(quantity),
+        "execution_price": (
+            unit_14_amount(execution_price)
+            if execution_price is not None
+            else None
+        ),
+        "source_transaction_id": transaction_id,
+        "fill_confirmed": True,
+    }
+
+    db.execute(
+        """
+        INSERT OR IGNORE INTO unit14_handovers (
+            handover_id,
+            cycle_id,
+            handover_type,
+            lot_id,
+            payload,
+            created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            handover_id,
+            cycle["cycle_id"],
+            "EXTERNAL_MOVEMENT",
+            cycle["lot_id"],
+            unit_14_json(payload),
+            unit_14_now()
+        )
+    )
+
+    return payload
+
+
+# ============================================================
+# 14.48 STAGE COUNTER MAPPING
+# ============================================================
+
+def unit_14_cycle_counter(
+    stage,
+    action
+):
+
+    if stage in ("H1", "H2"):
+
+        return (
+            "hedge_closed_quantity"
+            if action == "CLOSE"
+            else "hedge_opened_quantity"
+        )
+
+    if stage in ("R1", "R2"):
+
+        return (
+            "recovery_closed_quantity"
+            if action == "CLOSE"
+            else "recovery_opened_quantity"
+        )
+
+    raise ValueError(
+        "INVALID HEDGE COUNTER"
+    )
+
+
+# ============================================================
+# 14.49 ATOMIC CONFIRMED FILL ACCOUNTING
+#
+# ACTUAL EXECUTED QUANTITY ONLY.
+#
+# ORDER, STAGE, CYCLE, TRANSACTION
+# AND UNIT 13 HANDOVER UPDATED
+# WITHIN THE SAME TRANSACTION.
+# ============================================================
+
+def unit_14_account_stage_response(
+    client_order_id,
+    response,
+    require_identity=True
+):
+
+    details = unit_14_response_details(
+        response
+    )
+
+    db = unit_14_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        row = db.execute(
+            """
+            SELECT *
+            FROM unit14_orders
+            WHERE client_order_id = ?
+            """,
+            (client_order_id,)
+        ).fetchone()
+
+        if row is None:
+
+            raise ValueError(
+                "PERSISTENT ORDER NOT FOUND"
+            )
+
+        order = dict(row)
+
+        if order["stage"] not in UNIT_14_HEDGE_STAGES:
+
+            raise ValueError(
+                "NOT A HEDGE OR RECOVERY ORDER"
+            )
+
+        if not unit_14_order_identity_matches(
+            order,
+            details,
+            require_identity
+        ):
+
+            raise ValueError(
+                "ORDER IDENTITY CONFLICT"
+            )
+
+        cycle = dict(
+            db.execute(
+                """
+                SELECT *
+                FROM unit14_cycles
+                WHERE cycle_id = ?
+                """,
+                (order["cycle_id"],)
+            ).fetchone()
+        )
+
+        stage = dict(
+            db.execute(
+                """
+                SELECT *
+                FROM unit14_stage_targets
+                WHERE cycle_id = ?
+                AND stage = ?
+                """,
+                (
+                    order["cycle_id"],
+                    order["stage"]
+                )
+            ).fetchone()
+        )
+
+        previous_confirmed = Decimal(
+            order["confirmed_quantity"]
+        )
+
+        previous_accounted = Decimal(
+            order["accounted_quantity"]
+        )
+
+        requested = Decimal(
+            order["requested_quantity"]
+        )
+
+        cumulative = (
+            details["filled_quantity"]
+            if details["quantity_reported"]
+            else previous_confirmed
+        )
+
+        if cumulative < previous_confirmed:
+
+            db.commit()
+
+            return {
+                "status": order["status"],
+                "accounted_delta": Decimal("0"),
+                "reason": "STALE_RESPONSE_IGNORED",
+            }
+
+        if cumulative > requested:
+
+            raise ValueError(
+                "EXCHANGE FILL EXCEEDS ORDER"
+            )
+
+        if order["status"] in UNIT_14_TERMINAL_STATES:
+
+            if cumulative != previous_confirmed:
+
+                raise ValueError(
+                    "TERMINAL ORDER FILL CONFLICT"
+                )
+
+            db.commit()
+
+            return {
+                "status": order["status"],
+                "accounted_delta": Decimal("0"),
+                "reason": "ORDER_ALREADY_ACCOUNTED",
+            }
+
+        delta = (
+            cumulative
+            - previous_accounted
+        )
+
+        if delta < 0:
+
+            raise ValueError(
+                "NEGATIVE FILL DELTA"
+            )
+
+        average = details[
+            "average_fill_price"
+        ]
+
+        incremental_price = (
+            unit_14_incremental_fill_price(
+                previous_accounted,
+                order["average_fill_price"],
+                cumulative,
+                average
+            )
+        )
+
+        transaction_id = None
+
+        movement = None
+
+        now = unit_14_now()
+
+        if delta > 0:
+
+            stage_column = (
+                "closed_quantity"
+                if order["action"] == "CLOSE"
+                else "opened_quantity"
+            )
+
+            target_column = (
+                "close_target"
+                if order["action"] == "CLOSE"
+                else "open_target"
+            )
+
+            new_stage_quantity = (
+                Decimal(stage[stage_column])
+                + delta
+            )
+
+            if new_stage_quantity > Decimal(
+                stage[target_column]
+            ):
+
+                raise ValueError(
+                    "CONFIRMED STAGE QUANTITY EXCEEDS TARGET"
+                )
+
+            counter = unit_14_cycle_counter(
+                order["stage"],
+                order["action"]
+            )
+
+            new_counter = (
+                Decimal(cycle[counter])
+                + delta
+            )
+
+            db.execute(
+                "UPDATE unit14_cycles SET "
+                + counter
+                + " = ?, updated_at = ? "
+                + "WHERE cycle_id = ?",
+                (
+                    unit_14_amount(new_counter),
+                    now,
+                    cycle["cycle_id"]
+                )
+            )
+
+            stage[stage_column] = (
+                unit_14_amount(
+                    new_stage_quantity
+                )
+            )
+
+            state = unit_14_stage_completion(
+                stage
+            )
+
+            db.execute(
+                "UPDATE unit14_stage_targets SET "
+                + stage_column
+                + " = ?, completed = ?, "
+                + "completed_at = ?, updated_at = ? "
+                + "WHERE cycle_id = ? AND stage = ?",
+                (
+                    unit_14_amount(
+                        new_stage_quantity
+                    ),
+                    int(state["complete"]),
+                    now if state["complete"] else None,
+                    now,
+                    cycle["cycle_id"],
+                    order["stage"]
+                )
+            )
+
+            transaction_id = (
+                client_order_id
+                + ":"
+                + unit_14_amount(cumulative)
+            )
+
+            db.execute(
+                """
+                INSERT INTO unit14_transactions (
+                    transaction_id,
+                    cycle_id,
+                    client_order_id,
+                    stage,
+                    action,
+                    direction,
+                    quantity,
+                    cumulative_quantity,
+                    execution_price,
+                    created_at
+                )
+                VALUES (
+                    ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?
+                )
+                """,
+                (
+                    transaction_id,
+                    cycle["cycle_id"],
+                    client_order_id,
+                    order["stage"],
+                    order["action"],
+                    order["direction"],
+                    unit_14_amount(delta),
+                    unit_14_amount(cumulative),
+                    (
+                        unit_14_amount(
+                            incremental_price
+                        )
+                        if incremental_price is not None
+                        else None
+                    ),
+                    now
+                )
+            )
+
+            if (
+                order["stage"] in ("H1", "H2")
+                and order["action"] == "CLOSE"
+            ):
+
+                movement = (
+                    unit_14_create_movement_handover(
+                        db,
+                        cycle,
+                        transaction_id,
+                        "HEDGE_CLOSE",
+                        delta,
+                        incremental_price
+                    )
+                )
+
+            elif (
+                order["stage"] in ("R1", "R2")
+                and order["action"] == "OPEN"
+            ):
+
+                movement = (
+                    unit_14_create_movement_handover(
+                        db,
+                        cycle,
+                        transaction_id,
+                        "RECOVERY_OPEN",
+                        delta,
+                        incremental_price
+                    )
+                )
+
+            if state["complete"]:
+
+                db.execute(
+                    """
+                    UPDATE unit14_cycles
+                    SET
+                        status = ?,
+                        active_stage = NULL,
+                        updated_at = ?
+                    WHERE cycle_id = ?
+                    """,
+                    (
+                        order["stage"] + "_COMPLETE",
+                        now,
+                        cycle["cycle_id"]
+                    )
+                )
+
+            unit_14_event(
+                db,
+                cycle["cycle_id"],
+                "CONFIRMED_STAGE_FILL",
+                {
+                    "transaction_id": transaction_id,
+                    "stage": order["stage"],
+                    "action": order["action"],
+                    "quantity": delta,
+                    "cumulative_quantity": cumulative,
+                    "execution_price": incremental_price,
+                    "stage_complete": state["complete"],
+                }
+            )
+
+        status = details["status"]
+
+        if status == "FILLED" and cumulative < requested:
+
+            status = "ACK_UNKNOWN"
+
+        if status == "ACKNOWLEDGED" and cumulative > 0:
+
+            status = "PARTIALLY_FILLED"
+
+        exchange_id = (
+            details["exchange_order_id"]
+            or order["exchange_order_id"]
+        )
+
+        if (
+            average is None
+            and cumulative == previous_confirmed
+        ):
+
+            average = order["average_fill_price"]
+
+        db.execute(
+            """
+            UPDATE unit14_orders
+            SET
+                confirmed_quantity = ?,
+                accounted_quantity = ?,
+                average_fill_price = ?,
+                exchange_order_id = ?,
+                status = ?,
+                exchange_response = ?,
+                last_error = ?,
+                updated_at = ?
+            WHERE client_order_id = ?
+            """,
+            (
+                unit_14_amount(cumulative),
+                unit_14_amount(cumulative),
+                (
+                    unit_14_amount(average)
+                    if average is not None
+                    else None
+                ),
+                exchange_id,
+                status,
+                unit_14_json(response),
+                (
+                    "FILL_PRICE_UNAVAILABLE"
+                    if cumulative > 0 and average is None
+                    else None
+                ),
+                now,
+                client_order_id
+            )
+        )
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+        raise
+
+    finally:
+
+        db.close()
+
+    return {
+        "client_order_id": client_order_id,
+        "exchange_order_id": exchange_id,
+        "cycle_id": order["cycle_id"],
+        "stage": order["stage"],
+        "action": order["action"],
+        "status": status,
+        "confirmed_quantity": cumulative,
+        "accounted_delta": delta,
+        "incremental_fill_price": incremental_price,
+        "transaction_id": transaction_id,
+        "unit13_movement": movement,
+        "reason": "EXCHANGE_RESPONSE_ACCOUNTED",
+    }
+
+
+# ============================================================
+# 14.50 DIRECT STAGE SUBMISSION
+#
+# NO SIGNAL QUALIFICATION.
+# NO BOT_MODE RESTRICTION.
+# NO ENTRY MARGIN REVALIDATION.
+# ============================================================
+
+def unit_14_submit_stage_order(
+    cycle,
+    action,
+    context
+):
+
+    endpoints = unit_14_execution_endpoints(
+        context
+    )
+
+    if cycle["account_id"] != context["account_id"]:
+
+        raise ValueError(
+            "EXECUTION ACCOUNT CONFLICT"
+        )
+
+    if (
+        cycle["execution_environment"]
+        != context["execution_environment"]
+    ):
+
+        raise ValueError(
+            "EXECUTION ENVIRONMENT CONFLICT"
+        )
+
+    with UNIT_14_LOCK:
+
+        reservation = (
+            unit_14_reserve_stage_order(
+                cycle,
+                action
+            )
+        )
+
+        client_id = reservation[
+            "client_order_id"
+        ]
+
+        if not reservation["created"]:
+
+            return {
+                "client_order_id": client_id,
+                "status": "ORDER_RECONCILIATION",
+                "exchange_write": False,
+            }
+
+        payload = reservation["payload"]
+
+        log(
+            "UNIT 14 DIRECT ORDER = "
+            + unit_14_json(payload)
+        )
+
+        try:
+
+            response = unit_14_v3_signed_request(
+                "POST",
+                endpoints["order"],
+                payload,
+                context
+            )
+
+            result = (
+                unit_14_account_stage_response(
+                    client_id,
+                    response,
+                    require_identity=False
+                )
+            )
+
+            result["exchange_write"] = True
+
+            return result
+
+        except Exception as exc:
+
+            unit_14_mark_ack_unknown(
+                client_id,
+                str(exc)
+            )
+
+            return {
+                "client_order_id": client_id,
+                "cycle_id": cycle["cycle_id"],
+                "stage": action["stage"],
+                "action": action["action"],
+                "status": "ACK_UNKNOWN",
+                "accounted_delta": Decimal("0"),
+                "exchange_write": True,
+                "reason": str(exc),
+            }
+
+
+# ============================================================
+# 14.51 ORDER HISTORY NORMALIZATION
+# ============================================================
+
+def unit_14_history_records(response):
+
+    if isinstance(response, list):
+
+        return response
+
+    if not isinstance(response, dict):
+
+        raise ValueError(
+            "INVALID HISTORY RESPONSE"
+        )
+
+    if "code" in response:
+
+        if str(response["code"]) not in (
+            "0", "00000", "200"
+        ):
+
+            raise RuntimeError(
+                "HISTORY API ERROR: "
+                + str(response["code"])
+            )
+
+    for key in (
+        "data",
+        "orders",
+        "orderList",
+        "list",
+        "rows",
+        "records"
+    ):
+
+        if key not in response:
+            continue
+
+        value = response[key]
+
+        if isinstance(value, list):
+
+            return value
+
+        if isinstance(value, dict):
+
+            return unit_14_history_records(
+                value
+            )
+
+    if (
+        response.get("orderId")
+        or response.get("clientOrderId")
+    ):
+
+        return [response]
+
+    raise ValueError(
+        "ORDER HISTORY RECORDS UNAVAILABLE"
+    )
+
+
+# ============================================================
+# 14.52 DIRECT ORDER HISTORY
+# ============================================================
+
+def unit_14_v3_history(
+    symbol,
+    context,
+    page=0,
+    limit=100
+):
+
+    endpoints = unit_14_execution_endpoints(
+        context
+    )
+
+    response = unit_14_v3_signed_request(
+        "GET",
+        endpoints["history"],
+        {
+            "symbol": symbol,
+            "limit": limit,
+            "page": page,
+        },
+        context
+    )
+
+    return unit_14_history_records(
+        response
+    )
+
+
+# ============================================================
+# 14.53 EXACT HISTORY SELECTION
+#
+# NEVER MATCH BY QUANTITY ALONE.
+# ============================================================
+
+def unit_14_find_history_order(
+    order,
+    history
+):
+
+    matches = []
+
+    for record in history:
+
+        if not isinstance(record, dict):
+            continue
+
+        try:
+
+            details = unit_14_response_details(
+                record
+            )
+
+            if unit_14_order_identity_matches(
+                order,
+                details,
+                require_identity=True
+            ):
+
+                matches.append(
+                    (record, details)
+                )
+
+        except Exception:
+
+            continue
+
+    if not matches:
+
+        return None
+
+    exchange_ids = {
+        str(details["exchange_order_id"])
+        for _, details in matches
+        if details["exchange_order_id"]
+    }
+
+    if len(exchange_ids) > 1:
+
+        raise ValueError(
+            "MULTIPLE EXCHANGE ORDER IDENTITIES"
+        )
+
+    def priority(item):
+
+        record, details = item
+
+        timestamp = (
+            record.get("updateTime")
+            or record.get("updatedTime")
+            or record.get("time")
+            or 0
+        )
+
+        try:
+
+            timestamp = int(timestamp)
+
+        except Exception:
+
+            timestamp = 0
+
+        return (
+            details["filled_quantity"],
+            int(
+                details["status"]
+                in UNIT_14_TERMINAL_STATES
+            ),
+            timestamp
+        )
+
+    matches.sort(
+        key=priority,
+        reverse=True
+    )
+
+    return matches[0][0]
+
+
+# ============================================================
+# 14.54 PERSISTENT ORDER RECONCILIATION
+#
+# SEARCH ADDITIONAL HISTORY PAGES
+# WHEN FIRST PAGE DOES NOT CONTAIN
+# THE ORIGINAL ORDER.
+# ============================================================
+
+def unit_14_reconcile_stage_order(
+    order,
+    context,
+    history=None,
+    max_pages=5
+):
+
+    if order["account_id"] != context["account_id"]:
+
+        raise ValueError(
+            "RECONCILIATION ACCOUNT CONFLICT"
+        )
+
+    record = None
+
+    if history is not None:
+
+        record = unit_14_find_history_order(
+            order,
+            history
+        )
+
+    if record is None:
+
+        start_page = (
+            1 if history is not None else 0
+        )
+
+        for page in range(
+            start_page,
+            max_pages
+        ):
+
+            records = unit_14_v3_history(
+                order["order_symbol"],
+                context,
+                page=page
+            )
+
+            record = unit_14_find_history_order(
+                order,
+                records
+            )
+
+            if record is not None:
+
+                break
+
+            if not records:
+
+                break
+
+    if record is None:
+
+        return {
+            "client_order_id": order["client_order_id"],
+            "status": order["status"],
+            "accounted_delta": Decimal("0"),
+            "exchange_write": False,
+            "reason": "ORDER_NOT_YET_LOCATED",
+        }
+
+    result = unit_14_account_stage_response(
+        order["client_order_id"],
+        record,
+        require_identity=True
+    )
+
+    result["exchange_write"] = False
+
+    return result
+
+
+# ============================================================
+# 14.55 ACCOUNT-WIDE HEDGE RECONCILIATION
+#
+# BACKUP ORDERS ARE HANDLED IN PART 3.
+# ============================================================
+
+def unit_14_reconcile_pending_hedges(
+    context
+):
+
+    pending = unit_14_pending_orders(
+        context["account_id"]
+    )
+
+    history_cache = {}
+
+    results = []
+
+    errors = []
+
+    for order in pending:
+
+        if order["stage"] not in UNIT_14_HEDGE_STAGES:
+
+            continue
+
+        symbol = order["order_symbol"]
+
+        try:
+
+            if symbol not in history_cache:
+
+                history_cache[symbol] = (
+                    unit_14_v3_history(
+                        symbol,
+                        context
+                    )
+                )
+
+            result = (
+                unit_14_reconcile_stage_order(
+                    order,
+                    context,
+                    history_cache[symbol]
+                )
+            )
+
+            results.append(result)
+
+        except Exception as exc:
+
+            errors.append({
+                "client_order_id": order[
+                    "client_order_id"
+                ],
+                "cycle_id": order["cycle_id"],
+                "error": str(exc),
+            })
+
+    return {
+        "reconciliation_results": results,
+        "reconciliation_errors": errors,
+        "exchange_write": False,
+    }
+
+
+# ============================================================
+# 14.56 PENDING UNIT 13 HANDOVERS
+# ============================================================
+
+def unit_14_pending_handovers(
+    account_id,
+    handover_type=None
+):
+
+    conditions = [
+        "c.account_id = ?",
+        "h.delivered = 0",
+    ]
+
+    parameters = [
+        account_id
+    ]
+
+    if handover_type is not None:
+
+        conditions.append(
+            "h.handover_type = ?"
+        )
+
+        parameters.append(
+            handover_type
+        )
+
+    db = unit_14_db()
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT h.*
+            FROM unit14_handovers h
+            JOIN unit14_cycles c
+            ON c.cycle_id = h.cycle_id
+            WHERE
+            """
+            + " AND ".join(conditions)
+            + " ORDER BY h.created_at",
+            parameters
+        ).fetchall()
+
+        result = []
+
+        for row in rows:
+
+            item = dict(row)
+
+            item["payload"] = json.loads(
+                item["payload"]
+            )
+
+            result.append(item)
+
+        return result
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 14.57 CONFIRMED HANDOVER DELIVERY
+#
+# MARK DELIVERED ONLY AFTER
+# UNIT 13 SUCCESSFUL APPLICATION.
+# ============================================================
+
+def unit_14_mark_handover_delivered(
+    handover_id
+):
+
+    db = unit_14_db()
+
+    try:
+
+        db.execute(
+            """
+            UPDATE unit14_handovers
+            SET
+                delivered = 1,
+                delivered_at = ?
+            WHERE handover_id = ?
+            """,
+            (
+                unit_14_now(),
+                handover_id
+            )
+        )
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 14.58 IMMEDIATE UNIT 13 MOVEMENT DELIVERY
+#
+# NO WAIT FOR NEXT ENTRY CYCLE.
+#
+# UNIT 13 MOVEMENT ID MUST BE
+# IDEMPOTENT ACROSS RESTARTS.
+# ============================================================
+
+def unit_14_deliver_original_movements(
+    account_id
+):
+
+    pending = unit_14_pending_handovers(
+        account_id,
+        "EXTERNAL_MOVEMENT"
+    )
+
+    delivered = []
+
+    errors = []
+
+    for handover in pending:
+
+        movement = handover["payload"]
+
+        try:
+
+            lot = unit_13_get_lot(
+                movement["lot_id"]
+            )
+
+            if lot is None:
+
+                raise ValueError(
+                    "UNIT 13 LOT UNAVAILABLE"
+                )
+
+            if lot["account_id"] != account_id:
+
+                raise ValueError(
+                    "MOVEMENT ACCOUNT CONFLICT"
+                )
+
+            result = (
+                unit_13_apply_external_movement(
+                    movement["lot_id"],
+                    movement["movement_id"],
+                    movement["movement_type"],
+                    movement["quantity"],
+                    movement.get("execution_price"),
+                    movement.get(
+                        "source_transaction_id"
+                    )
+                )
+            )
+
+            if result is None:
+
+                raise RuntimeError(
+                    "UNIT 13 MOVEMENT NOT CONFIRMED"
+                )
+
+            unit_14_mark_handover_delivered(
+                handover["handover_id"]
+            )
+
+            delivered.append({
+                "handover_id": handover["handover_id"],
+                "movement": movement,
+                "result": result,
+            })
+
+        except Exception as exc:
+
+            errors.append({
+                "handover_id": handover["handover_id"],
+                "error": str(exc),
+            })
+
+            # Preserve chronological ordering
+            # of outstanding movement records.
+
+            break
+
+    return {
+        "delivered": delivered,
+        "errors": errors,
+    }
+
+
+# ============================================================
+# 14.59 SYNCHRONIZE TP1 COMPLETION
+#
+# NO NEW HEDGE AFTER TP1.
+#
+# EXISTING HEDGE RECOVERY CONTINUES.
+# ============================================================
+
+def unit_14_sync_original_lot(
+    cycle_id
+):
+
+    cycle = unit_14_get_cycle(
+        cycle_id
+    )
+
+    lot = unit_13_get_lot(
+        cycle["lot_id"]
+    )
+
+    if lot is None:
+
+        return cycle
+
+    tp1_completed = int(
+        bool(lot.get("tp1_completed"))
+    )
+
+    db = unit_14_db()
+
+    try:
+
+        db.execute(
+            """
+            UPDATE unit14_cycles
+            SET
+                tp1_completed = ?,
+                updated_at = ?
+            WHERE cycle_id = ?
+            """,
+            (
+                tp1_completed,
+                unit_14_now(),
+                cycle_id
+            )
+        )
+
+    finally:
+
+        db.close()
+
+    return unit_14_get_cycle(
+        cycle_id
+    )
+
+
+# ============================================================
+# 14.60 ZERO RECOVERY STAGE COMPLETION
+#
+# DIRECT R1 AFTER H1:
+#
+# R2 MAY HAVE ZERO ACTUAL TARGET.
+#
+# DO NOT WAIT FOR AN UNNECESSARY
+# SECOND RECOVERY THRESHOLD.
+# ============================================================
+
+def unit_14_complete_zero_recovery_stages(
+    cycle_id
+):
+
+    db = unit_14_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        cycle = db.execute(
+            """
+            SELECT *
+            FROM unit14_cycles
+            WHERE cycle_id = ?
+            """,
+            (cycle_id,)
+        ).fetchone()
+
+        if not cycle["recovery_started"]:
+
+            db.commit()
+
+            return
+
+        rows = db.execute(
+            """
+            SELECT *
+            FROM unit14_stage_targets
+            WHERE cycle_id = ?
+            AND stage IN ('R1', 'R2')
+            """,
+            (cycle_id,)
+        ).fetchall()
+
+        now = unit_14_now()
+
+        for row in rows:
+
+            if (
+                Decimal(row["close_target"]) == 0
+                and Decimal(row["open_target"]) == 0
+            ):
+
+                db.execute(
+                    """
+                    UPDATE unit14_stage_targets
+                    SET
+                        activated = 1,
+                        completed = 1,
+                        activated_at = COALESCE(
+                            activated_at, ?
+                        ),
+                        completed_at = COALESCE(
+                            completed_at, ?
+                        ),
+                        updated_at = ?
+                    WHERE cycle_id = ?
+                    AND stage = ?
+                    """,
+                    (
+                        now,
+                        now,
+                        now,
+                        cycle_id,
+                        row["stage"]
+                    )
+                )
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 14.61 ACTUAL RECOVERY COMPLETION
+#
+# BOTH ORIGINAL DEFICIT AND
+# REMAINING OPPOSITE QUANTITY
+# MUST BE RESOLVED.
+# ============================================================
+
+def unit_14_refresh_recovery_completion(
+    cycle_id
+):
+
+    unit_14_complete_zero_recovery_stages(
+        cycle_id
+    )
+
+    db = unit_14_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        cycle = dict(
+            db.execute(
+                """
+                SELECT *
+                FROM unit14_cycles
+                WHERE cycle_id = ?
+                """,
+                (cycle_id,)
+            ).fetchone()
+        )
+
+        if not cycle["recovery_started"]:
+
+            db.commit()
+
+            return cycle
+
+        stages = {
+            row["stage"]: dict(row)
+            for row in db.execute(
+                """
+                SELECT *
+                FROM unit14_stage_targets
+                WHERE cycle_id = ?
+                AND stage IN ('R1', 'R2')
+                """,
+                (cycle_id,)
+            ).fetchall()
+        }
+
+        distribution = (
+            unit_14_cycle_distribution(
+                cycle
+            )
+        )
+
+        complete = (
+            bool(stages["R1"]["completed"])
+            and bool(stages["R2"]["completed"])
+            and distribution[
+                "remaining_opposite_quantity"
+            ] == 0
+            and distribution[
+                "remaining_original_deficit"
+            ] == 0
+        )
+
+        if complete and not cycle["recovery_complete"]:
+
+            now = unit_14_now()
+
+            db.execute(
+                """
+                UPDATE unit14_cycles
+                SET
+                    recovery_complete = 1,
+                    status = 'RECOVERY_COMPLETE',
+                    active_stage = NULL,
+                    updated_at = ?
+                WHERE cycle_id = ?
+                """,
+                (
+                    now,
+                    cycle_id
+                )
+            )
+
+            unit_14_event(
+                db,
+                cycle_id,
+                "ACTUAL_RECOVERY_COMPLETE",
+                distribution
+            )
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+        raise
+
+    finally:
+
+        db.close()
+
+    return unit_14_get_cycle(
+        cycle_id
+    )
+
+
+# ============================================================
+# 14.62 FRESH MARKET PRICE
+#
+# DYNAMIC ATR IS SUPPLIED BY
+# THE CURRENT MARKET ANALYSIS SCAN.
+# ============================================================
+
+def unit_14_refresh_market(
+    config,
+    cycle,
+    market_data
+):
+
+    symbol = cycle["market_symbol"]
+
+    existing = unit_14_cycle_market_data(
+        cycle,
+        market_data
+    )
+
+    snapshot = weex_mark_price(
+        symbol=symbol,
+        config=config
+    )
+
+    reported_symbol = (
+        snapshot.get("symbol")
+        or snapshot.get("market_symbol")
+    )
+
+    if reported_symbol != symbol:
+
+        raise ValueError(
+            "FRESH MARKET SYMBOL CONFLICT"
+        )
+
+    mark = snapshot.get("price")
+
+    if mark is None:
+
+        mark = snapshot.get("mark_price")
+
+    return {
+        symbol: {
+            "market_symbol": symbol,
+            "symbol": symbol,
+            "mark_price": unit_14_v3_D(
+                mark,
+                allow_zero=False
+            ),
+            "dynamic_atr": existing["dynamic_atr"],
+        }
+    }
+
+
+# ============================================================
+# 14.63 FRESH PHYSICAL POSITIONS
+#
+# NO ACCOUNT BALANCE DEPENDENCY.
+# ============================================================
+
+def unit_14_refresh_positions(
+    context
+):
+
+    return unit_8_account_positions(
+        context
+    )
+
+
+# ============================================================
+# 14.64 EXECUTE ONE PROTECTION STAGE
+#
+# REASSESS AFTER EVERY CONFIRMED LEG.
+#
+# NO ARTIFICIAL COOLDOWN.
+# ============================================================
+
+def unit_14_execute_stage(
+    config,
+    context,
+    cycle_id,
+    stage,
+    market_data,
+    contract=None
+):
+
+    executions = []
+
+    actions = []
+
+    errors = []
+
+    unit_14_activate_stage(
+        cycle_id,
+        stage
+    )
+
+    for progression in range(
+        UNIT_14_MAX_PROGRESSIONS
+    ):
+
+        cycle = unit_14_get_cycle(
+            cycle_id
+        )
+
+        state = unit_14_stage_completion(
+            unit_14_stage_targets(
+                cycle_id
+            )[stage]
+        )
+
+        if state["complete"]:
+
+            break
+
+        if unit_14_pending_orders(
+            context["account_id"],
+            cycle_id
+        ):
+
+            break
+
+        try:
+
+            positions = unit_14_refresh_positions(
+                context
+            )
+
+            current_market = unit_14_refresh_market(
+                config,
+                cycle,
+                market_data
+            )
+
+            market = unit_14_cycle_market_data(
+                cycle,
+                current_market
+            )
+
+            balance = unit_14_available_balance(
+                context
+            )
+
+            action = unit_14_select_stage_action(
+                config,
+                cycle,
+                stage,
+                market["mark_price"],
+                positions,
+                balance,
+                contract
+            )
+
+            actions.append(action)
+
+            if not action["action_ready"]:
+
+                break
+
+            result = unit_14_submit_stage_order(
+                cycle,
+                action,
+                context
+            )
+
+            executions.append(result)
+
+            client_id = result.get(
+                "client_order_id"
+            )
+
+            if not client_id:
+
+                break
+
+            order = unit_14_get_order(
+                client_id
+            )
+
+            if order is None:
+
+                break
+
+            if order["status"] in UNIT_14_PENDING_STATES:
+
+                try:
+
+                    reconciliation = (
+                        unit_14_reconcile_stage_order(
+                            order,
+                            context
+                        )
+                    )
+
+                    executions.append(
+                        reconciliation
+                    )
+
+                except Exception as exc:
+
+                    errors.append({
+                        "client_order_id": client_id,
+                        "error": str(exc),
+                    })
+
+                order = unit_14_get_order(
+                    client_id
+                )
+
+            delivery = (
+                unit_14_deliver_original_movements(
+                    context["account_id"]
+                )
+            )
+
+            errors.extend(
+                delivery["errors"]
+            )
+
+            if delivery["errors"]:
+
+                break
+
+            if order["status"] in UNIT_14_PENDING_STATES:
+
+                break
+
+            if order["status"] not in (
+                "FILLED",
+                "CANCELED",
+                "EXPIRED"
+            ):
+
+                break
+
+            if Decimal(
+                order["confirmed_quantity"]
+            ) <= 0:
+
+                break
+
+            # A terminal partial fill is
+            # accounted and the remaining
+            # stage quantity is recalculated.
+
+        except Exception as exc:
+
+            errors.append({
+                "cycle_id": cycle_id,
+                "stage": stage,
+                "progression": progression,
+                "error": str(exc),
+            })
+
+            break
+
+    final_state = unit_14_stage_completion(
+        unit_14_stage_targets(
+            cycle_id
+        )[stage]
+    )
+
+    if stage in ("R1", "R2"):
+
+        unit_14_refresh_recovery_completion(
+            cycle_id
+        )
+
+    return {
+        "cycle_id": cycle_id,
+        "stage": stage,
+        "actions": actions,
+        "executions": executions,
+        "stage_state": final_state,
+        "stage_complete": final_state["complete"],
+        "errors": errors,
+        "exchange_write": any(
+            item.get("exchange_write", False)
+            for item in executions
+        ),
+    }
+
+
+# ============================================================
+# 14.65 COMBINED HEDGE AND RECOVERY
+#
+# H1 + H2 IN THE SAME SCAN.
+#
+# R1 + R2 IN THE SAME SCAN.
+#
+# DIRECT R1 AFTER H1.
+#
+# DO NOT REOPEN COMPLETED STAGES.
+# ============================================================
+
+def unit_14_execute_protection_cycle(
+    config,
+    context,
+    cycle_id,
+    market_data,
+    contract=None
+):
+
+    plans = []
+
+    stage_results = []
+
+    errors = []
+
+    with UNIT_14_LOCK:
+
+        cycle = unit_14_sync_original_lot(
+            cycle_id
+        )
+
+        if unit_14_pending_orders(
+            context["account_id"],
+            cycle_id
+        ):
+
+            return {
+                "cycle_id": cycle_id,
+                "status": "ORDER_RECONCILIATION",
+                "stage_results": [],
+                "exchange_write": False,
+            }
+
+        for _ in range(4):
+
+            cycle = unit_14_get_cycle(
+                cycle_id
+            )
+
+            if cycle["recovery_complete"]:
+
+                break
+
+            current_market = unit_14_refresh_market(
+                config,
+                cycle,
+                market_data
+            )
+
+            plan = unit_14_protection_plan(
+                config,
+                context,
+                cycle,
+                current_market
+            )
+
+            plans.append(plan)
+
+            if plan["start_recovery"]:
+
+                cycle = (
+                    unit_14_prepare_recovery_targets(
+                        cycle_id
+                    )
+                )
+
+                if not cycle["recovery_started"]:
+
+                    break
+
+                unit_14_complete_zero_recovery_stages(
+                    cycle_id
+                )
+
+            selected = plan["selected_stages"]
+
+            if not selected:
+
+                break
+
+            stage = selected[0]
+
+            stages = unit_14_stage_targets(
+                cycle_id
+            )
+
+            state = unit_14_stage_completion(
+                stages[stage]
+            )
+
+            if state["complete"]:
+
+                if len(selected) > 1:
+
+                    stage = selected[1]
+
+                else:
+
+                    break
+
+            result = unit_14_execute_stage(
+                config,
+                context,
+                cycle_id,
+                stage,
+                current_market,
+                contract
+            )
+
+            stage_results.append(result)
+
+            errors.extend(
+                result["errors"]
+            )
+
+            if not result["stage_complete"]:
+
+                break
+
+            # Preserve the combined trigger
+            # already observed in this scan.
+
+            if len(selected) > 1:
+
+                next_stage = selected[1]
+
+                if next_stage != stage:
+
+                    current_cycle = (
+                        unit_14_get_cycle(
+                            cycle_id
+                        )
+                    )
+
+                    next_state = (
+                        unit_14_stage_completion(
+                            unit_14_stage_targets(
+                                cycle_id
+                            )[next_stage]
+                        )
+                    )
+
+                    if (
+                        not next_state["complete"]
+                        and not current_cycle[
+                            "recovery_complete"
+                        ]
+                    ):
+
+                        if (
+                            next_stage == "H2"
+                            and current_cycle[
+                                "tp1_completed"
+                            ]
+                        ):
+
+                            break
+
+                        combined_result = (
+                            unit_14_execute_stage(
+                                config,
+                                context,
+                                cycle_id,
+                                next_stage,
+                                current_market,
+                                contract
+                            )
+                        )
+
+                        stage_results.append(
+                            combined_result
+                        )
+
+                        errors.extend(
+                            combined_result["errors"]
+                        )
+
+                        if not combined_result[
+                            "stage_complete"
+                        ]:
+
+                            break
+
+        final_cycle = (
+            unit_14_refresh_recovery_completion(
+                cycle_id
+            )
+        )
+
+    return {
+        "cycle_id": cycle_id,
+        "plans": plans,
+        "stage_results": stage_results,
+        "cycle": final_cycle,
+        "status": final_cycle["status"],
+        "recovery_complete": bool(
+            final_cycle["recovery_complete"]
+        ),
+        "errors": errors,
+        "exchange_write": any(
+            item["exchange_write"]
+            for item in stage_results
+        ),
+    }
+
+
+# ============================================================
+# 14.66 ACCOUNT-WIDE HEDGE MANAGEMENT
+#
+# LONG AND SHORT CYCLES INDEPENDENT.
+#
+# FAILURE OF ONE CYCLE DOES NOT
+# TERMINATE OTHER CYCLES.
+# ============================================================
+
+def unit_14_manage_protection_cycles(
+    config,
+    context,
+    market_data,
+    contracts=None
+):
+
+    contracts = contracts or {}
+
+    reconciliation = (
+        unit_14_reconcile_pending_hedges(
+            context
+        )
+    )
+
+    delivery = (
+        unit_14_deliver_original_movements(
+            context["account_id"]
+        )
+    )
+
+    cycles = unit_14_active_cycles(
+        context["account_id"]
+    )
+
+    results = []
+
+    errors = []
+
+    errors.extend(
+        reconciliation["reconciliation_errors"]
+    )
+
+    errors.extend(
+        delivery["errors"]
+    )
+
+    for cycle in cycles:
+
+        if cycle["recovery_complete"]:
+
+            continue
+
+        try:
+
+            result = (
+                unit_14_execute_protection_cycle(
+                    config,
+                    context,
+                    cycle["cycle_id"],
+                    market_data,
+                    contracts.get(
+                        cycle["market_symbol"]
+                    )
+                )
+            )
+
+            results.append(result)
+
+            errors.extend(
+                result.get("errors", [])
+            )
+
+        except Exception as exc:
+
+            errors.append({
+                "cycle_id": cycle["cycle_id"],
+                "order_symbol": cycle["order_symbol"],
+                "direction": cycle["direction"],
+                "error": str(exc),
+            })
+
+    return {
+        "active_cycle_count": len(cycles),
+        "protection_results": results,
+        "reconciliation": reconciliation,
+        "movement_delivery": delivery,
+        "errors": errors,
+        "management_continues": True,
+        "exchange_write": any(
+            item.get("exchange_write", False)
+            for item in results
+        ),
+    }
+
+
+# ============================================================
+# 14.67 PROTECTION EXECUTION REPORT
+# ============================================================
+
+def unit_14_protection_report(
+    result
+):
+
+    log("=" * 72)
+
+    log("WEEX UNIT 14 V9 PROTECTION EXECUTION")
+
+    cycle = result.get("cycle") or {}
+
+    for label, key in (
+        ("CYCLE ID", "cycle_id"),
+        ("SYMBOL", "order_symbol"),
+        ("DIRECTION", "direction"),
+        ("ORIGINAL ENTRY", "original_entry"),
+        ("ADVERSE PEAK", "adverse_peak"),
+        ("MARK PRICE", "latest_mark"),
+        ("DYNAMIC ATR", "dynamic_atr"),
+        ("HEDGE CLOSED", "hedge_closed_quantity"),
+        ("HEDGE OPENED", "hedge_opened_quantity"),
+        ("RECOVERY CLOSED", "recovery_closed_quantity"),
+        ("RECOVERY OPENED", "recovery_opened_quantity"),
+        ("RECOVERY COMPLETE", "recovery_complete"),
+        ("STATUS", "status"),
+    ):
+
+        log(
+            "UNIT 14 "
+            + label
+            + " = "
+            + str(cycle.get(key))
+        )
+
+    plans = result.get(
+        "plans", []
+    )
+
+    if plans:
+
+        plan = plans[-1]
+
+        for stage in UNIT_14_HEDGE_STAGES:
+
+            log(
+                "UNIT 14 "
+                + stage
+                + " PRICE = "
+                + str(
+                    plan["references"].get(stage)
+                )
+            )
+
+            log(
+                "UNIT 14 "
+                + stage
+                + " REACHED = "
+                + str(
+                    plan["triggers"].get(stage)
+                )
+            )
+
+    cycle_id = cycle.get("cycle_id")
+
+    if cycle_id:
+
+        stages = unit_14_stage_targets(
+            cycle_id
+        )
+
+        for stage in UNIT_14_HEDGE_STAGES:
+
+            state = unit_14_stage_completion(
+                stages[stage]
+            )
+
+            log(
+                "UNIT 14 "
+                + stage
+                + " STATE = "
+                + unit_14_json(state)
+            )
+
+    for stage_result in result.get(
+        "stage_results", []
+    ):
+
+        for execution in stage_result.get(
+            "executions", []
+        ):
+
+            log(
+                "UNIT 14 EXECUTION = "
+                + unit_14_json(execution)
+            )
+
+    for error in result.get(
+        "errors", []
+    ):
+
+        log(
+            "UNIT 14 ERROR = "
+            + unit_14_json(error)
+        )
+
+    log("=" * 72)
+
+
+# ============================================================
+# 14.68 OPTIONAL LOCAL EXECUTION TESTS
+#
+# NO NETWORK.
+# NO SQLITE MUTATION.
+# NO EXCHANGE ORDER.
+# ============================================================
+
+def unit_14_part2_local_test():
+
+    D = Decimal
+
+    tests = {}
+
+    cases = (
+        ("LONG", "OPEN", "BUY"),
+        ("LONG", "CLOSE", "SELL"),
+        ("SHORT", "OPEN", "SELL"),
+        ("SHORT", "CLOSE", "BUY"),
+    )
+
+    for direction, action, expected in cases:
+
+        payload = unit_14_order_payload(
+            "TESTSUSDT",
+            direction,
+            action,
+            "6.5",
+            "TEST-ORDER"
+        )
+
+        tests[
+            direction + "_" + action
+        ] = (
+            payload["side"] == expected
+            and payload["positionSide"] == direction
+            and payload["quantity"] == "6.5"
+        )
+
+    incremental = (
+        unit_14_incremental_fill_price(
+            D("5"),
+            D("3.200"),
+            D("10"),
+            D("3.250")
+        )
+    )
+
+    tests["INCREMENTAL_FILL_PRICE"] = (
+        incremental == D("3.300")
+    )
+
+    acknowledged = unit_14_response_details({
+        "orderId": "123",
+        "status": "NEW",
+        "executedQty": "0",
+    })
+
+    tests["ACK_NOT_FILL"] = (
+        acknowledged["status"] == "ACKNOWLEDGED"
+        and acknowledged["filled_quantity"] == 0
+    )
+
+    partial = unit_14_response_details({
+        "orderId": "123",
+        "status": "PARTIALLY_FILLED",
+        "executedQty": "3",
+        "avgPrice": "3.200",
+    })
+
+    tests["PARTIAL_FILL"] = (
+        partial["status"] == "PARTIALLY_FILLED"
+        and partial["filled_quantity"] == D("3")
+    )
+
+    filled = unit_14_response_details({
+        "orderId": "123",
+        "status": "FILLED",
+        "executedQty": "6",
+        "avgPrice": "3.200",
+    })
+
+    tests["CONFIRMED_FILL"] = (
+        filled["status"] == "FILLED"
+        and filled["filled_quantity"] == D("6")
+    )
+
+    incomplete_stage = {
+        "close_target": "6",
+        "open_target": "6",
+        "closed_quantity": "5",
+        "opened_quantity": "6",
+        "activated": 1,
+    }
+
+    state = unit_14_stage_completion(
+        incomplete_stage
+    )
+
+    tests["UNEQUAL_LEGS_NOT_COMPLETE"] = (
+        not state["complete"]
+        and state["close_outstanding"] == D("1")
+        and state["open_outstanding"] == D("0")
+    )
+
+    completed_stage = {
+        **incomplete_stage,
+        "closed_quantity": "6",
+    }
+
+    tests["BOTH_LEGS_COMPLETE"] = (
+        unit_14_stage_completion(
+            completed_stage
+        )["complete"]
+    )
+
+    return {
+        "tests": tests,
+        "passed": sum(
+            bool(value)
+            for value in tests.values()
+        ),
+        "total": len(tests),
+        "all_pass": all(tests.values()),
+        "exchange_write": False,
+    }
+
+
+# ============================================================
+# END UNIT 14 V9
+# PART 2 OF 3
+#
+# DIRECT H1 / H2 / R1 / R2 EXECUTION.
+#
+# OPEN FIRST WHEN EXECUTABLE.
+#
+# CLOSE FIRST WHEN MARGIN IS LIMITED.
+#
+# PROGRESSIVE OPENING.
+#
+# CONFIRMED INCREMENTAL FILL ACCOUNTING.
+#
+# PERSISTENT ORDER RECONCILIATION.
+#
+# COMBINED HEDGE AND RECOVERY.
+#
+# DIRECT R1 AFTER H1.
+#
+# IMMEDIATE UNIT 13 MOVEMENT HANDOVER.
+#
+# NO BOT_MODE MANAGEMENT RESTRICTION.
+#
+# NO ENTRY QUALIFICATION DEPENDENCY.
+#
+# PART 3 STARTS AT ZERO INDENTATION.
+# ============================================================
+
+
