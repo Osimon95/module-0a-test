@@ -5590,3 +5590,917 @@ def unit_6_scalp_quality(
 #
 # PART 2 STARTS AT ZERO INDENTATION.
 # ============================================================
+
+
+# ============================================================
+# START COMPLETE UNIT 6 V10 - PART 2
+#
+# INDEPENDENT STRATEGY-SPECIFIC FEE COVERAGE
+# EXISTING RENDER SWITCH PRESERVED
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 6.4 FEE COVERAGE RENDER CONTROL
+#
+# TRUE  = ENFORCE FEE COVERAGE FOR NEW SIGNALS
+# FALSE = BYPASS FEE COVERAGE ADMISSION
+#
+# DOES NOT CONTROL EXISTING POSITION MANAGEMENT.
+# ============================================================
+
+def unit_6_fee_coverage_enabled(config=None):
+
+    raw = os.getenv(
+        "SIGNAL_FEE_COVERAGE_ENABLED"
+    )
+
+    if raw is not None:
+
+        value = raw.strip().lower()
+
+        if value in (
+            "true",
+            "1",
+            "yes",
+            "on"
+        ):
+
+            return True
+
+        if value in (
+            "false",
+            "0",
+            "no",
+            "off"
+        ):
+
+            return False
+
+    if isinstance(config, dict):
+
+        controls = config.get(
+            "controls",
+            {}
+        )
+
+        strategy = config.get(
+            "strategy",
+            {}
+        )
+
+        for section in (
+            controls,
+            strategy
+        ):
+
+            for key in (
+
+                "SIGNAL_FEE_COVERAGE_ENABLED",
+
+                "signal_fee_coverage_enabled"
+
+            ):
+
+                value = section.get(key)
+
+                if isinstance(value, bool):
+
+                    return value
+
+    return True
+
+
+# ============================================================
+# 6.5 INDEPENDENT TRANSACTION COST ESTIMATION
+#
+# PERCENTAGE UNITS:
+#
+# 0.08 = 0.08 PERCENT
+# 0.16 = 0.16 PERCENT
+#
+# NO EXCHANGE CREDENTIALS REQUIRED.
+# NO ACCOUNT BALANCE REQUIRED.
+# NO LEVERAGE MODIFICATION.
+# ============================================================
+
+def unit_6_transaction_cost(
+    settings=None,
+    candidate=None
+):
+
+    if settings is None:
+
+        settings = {}
+
+    if candidate is None:
+
+        candidate = {}
+
+    taker_fee = unit_6_number(
+
+        settings.get(
+
+            "estimated_taker_fee_percent",
+
+            candidate.get(
+
+                "estimated_taker_fee_pct",
+
+                0.08
+            )
+        ),
+
+        "ESTIMATED TAKER FEE"
+    )
+
+    slippage = unit_6_number(
+
+        settings.get(
+
+            "estimated_slippage_percent",
+
+            candidate.get(
+
+                "estimated_slippage_pct",
+
+                0.0
+            )
+        ),
+
+        "ESTIMATED SLIPPAGE"
+    )
+
+    multiplier = unit_6_number(
+
+        settings.get(
+
+            "minimum_fee_coverage_multiplier",
+
+            candidate.get(
+
+                "scalp_minimum_fee_coverage",
+
+                2.0
+            )
+        ),
+
+        "FEE COVERAGE MULTIPLIER"
+    )
+
+    include_entry = settings.get(
+
+        "include_entry_fee",
+
+        True
+
+    ) is True
+
+    include_exit = settings.get(
+
+        "include_exit_fee",
+
+        True
+
+    ) is True
+
+    if min(taker_fee, slippage) < 0:
+
+        raise ValueError(
+            "UNIT 6 INVALID TRANSACTION COST"
+        )
+
+    if multiplier < 1:
+
+        raise ValueError(
+            "UNIT 6 INVALID FEE MULTIPLIER"
+        )
+
+    entry_fee = (
+
+        taker_fee
+
+        if include_entry
+
+        else 0.0
+    )
+
+    exit_fee = (
+
+        taker_fee
+
+        if include_exit
+
+        else 0.0
+    )
+
+    round_trip_fee = (
+
+        entry_fee
+
+        + exit_fee
+
+        + slippage
+    )
+
+    required_move = (
+
+        round_trip_fee
+
+        * multiplier
+    )
+
+    # --------------------------------------------------------
+    # COST ESTIMATE COMPLETENESS
+    #
+    # THIS IS NOT EXCHANGE FEE VERIFICATION.
+    # NO AUTHENTICATED EXCHANGE REQUEST IS REQUIRED.
+    # --------------------------------------------------------
+
+    estimate_complete = bool(
+
+        include_entry
+
+        and include_exit
+
+        and taker_fee > 0
+
+        and round_trip_fee > 0
+    )
+
+    return {
+
+        "estimated_taker_fee_pct":
+            taker_fee,
+
+        "estimated_entry_fee_pct":
+            entry_fee,
+
+        "estimated_exit_fee_pct":
+            exit_fee,
+
+        "estimated_slippage_pct":
+            slippage,
+
+        "estimated_round_trip_fee_pct":
+            round_trip_fee,
+
+        "fee_coverage_multiplier":
+            multiplier,
+
+        "required_move_pct":
+            required_move,
+
+        "fee_estimate_complete":
+            estimate_complete,
+
+        "fee_estimate_verified":
+            estimate_complete,
+
+        "fee_estimate_source":
+            "CONFIGURED_TRANSACTION_COST",
+    }
+
+
+# ============================================================
+# 6.6 INDEPENDENT PROJECTED PRICE MOVEMENT
+#
+# ORIGINAL STRATEGY-SPECIFIC FORMULAS PRESERVED.
+#
+# BREAKOUT  = MEASURED RANGE
+# STRUCTURE = SUPPORT / RESISTANCE
+# SCALP     = MINIMUM OF 5M MOVEMENT AND ATR %
+#
+# NO STRATEGY RECLASSIFICATION.
+# NO VERSION MATCHING.
+# ============================================================
+
+def unit_6_projected_movement(
+    mode,
+    side,
+    analysis
+):
+
+    mode = str(mode).upper()
+
+    side = str(side).upper()
+
+    price = unit_6_number(
+
+        analysis["latest_close"],
+
+        "REFERENCE PRICE"
+    )
+
+    if price <= 0:
+
+        raise ValueError(
+            "UNIT 6 INVALID REFERENCE PRICE"
+        )
+
+    result = {
+
+        "mode": mode,
+
+        "direction": side,
+
+        "reference_price": price,
+
+        "target_price": None,
+
+        "target_distance": 0.0,
+
+        "projected_move_pct": 0.0,
+
+        "fee_coverage_method":
+            "NOT_APPLICABLE",
+
+        "projection_available": False,
+
+        "projection_reason":
+            "NO_APPLICABLE_STRATEGY",
+    }
+
+    if side not in (
+
+        "LONG",
+
+        "SHORT"
+    ):
+
+        result["projection_reason"] = (
+            "NO_VALID_DIRECTION"
+        )
+
+        return result
+
+    # ========================================================
+    # BREAKOUT AND STRUCTURE MARKET RANGE
+    # ========================================================
+
+    if mode in (
+
+        "BREAKOUT",
+
+        "STRUCTURE"
+    ):
+
+        support = unit_6_number(
+
+            analysis["support20"],
+
+            "SUPPORT"
+        )
+
+        resistance = unit_6_number(
+
+            analysis["resistance20"],
+
+            "RESISTANCE"
+        )
+
+        result.update({
+
+            "support": support,
+
+            "resistance": resistance,
+        })
+
+        if not (
+
+            support > 0
+
+            and resistance > support
+        ):
+
+            result["projection_reason"] = (
+                "INVALID_MARKET_RANGE"
+            )
+
+            return result
+
+        measured_range = (
+
+            resistance
+
+            - support
+        )
+
+        result["measured_range"] = (
+            measured_range
+        )
+
+        # ====================================================
+        # STRUCTURE: SUPPORT / RESISTANCE TARGET
+        # ====================================================
+
+        if mode == "STRUCTURE":
+
+            target = (
+
+                resistance
+
+                if side == "LONG"
+
+                else support
+            )
+
+            method = (
+                "STRUCTURE_SUPPORT_RESISTANCE"
+            )
+
+        # ====================================================
+        # BREAKOUT: MEASURED RANGE TARGET
+        # ====================================================
+
+        else:
+
+            target = (
+
+                resistance + measured_range
+
+                if side == "LONG"
+
+                else support - measured_range
+            )
+
+            method = (
+                "BREAKOUT_MEASURED_RANGE"
+            )
+
+        distance = (
+
+            target - price
+
+            if side == "LONG"
+
+            else price - target
+        )
+
+        distance = max(
+
+            0.0,
+
+            distance
+        )
+
+        projected_move = (
+
+            distance
+
+            / price
+
+            * 100.0
+        )
+
+        result.update({
+
+            "target_price":
+                target,
+
+            "target_distance":
+                distance,
+
+            "projected_move_pct":
+                projected_move,
+
+            "fee_coverage_method":
+                method,
+
+            "projection_available":
+                True,
+
+            "projection_reason":
+                "PROJECTED",
+        })
+
+        return result
+
+    # ========================================================
+    # SCALP: SHORT-TERM OBSERVED MOVEMENT
+    #
+    # ORIGINAL FORMULA:
+    #
+    # MIN(ABSOLUTE 5M MOVEMENT, ATR PERCENTAGE)
+    # ========================================================
+
+    if mode == "SCALP":
+
+        move_5m = unit_6_number(
+
+            analysis["move_5m_pct"],
+
+            "SCALP 5M MOVEMENT"
+        )
+
+        atr = unit_6_number(
+
+            analysis["atr14"],
+
+            "SCALP ATR"
+        )
+
+        if atr <= 0:
+
+            raise ValueError(
+                "UNIT 6 INVALID ATR"
+            )
+
+        atr_pct = (
+
+            atr
+
+            / price
+
+            * 100.0
+        )
+
+        projected_move = min(
+
+            abs(move_5m),
+
+            atr_pct
+        )
+
+        projected_distance = (
+
+            price
+
+            * projected_move
+
+            / 100.0
+        )
+
+        target = (
+
+            price + projected_distance
+
+            if side == "LONG"
+
+            else price - projected_distance
+        )
+
+        result.update({
+
+            "target_price":
+                target,
+
+            "target_distance":
+                projected_distance,
+
+            "projected_move_pct":
+                projected_move,
+
+            "observed_5m_move_pct":
+                abs(move_5m),
+
+            "atr_percent":
+                atr_pct,
+
+            "fee_coverage_method":
+                "SCALP_5M_ATR",
+
+            "projection_available":
+                True,
+
+            "projection_reason":
+                "PROJECTED",
+        })
+
+    return result
+
+
+# ============================================================
+# 6.7 INDEPENDENT FEE COVERAGE ASSESSMENT
+#
+# DISABLED SWITCH MUST BYPASS FEE ADMISSION.
+#
+# DIAGNOSTIC FEE COVERAGE RESULT AND EFFECTIVE
+# ADMISSION RESULT ARE KEPT SEPARATE.
+#
+# NO ADDITIONAL ORDER AUTHORIZATION.
+# ============================================================
+
+def unit_6_fee_coverage(
+    mode,
+    side,
+    analysis,
+    settings=None,
+    candidate=None,
+    config=None,
+    enabled=None
+):
+
+    if enabled is None:
+
+        enabled = unit_6_fee_coverage_enabled(
+            config
+        )
+
+    if not isinstance(enabled, bool):
+
+        raise ValueError(
+            "UNIT 6 INVALID FEE COVERAGE SWITCH"
+        )
+
+    mode = str(mode).upper()
+
+    side = str(side).upper()
+
+    # --------------------------------------------------------
+    # DEFAULT DIAGNOSTIC RESULT
+    # --------------------------------------------------------
+
+    result = {
+
+        "signal_fee_coverage_enabled":
+            enabled,
+
+        "fee_coverage_enforced":
+            enabled,
+
+        "fee_coverage_pass":
+            None,
+
+        "fee_admission_pass":
+            not enabled,
+
+        "fee_coverage_bypassed":
+            not enabled,
+
+        "fee_coverage_method":
+            "NOT_APPLICABLE",
+
+        "fee_coverage_reason":
+            "NOT_ASSESSED",
+
+        "fee_estimate_complete":
+            False,
+
+        "fee_estimate_verified":
+            False,
+
+        "estimated_round_trip_fee_pct":
+            None,
+
+        "required_move_pct":
+            None,
+
+        "projected_move_pct":
+            None,
+
+        "target_price":
+            None,
+
+        "estimated_net_move_pct":
+            None,
+
+        "fee_coverage_ratio":
+            None,
+    }
+
+    # ========================================================
+    # CALCULATE COST AND PROJECTED MOVEMENT
+    #
+    # IF DISABLED, MISSING FEE DIAGNOSTICS MUST NOT
+    # BECOME AN INDIRECT ADMISSION BLOCKER.
+    # ========================================================
+
+    try:
+
+        costs = unit_6_transaction_cost(
+
+            settings=settings,
+
+            candidate=candidate
+        )
+
+        projection = unit_6_projected_movement(
+
+            mode=mode,
+
+            side=side,
+
+            analysis=analysis
+        )
+
+    except (
+
+        ValueError,
+
+        TypeError,
+
+        KeyError,
+
+        ArithmeticError
+
+    ) as exc:
+
+        result["fee_coverage_error"] = (
+
+            f"{type(exc).__name__}: {exc}"
+        )
+
+        result["fee_coverage_reason"] = (
+
+            "FEE_ASSESSMENT_UNAVAILABLE"
+
+            if enabled
+
+            else "FEE_COVERAGE_BYPASSED"
+        )
+
+        return result
+
+    # ========================================================
+    # COST AND MOVEMENT COMPARISON
+    # ========================================================
+
+    estimated_fee = costs[
+        "estimated_round_trip_fee_pct"
+    ]
+
+    required_move = costs[
+        "required_move_pct"
+    ]
+
+    projected_move = projection[
+        "projected_move_pct"
+    ]
+
+    estimate_complete = costs[
+        "fee_estimate_complete"
+    ]
+
+    projection_available = projection[
+        "projection_available"
+    ]
+
+    coverage_pass = bool(
+
+        estimate_complete
+
+        and projection_available
+
+        and projected_move >= required_move
+    )
+
+    # --------------------------------------------------------
+    # EFFECTIVE ADMISSION
+    #
+    # WHEN DISABLED:
+    # FEE COVERAGE CAN NEVER REJECT THE SIGNAL.
+    # --------------------------------------------------------
+
+    admission_pass = (
+
+        coverage_pass
+
+        if enabled
+
+        else True
+    )
+
+    estimated_net_move = (
+
+        projected_move
+
+        - estimated_fee
+    )
+
+    coverage_ratio = (
+
+        projected_move / estimated_fee
+
+        if estimated_fee > 0
+
+        else None
+    )
+
+    # ========================================================
+    # DIAGNOSTIC REASON
+    # ========================================================
+
+    if not enabled:
+
+        reason = (
+            "FEE_COVERAGE_BYPASSED"
+        )
+
+    elif not estimate_complete:
+
+        reason = (
+            "FEE_ESTIMATE_INCOMPLETE"
+        )
+
+    elif not projection_available:
+
+        reason = (
+            "MOVEMENT_PROJECTION_UNAVAILABLE"
+        )
+
+    elif coverage_pass:
+
+        reason = (
+            "FEE_COVERAGE_PASSED"
+        )
+
+    else:
+
+        reason = (
+            "INSUFFICIENT_PROJECTED_MOVEMENT"
+        )
+
+    # ========================================================
+    # PUBLISH RESULT
+    # ========================================================
+
+    result.update(costs)
+
+    result.update(projection)
+
+    result.update({
+
+        "signal_fee_coverage_enabled":
+            enabled,
+
+        "fee_coverage_enforced":
+            enabled,
+
+        "fee_coverage_pass":
+            coverage_pass,
+
+        "fee_admission_pass":
+            admission_pass,
+
+        "fee_coverage_bypassed":
+            not enabled,
+
+        "fee_coverage_reason":
+            reason,
+
+        "estimated_net_move_pct":
+            estimated_net_move,
+
+        "fee_coverage_ratio":
+            coverage_ratio,
+    })
+
+    return result
+
+
+# ============================================================
+# 6.8 OPTIONAL FEE COVERAGE DIAGNOSTICS
+#
+# REPORTING DOES NOT CONTROL ADMISSION.
+# NO MANDATORY REPORTING CALL.
+# ============================================================
+
+def unit_6_fee_report(result):
+
+    log(
+
+        "UNIT 6 FEE COVERAGE"
+
+        f" | ENABLED = "
+
+        f"{result['signal_fee_coverage_enabled']}"
+
+        f" | METHOD = "
+
+        f"{result['fee_coverage_method']}"
+
+        f" | PROJECTED MOVE % = "
+
+        f"{result['projected_move_pct']}"
+
+        f" | REQUIRED MOVE % = "
+
+        f"{result['required_move_pct']}"
+
+        f" | COVERAGE PASS = "
+
+        f"{result['fee_coverage_pass']}"
+
+        f" | ADMISSION PASS = "
+
+        f"{result['fee_admission_pass']}"
+
+        f" | REASON = "
+
+        f"{result['fee_coverage_reason']}"
+    )
+
+
+# ============================================================
+# END COMPLETE UNIT 6 V10 - PART 2
+#
+# ALL FUNCTIONS ABOVE ARE COMPLETE.
+#
+# NO STARTUP EXECUTION.
+# NO GLOBAL SNAPSHOT REQUIREMENT.
+# NO EXCHANGE AUTHORIZATION REQUIREMENT.
+#
+# PART 3 STARTS AT ZERO INDENTATION.
+# ============================================================
