@@ -1966,6 +1966,467 @@ FRESH_RECONSTRUCTION_CONFIG = (
 # ============================================================
 
 
+# ============================================================
+# START COMPLETE UNIT 3 V3
+# WEEX PUBLIC MARKET DATA ACQUISITION
+# BASELINE: ORIGINAL 37278-LINE WORKING MODEL
+# INDEPENDENT MARKET SYMBOL SELECTION
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# UNIT 3.1 - PUBLIC MARKET DATA CONSTANTS
+# ============================================================
+
+UNIT_3_BASE_URL = (
+    "https://api-contract.weex.com"
+)
+
+UNIT_3_MARK_ENDPOINT = (
+    "/capi/v3/market/symbolPrice"
+)
+
+UNIT_3_REQUEST_TIMEOUT = 15
+
+UNIT_3_MAX_MARKET_AGE_MS = 120000
+
+UNIT_3_FUTURE_TOLERANCE_MS = 15000
+
+
+# ============================================================
+# UNIT 3.2 - ORIGINAL MARKET RESPONSE VALIDATION
+# ============================================================
+
+def unit_3_validate_mark_payload(
+    payload,
+    expected_symbol,
+    received_time_ms,
+    max_age_ms=120000,
+    future_tolerance_ms=15000
+):
+
+    if not isinstance(payload, dict):
+
+        raise RuntimeError(
+            "UNIT 3 INVALID RESPONSE TYPE"
+        )
+
+    if payload.get("symbol") != expected_symbol:
+
+        raise RuntimeError(
+            "UNIT 3 RESPONSE SYMBOL MISMATCH"
+        )
+
+    try:
+
+        price = float(
+            payload.get("price")
+        )
+
+    except (
+        TypeError,
+        ValueError,
+        OverflowError
+    ):
+
+        raise RuntimeError(
+            "UNIT 3 INVALID MARKET PRICE"
+        )
+
+    if not math.isfinite(price) or price <= 0:
+
+        raise RuntimeError(
+            "UNIT 3 NON-FINITE OR NON-POSITIVE PRICE"
+        )
+
+    timestamp = payload.get("time")
+
+    if (
+        not isinstance(timestamp, int)
+        or isinstance(timestamp, bool)
+        or timestamp <= 0
+    ):
+
+        raise RuntimeError(
+            "UNIT 3 INVALID MARKET TIMESTAMP"
+        )
+
+    age_ms = (
+        int(received_time_ms) - timestamp
+    )
+
+    if age_ms < -future_tolerance_ms:
+
+        raise RuntimeError(
+            "UNIT 3 MARKET TIMESTAMP TOO FAR IN FUTURE"
+        )
+
+    if age_ms > max_age_ms:
+
+        raise RuntimeError(
+            "UNIT 3 STALE MARKET DATA"
+        )
+
+    return {
+
+        "price": price,
+
+        "exchange_time_ms": timestamp,
+
+        "market_age_ms": age_ms,
+    }
+
+
+# ============================================================
+# UNIT 3.3 - MARKET SYMBOL RESOLUTION
+#
+# EXPLICIT SYMBOL TAKES PRIORITY.
+# OTHERWISE USE THE CURRENT ACTIVE MARKET SYMBOL.
+#
+# NO DEPENDENCY ON:
+# CASH_ENABLED
+# DEMO_ENABLED
+# DEMO_API_CREDENTIALS_ENABLED
+# BOT_MODE
+# ============================================================
+
+def unit_3_market_symbol(
+    symbol=None,
+    config=None
+):
+
+    if symbol is not None:
+
+        market_symbol = str(
+            symbol
+        ).strip().upper()
+
+    elif config is not None:
+
+        exchange = config.get(
+            "exchange",
+            {}
+        )
+
+        market_symbol = str(
+
+            exchange.get("market_symbol")
+
+            or config.get("market_symbol")
+
+            or active_market_symbol()
+
+        ).strip().upper()
+
+    else:
+
+        market_symbol = (
+            active_market_symbol()
+        )
+
+    if not market_symbol:
+
+        raise ValueError(
+            "UNIT 3 EMPTY MARKET SYMBOL"
+        )
+
+    return market_symbol
+
+
+# ============================================================
+# UNIT 3.4 - INDEPENDENT PUBLIC MARK PRICE REQUEST
+#
+# ORIGINAL WORKING WEEX V3 ENDPOINT
+# ORIGINAL REQUEST PARAMETERS
+# ORIGINAL RESPONSE FORMAT
+# ============================================================
+
+def weex_mark_price(
+    symbol=None,
+    config=None
+):
+
+    market_symbol = unit_3_market_symbol(
+        symbol=symbol,
+        config=config
+    )
+
+    price_type = "MARK"
+
+    query = urllib.parse.urlencode({
+
+        "symbol": market_symbol,
+
+        "priceType": price_type,
+    })
+
+    request_url = (
+
+        UNIT_3_BASE_URL
+
+        + UNIT_3_MARK_ENDPOINT
+
+        + "?"
+
+        + query
+    )
+
+    request = urllib.request.Request(
+
+        url=request_url,
+
+        method="GET",
+
+        headers={
+
+            "Accept": "application/json",
+
+            "User-Agent":
+                "WEEX-Hybrid-Market-Data-V3",
+        },
+    )
+
+    request_start = time.monotonic()
+
+    try:
+
+        with urllib.request.urlopen(
+
+            request,
+
+            timeout=UNIT_3_REQUEST_TIMEOUT
+
+        ) as response:
+
+            http_status = response.getcode()
+
+            raw_body = (
+
+                response.read()
+
+                .decode("utf-8")
+            )
+
+    except urllib.error.HTTPError as exc:
+
+        error_body = ""
+
+        try:
+
+            error_body = (
+
+                exc.read()
+
+                .decode("utf-8")
+            )
+
+        except Exception:
+
+            pass
+
+        log(
+
+            f"UNIT 3 {market_symbol} "
+
+            f"HTTP ERROR = {exc.code}; "
+
+            f"BODY = {error_body[:500]}"
+        )
+
+        raise RuntimeError(
+
+            f"UNIT 3 {market_symbol} "
+
+            "WEEX MARKET HTTP ERROR"
+
+        ) from exc
+
+    except urllib.error.URLError as exc:
+
+        log(
+
+            f"UNIT 3 {market_symbol} "
+
+            f"CONNECTION ERROR = {exc.reason!r}"
+        )
+
+        raise RuntimeError(
+
+            f"UNIT 3 {market_symbol} "
+
+            "WEEX CONNECTION FAILED"
+
+        ) from exc
+
+    received_time_ms = int(
+
+        time.time() * 1000
+    )
+
+    latency_ms = round(
+
+        (
+            time.monotonic()
+            - request_start
+        ) * 1000,
+
+        2
+    )
+
+    if http_status != 200:
+
+        raise RuntimeError(
+            "UNIT 3 INVALID HTTP STATUS"
+        )
+
+    if not raw_body:
+
+        raise RuntimeError(
+            "UNIT 3 EMPTY MARKET RESPONSE"
+        )
+
+    try:
+
+        payload = json.loads(
+            raw_body
+        )
+
+    except json.JSONDecodeError as exc:
+
+        raise RuntimeError(
+
+            "UNIT 3 INVALID MARKET JSON"
+
+        ) from exc
+
+    validated = unit_3_validate_mark_payload(
+
+        payload=payload,
+
+        expected_symbol=market_symbol,
+
+        received_time_ms=received_time_ms,
+
+        max_age_ms=(
+            UNIT_3_MAX_MARKET_AGE_MS
+        ),
+
+        future_tolerance_ms=(
+            UNIT_3_FUTURE_TOLERANCE_MS
+        ),
+    )
+
+    # --------------------------------------------------------
+    # ORIGINAL EIGHT-FIELD MARKET SNAPSHOT
+    # ADDITIONAL TIMING INFORMATION FOR CONTINUOUS SCAN
+    # --------------------------------------------------------
+
+    return {
+
+        "exchange": "WEEX",
+
+        "api_version": "V3",
+
+        "symbol": market_symbol,
+
+        "price": validated["price"],
+
+        "price_type": price_type,
+
+        "exchange_time_ms":
+            validated["exchange_time_ms"],
+
+        "source":
+            "WEEX_V3_PUBLIC_MARK_PRICE",
+
+        "read_only": True,
+
+        "market_age_ms":
+            validated["market_age_ms"],
+
+        "received_time_ms":
+            received_time_ms,
+
+        "request_latency_ms":
+            latency_ms,
+    }
+
+
+# ============================================================
+# UNIT 3.5 - ORIGINAL UNIT 3 EXECUTION INTERFACE
+#
+# EVERY CALL OBTAINS A FRESH MARK PRICE.
+# NO REUSE OF FAILED OR STALE MARKET DATA.
+# ============================================================
+
+def fresh_reconstruction_unit_3(
+    config=None,
+    symbol=None
+):
+
+    market_snapshot = weex_mark_price(
+
+        symbol=symbol,
+
+        config=config
+    )
+
+    log(
+
+        f"UNIT 3 {market_snapshot['symbol']} "
+
+        f"MARK PRICE = {market_snapshot['price']}"
+
+        f" | AGE MS = "
+
+        f"{market_snapshot['market_age_ms']}"
+
+        f" | LATENCY MS = "
+
+        f"{market_snapshot['request_latency_ms']}"
+    )
+
+    return market_snapshot
+
+
+# ============================================================
+# UNIT 3.6 - INITIAL MARKET SNAPSHOT
+#
+# PRESERVE ORIGINAL GLOBAL HANDOVER.
+#
+# A TEMPORARY MARKET CONNECTION FAILURE MUST NOT
+# TERMINATE THE ENTIRE BOT DURING INITIALIZATION.
+# CONTINUOUS SCAN WILL REQUEST FRESH DATA AGAIN.
+# ============================================================
+
+FRESH_RECONSTRUCTION_MARKET_SNAPSHOT = None
+
+try:
+
+    FRESH_RECONSTRUCTION_MARKET_SNAPSHOT = (
+
+        fresh_reconstruction_unit_3()
+    )
+
+except Exception as exc:
+
+    log(
+
+        "UNIT 3 INITIAL MARKET READ FAILED: "
+
+        + str(exc)
+    )
+
+
+# ============================================================
+# END COMPLETE UNIT 3 V3
+# UNIT 4 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
+
+
+
 # START COMPLETE UNIT 4 V6 REPLACEMENT
 # WEEX MARK DATA + EMA + ATR + ADJUSTABLE STRATEGIES
 # ONE COMPLETE UNIT / ZERO INDENTATION
