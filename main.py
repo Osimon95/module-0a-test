@@ -6504,3 +6504,1307 @@ def unit_6_fee_report(result):
 #
 # PART 3 STARTS AT ZERO INDENTATION.
 # ============================================================
+
+
+# ============================================================
+# START COMPLETE UNIT 6 V10 - PART 3
+#
+# FINAL SIGNAL ADMISSION
+# INDEPENDENT STRATEGY CONFIRMATION
+# UNIT 7 POSITION SIZING INPUTS
+#
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 6.9 INDEPENDENT STRATEGY CONFIRMATION
+#
+# DEFAULT: THREE CONSECUTIVE QUALIFYING SCANS.
+#
+# SEPARATE FROM SCALP MOMENTUM PERSISTENCE.
+#
+# NO DATABASE REQUIREMENT.
+# NO GLOBAL CONFIRMATION STATE.
+# NO STARTUP VALIDATION.
+#
+# THE CONTINUOUS SCAN RETAINS THE RETURNED STATE.
+# ============================================================
+
+def unit_6_strategy_confirmation(
+    symbol,
+    mode,
+    direction,
+    qualified,
+    previous_state=None,
+    required=3,
+    expiry_seconds=120,
+    scan_id=None
+):
+
+    symbol = str(symbol).upper()
+
+    mode = str(mode).upper()
+
+    direction = str(direction).upper()
+
+    required_number = unit_6_number(
+        required,
+        "CONFIRMATION REQUIREMENT"
+    )
+
+    if (
+        required_number < 1
+        or not required_number.is_integer()
+    ):
+
+        raise ValueError(
+            "UNIT 6 INVALID CONFIRMATION REQUIREMENT"
+        )
+
+    required = int(required_number)
+
+    expiry_seconds = unit_6_number(
+        expiry_seconds,
+        "SIGNAL EXPIRY"
+    )
+
+    if expiry_seconds <= 0:
+
+        raise ValueError(
+            "UNIT 6 INVALID SIGNAL EXPIRY"
+        )
+
+    now = time.time()
+
+    if previous_state is None:
+
+        previous_state = {}
+
+    if scan_id is None:
+
+        scan_id = uuid.uuid4().hex
+
+    scan_id = str(scan_id)
+
+    valid_candidate = bool(
+
+        qualified
+
+        and mode in (
+            "BREAKOUT",
+            "STRUCTURE",
+            "SCALP"
+        )
+
+        and direction in (
+            "LONG",
+            "SHORT"
+        )
+    )
+
+    # ========================================================
+    # RESET CONFIRMATION WHEN SIGNAL IS NOT QUALIFIED
+    # ========================================================
+
+    if not valid_candidate:
+
+        return {
+
+            "symbol": symbol,
+
+            "mode": "NONE",
+
+            "direction": "NONE",
+
+            "confirmations": 0,
+
+            "confirmations_required": required,
+
+            "confirmation_pass": False,
+
+            "first_confirmation_at": None,
+
+            "last_confirmation_at": None,
+
+            "last_scan_id": scan_id,
+
+            "signal_age_seconds": 0.0,
+
+            "confirmation_reason":
+                "NO_QUALIFIED_SIGNAL",
+        }
+
+    # ========================================================
+    # IDENTIFY CONTINUATION OF THE SAME SIGNAL
+    # ========================================================
+
+    same_candidate = bool(
+
+        previous_state.get("symbol") == symbol
+
+        and previous_state.get("mode") == mode
+
+        and previous_state.get("direction")
+        == direction
+    )
+
+    previous_first = previous_state.get(
+        "first_confirmation_at"
+    )
+
+    previous_last = previous_state.get(
+        "last_confirmation_at"
+    )
+
+    previous_count = previous_state.get(
+        "confirmations",
+        0
+    )
+
+    within_expiry = False
+
+    if (
+
+        same_candidate
+
+        and previous_first is not None
+
+        and previous_last is not None
+
+    ):
+
+        within_expiry = bool(
+
+            0 <= now - float(previous_first)
+            <= expiry_seconds
+
+            and 0 <= now - float(previous_last)
+            <= expiry_seconds
+        )
+
+    # ========================================================
+    # CONTINUE EXISTING CONFIRMATION SEQUENCE
+    # ========================================================
+
+    if same_candidate and within_expiry:
+
+        first_confirmation = float(
+            previous_first
+        )
+
+        duplicate_scan = (
+
+            previous_state.get("last_scan_id")
+            == scan_id
+        )
+
+        if duplicate_scan:
+
+            confirmations = int(
+                previous_count
+            )
+
+            last_confirmation = float(
+                previous_last
+            )
+
+        else:
+
+            confirmations = min(
+
+                required,
+
+                int(previous_count) + 1
+            )
+
+            last_confirmation = now
+
+    # ========================================================
+    # START NEW CONFIRMATION SEQUENCE
+    # ========================================================
+
+    else:
+
+        first_confirmation = now
+
+        last_confirmation = now
+
+        confirmations = 1
+
+    confirmation_pass = (
+
+        confirmations >= required
+    )
+
+    signal_age = max(
+
+        0.0,
+
+        now - first_confirmation
+    )
+
+    return {
+
+        "symbol": symbol,
+
+        "mode": mode,
+
+        "direction": direction,
+
+        "confirmations": confirmations,
+
+        "confirmations_required": required,
+
+        "confirmation_pass": confirmation_pass,
+
+        "first_confirmation_at":
+            first_confirmation,
+
+        "last_confirmation_at":
+            last_confirmation,
+
+        "last_scan_id": scan_id,
+
+        "signal_age_seconds":
+            signal_age,
+
+        "confirmation_reason": (
+
+            "CONFIRMED"
+
+            if confirmation_pass
+
+            else "CONFIRMATION_IN_PROGRESS"
+        ),
+    }
+
+
+# ============================================================
+# 6.10 SCALP FINAL QUALITY ADMISSION
+#
+# INDEPENDENT OF BREAKOUT AND STRUCTURE.
+#
+# NO FEE COVERAGE DUPLICATION.
+# NO EMA200 ALIGNMENT REQUIREMENT.
+# NO EXCHANGE AUTHORIZATION REQUIREMENT.
+# ============================================================
+
+def unit_6_scalp_admission(
+    analysis,
+    candidate,
+    settings=None
+):
+
+    if settings is None:
+
+        settings = {}
+
+    side = str(
+
+        candidate.get(
+
+            "scalp_direction_candidate",
+
+            candidate.get(
+                "candidate_direction",
+                "NONE"
+            )
+        )
+
+    ).upper()
+
+    result = {
+
+        "scalp_direction": side,
+
+        "scalp_admission_pass": False,
+
+        "scalp_admission_reason":
+            "NO_SCALP_CANDIDATE",
+
+        "scalp_quality_score": None,
+
+        "scalp_quality_minimum": None,
+
+        "scalp_quality_pass": False,
+
+        "persistence_pass": False,
+
+        "late_impulse": False,
+    }
+
+    # ========================================================
+    # CONSUME UNIT 5 PRELIMINARY CLASSIFICATION
+    # ========================================================
+
+    if not candidate.get(
+        "scalp_ready",
+        False
+    ):
+
+        return result
+
+    if side not in (
+        "LONG",
+        "SHORT"
+    ):
+
+        result["scalp_admission_reason"] = (
+            "INVALID_SCALP_DIRECTION"
+        )
+
+        return result
+
+    # ========================================================
+    # INDEPENDENT QUALITY CALCULATION
+    # ========================================================
+
+    quality = unit_6_scalp_quality(
+
+        analysis=analysis,
+
+        side=side,
+
+        settings=settings
+    )
+
+    result.update(
+        quality
+    )
+
+    quality_pass = quality[
+        "scalp_quality_pass"
+    ]
+
+    persistence_pass = quality[
+        "persistence_pass"
+    ]
+
+    late_impulse = quality[
+        "late_impulse"
+    ]
+
+    # ========================================================
+    # FINAL SCALP QUALITY DECISION
+    # ========================================================
+
+    if not quality_pass:
+
+        reason = (
+            "SCALP_QUALITY_BELOW_MINIMUM"
+        )
+
+        admission = False
+
+    elif not persistence_pass:
+
+        reason = (
+            "SCALP_MOMENTUM_PERSISTENCE_FAILED"
+        )
+
+        admission = False
+
+    elif late_impulse:
+
+        reason = (
+            "SCALP_LATE_IMPULSE"
+        )
+
+        admission = False
+
+    else:
+
+        reason = (
+            "SCALP_QUALITY_ACCEPTED"
+        )
+
+        admission = True
+
+    result.update({
+
+        "scalp_direction": side,
+
+        "scalp_admission_pass":
+            admission,
+
+        "scalp_admission_reason":
+            reason,
+    })
+
+    return result
+
+
+# ============================================================
+# 6.11 COMPLETE FINAL SIGNAL QUALIFICATION
+#
+# EXPLICIT INPUTS ONLY.
+#
+# NO GLOBAL CONFIGURATION.
+# NO GLOBAL UNIT 4 OR UNIT 5 SNAPSHOT.
+# NO LEGACY VERSION MATCHING.
+# NO READ-ONLY PERMISSION CHECK.
+#
+# DOES NOT MANAGE EXISTING POSITIONS.
+# ============================================================
+
+def fresh_reconstruction_unit_6(
+    config,
+    analysis,
+    candidate,
+    confirmation_state=None,
+    scan_id=None
+):
+
+    qualification = config.get(
+        "qualification",
+        {}
+    )
+
+    strategy = config.get(
+        "strategy",
+        {}
+    )
+
+    scalp_settings = qualification.get(
+        "scalp",
+        {}
+    )
+
+    common_settings = qualification.get(
+        "common",
+        {}
+    )
+
+    symbol = str(
+        analysis["symbol"]
+    ).upper()
+
+    candidate_symbol = str(
+
+        candidate.get(
+            "symbol",
+            symbol
+        )
+
+    ).upper()
+
+    if candidate_symbol != symbol:
+
+        raise ValueError(
+            "UNIT 6 MARKET SYMBOL MISMATCH"
+        )
+
+    # ========================================================
+    # MARKET INFORMATION
+    # ========================================================
+
+    mark_price = unit_6_number(
+
+        analysis["live_mark_price"],
+
+        "LIVE MARK PRICE"
+    )
+
+    latest_close = unit_6_number(
+
+        analysis["latest_close"],
+
+        "LATEST CLOSED PRICE"
+    )
+
+    atr14 = unit_6_number(
+
+        analysis["atr14"],
+
+        "DYNAMIC ATR"
+    )
+
+    if min(
+
+        mark_price,
+
+        latest_close,
+
+        atr14
+
+    ) <= 0:
+
+        raise ValueError(
+            "UNIT 6 INVALID MARKET INFORMATION"
+        )
+
+    # ========================================================
+    # CONFIRMATION SETTINGS
+    # ========================================================
+
+    confirmations_required = strategy.get(
+
+        "mode_confirmations_required",
+
+        3
+    )
+
+    expiry_seconds = strategy.get(
+
+        "signal_expiry_seconds",
+
+        common_settings.get(
+
+            "signal_expiry_seconds",
+
+            120
+        )
+    )
+
+    # ========================================================
+    # FEE COVERAGE CONTROL
+    # ========================================================
+
+    fee_enabled = unit_6_fee_coverage_enabled(
+        config
+    )
+
+    # ========================================================
+    # INITIALIZE FINAL ADMISSION
+    # ========================================================
+
+    selected_mode = "NONE"
+
+    selected_direction = "NONE"
+
+    strategy_pass = False
+
+    quality_pass = False
+
+    reason = "NO_QUALIFIED_CANDIDATE"
+
+    scalp_result = {
+
+        "scalp_quality_score": None,
+
+        "scalp_quality_minimum": None,
+
+        "scalp_quality_pass": None,
+
+        "scalp_admission_pass": None,
+
+        "persistence_confirmations": None,
+
+        "persistence_required": None,
+
+        "persistence_pass": None,
+
+        "late_impulse": None,
+    }
+
+    # ========================================================
+    # CONSUME UNIT 5 ARBITRATION
+    #
+    # DO NOT REPEAT BREAKOUT OR STRUCTURE
+    # QUALIFICATION CALCULATIONS.
+    # ========================================================
+
+    candidate_mode = str(
+
+        candidate.get(
+            "candidate_mode",
+            "NONE"
+        )
+
+    ).upper()
+
+    candidate_stage = str(
+
+        candidate.get(
+            "candidate_stage",
+            "NONE"
+        )
+
+    ).upper()
+
+    candidate_direction = str(
+
+        candidate.get(
+            "candidate_direction",
+            "NONE"
+        )
+
+    ).upper()
+
+    active_mode = str(
+
+        candidate.get(
+            "active_mode",
+            "NONE"
+        )
+
+    ).upper()
+
+    active_direction = str(
+
+        candidate.get(
+            "direction",
+            "NONE"
+        )
+
+    ).upper()
+
+    # ========================================================
+    # BREAKOUT FINAL ADMISSION
+    # ========================================================
+
+    if (
+
+        candidate.get("qualified", False)
+
+        and active_mode == "BREAKOUT"
+
+        and active_direction in (
+            "LONG",
+            "SHORT"
+        )
+
+    ):
+
+        selected_mode = "BREAKOUT"
+
+        selected_direction = active_direction
+
+        strategy_pass = True
+
+        quality_pass = True
+
+        reason = "BREAKOUT_ACCEPTED"
+
+    # ========================================================
+    # STRUCTURE FINAL ADMISSION
+    # ========================================================
+
+    elif (
+
+        candidate.get("qualified", False)
+
+        and active_mode == "STRUCTURE"
+
+        and active_direction in (
+            "LONG",
+            "SHORT"
+        )
+
+    ):
+
+        selected_mode = "STRUCTURE"
+
+        selected_direction = active_direction
+
+        strategy_pass = True
+
+        quality_pass = True
+
+        reason = "STRUCTURE_ACCEPTED"
+
+    # ========================================================
+    # SCALP FINAL ADMISSION
+    # ========================================================
+
+    elif (
+
+        candidate_mode == "SCALP"
+
+        and candidate.get(
+            "scalp_ready",
+            False
+        )
+
+    ):
+
+        selected_mode = "SCALP"
+
+        selected_direction = candidate_direction
+
+        strategy_pass = (
+
+            selected_direction in (
+                "LONG",
+                "SHORT"
+            )
+        )
+
+        scalp_result = unit_6_scalp_admission(
+
+            analysis=analysis,
+
+            candidate=candidate,
+
+            settings=scalp_settings
+        )
+
+        selected_direction = scalp_result[
+            "scalp_direction"
+        ]
+
+        quality_pass = scalp_result[
+            "scalp_admission_pass"
+        ]
+
+        reason = scalp_result[
+            "scalp_admission_reason"
+        ]
+
+    # ========================================================
+    # DEVELOPING CANDIDATE
+    #
+    # PRESERVE AGREED STRATEGY PRIORITY.
+    # DO NOT SUBMIT AN UNCONFIRMED NEW ENTRY.
+    # ========================================================
+
+    elif candidate_stage == "DEVELOPING":
+
+        selected_mode = candidate_mode
+
+        selected_direction = candidate_direction
+
+        reason = (
+            candidate_mode + "_DEVELOPING"
+        )
+
+    else:
+
+        reason = candidate.get(
+
+            "qualification_reason",
+
+            "NO_QUALIFIED_CANDIDATE"
+        )
+
+    # ========================================================
+    # STRATEGY-SPECIFIC FEE SETTINGS
+    #
+    # COMMON TRANSACTION COST DEFAULTS.
+    # STRATEGY-SPECIFIC SETTINGS MAY OVERRIDE.
+    # ========================================================
+
+    fee_settings = dict(
+        scalp_settings
+    )
+
+    if selected_mode in (
+
+        "BREAKOUT",
+
+        "STRUCTURE",
+
+        "SCALP"
+
+    ):
+
+        selected_settings = qualification.get(
+
+            selected_mode.lower(),
+
+            {}
+        )
+
+        for key in (
+
+            "estimated_taker_fee_percent",
+
+            "estimated_slippage_percent",
+
+            "minimum_fee_coverage_multiplier",
+
+            "include_entry_fee",
+
+            "include_exit_fee"
+
+        ):
+
+            if key in selected_settings:
+
+                fee_settings[key] = (
+                    selected_settings[key]
+                )
+
+    # ========================================================
+    # FEE COVERAGE
+    #
+    # ONLY FEE_ADMISSION_PASS CONTROLS FEE ADMISSION.
+    #
+    # FEE_COVERAGE_PASS IS DIAGNOSTIC.
+    # ========================================================
+
+    fee_result = {
+
+        "signal_fee_coverage_enabled":
+            fee_enabled,
+
+        "fee_coverage_enforced":
+            fee_enabled,
+
+        "fee_coverage_pass": None,
+
+        "fee_admission_pass":
+            not fee_enabled,
+
+        "fee_coverage_bypassed":
+            not fee_enabled,
+
+        "fee_coverage_method":
+            "NOT_APPLICABLE",
+
+        "fee_coverage_reason":
+            "NO_QUALIFIED_STRATEGY",
+
+        "projected_move_pct": None,
+
+        "required_move_pct": None,
+
+        "estimated_round_trip_fee_pct": None,
+
+        "estimated_net_move_pct": None,
+
+        "target_price": None,
+    }
+
+    if strategy_pass and quality_pass:
+
+        fee_result = unit_6_fee_coverage(
+
+            mode=selected_mode,
+
+            side=selected_direction,
+
+            analysis=analysis,
+
+            settings=fee_settings,
+
+            candidate=candidate,
+
+            config=config,
+
+            enabled=fee_enabled
+        )
+
+        if not fee_result[
+            "fee_admission_pass"
+        ]:
+
+            reason = fee_result[
+                "fee_coverage_reason"
+            ]
+
+    fee_admission_pass = fee_result[
+        "fee_admission_pass"
+    ]
+
+    # ========================================================
+    # PRECONFIRMATION SIGNAL DECISION
+    # ========================================================
+
+    preconfirmation_pass = bool(
+
+        strategy_pass
+
+        and quality_pass
+
+        and fee_admission_pass
+    )
+
+    # ========================================================
+    # CONSECUTIVE STRATEGY CONFIRMATION
+    # ========================================================
+
+    confirmation = unit_6_strategy_confirmation(
+
+        symbol=symbol,
+
+        mode=selected_mode,
+
+        direction=selected_direction,
+
+        qualified=preconfirmation_pass,
+
+        previous_state=confirmation_state,
+
+        required=confirmations_required,
+
+        expiry_seconds=expiry_seconds,
+
+        scan_id=scan_id
+    )
+
+    confirmation_pass = confirmation[
+        "confirmation_pass"
+    ]
+
+    # ========================================================
+    # FINAL SIGNAL QUALIFICATION
+    # ========================================================
+
+    signal_qualified = bool(
+
+        preconfirmation_pass
+
+        and confirmation_pass
+    )
+
+    if preconfirmation_pass:
+
+        if confirmation_pass:
+
+            reason = (
+                selected_mode + "_SIGNAL_QUALIFIED"
+            )
+
+        else:
+
+            reason = (
+                "MODE_CONFIRMATION_IN_PROGRESS"
+            )
+
+    # ========================================================
+    # FINAL QUALIFIED MODE AND DIRECTION
+    #
+    # CANDIDATE INFORMATION REMAINS AVAILABLE
+    # EVEN WHEN CONFIRMATION IS IN PROGRESS.
+    # ========================================================
+
+    final_mode = (
+
+        selected_mode
+
+        if signal_qualified
+
+        else "NONE"
+    )
+
+    final_direction = (
+
+        selected_direction
+
+        if signal_qualified
+
+        else "NONE"
+    )
+
+    # ========================================================
+    # SIGNAL EXPIRATION INFORMATION
+    #
+    # NO ADDITIONAL EXPIRY RESTRICTION IS APPLIED
+    # HERE BEYOND THE CONFIRMATION WINDOW.
+    # ========================================================
+
+    first_confirmation = confirmation.get(
+        "first_confirmation_at"
+    )
+
+    signal_expires_at = None
+
+    if first_confirmation is not None:
+
+        signal_expires_at = (
+
+            first_confirmation
+
+            + float(expiry_seconds)
+        )
+
+    # ========================================================
+    # UNIT 7 POSITION SIZING INPUTS
+    #
+    # NO LEVERAGE MODIFICATION.
+    # NO ENTRY MARGIN ACCEPTANCE HERE.
+    # NO CONTRACT SPECIFICATION VERIFICATION HERE.
+    # ========================================================
+
+    sizing_input = None
+
+    if signal_qualified:
+
+        sizing_input = {
+
+            "symbol": symbol,
+
+            "market_symbol": symbol,
+
+            "direction": final_direction,
+
+            "side": final_direction,
+
+            "active_mode": final_mode,
+
+            "mark_price": mark_price,
+
+            "atr14": atr14,
+
+            "dynamic_atr": atr14,
+
+            "atr_percent": (
+
+                atr14
+
+                / mark_price
+
+                * 100.0
+            ),
+
+            "signal_qualified": True,
+
+            "signal_created_at":
+                first_confirmation,
+
+            "signal_expires_at":
+                signal_expires_at,
+        }
+
+    # ========================================================
+    # COMPLETE UNIT 6 RESULT
+    # ========================================================
+
+    result = {
+
+        "symbol": symbol,
+
+        "market_symbol": symbol,
+
+        "qualified": signal_qualified,
+
+        "signal_qualified": signal_qualified,
+
+        "entry_signal_ready": signal_qualified,
+
+        "active_mode": final_mode,
+
+        "direction": final_direction,
+
+        "side": final_direction,
+
+        "candidate_mode": selected_mode,
+
+        "candidate_direction": selected_direction,
+
+        "candidate_stage": candidate_stage,
+
+        "qualification_reason": reason,
+
+        "signal_reason": reason,
+
+        "strategy_pass": strategy_pass,
+
+        "quality_pass": quality_pass,
+
+        "preconfirmation_pass":
+            preconfirmation_pass,
+
+        "confirmation_pass":
+            confirmation_pass,
+
+        "mode_confirmations":
+            confirmation["confirmations"],
+
+        "mode_confirmations_required":
+            confirmation["confirmations_required"],
+
+        "confirmation_state":
+            confirmation,
+
+        "signal_age_seconds":
+            confirmation["signal_age_seconds"],
+
+        "signal_expiry_seconds":
+            float(expiry_seconds),
+
+        "signal_created_at":
+            first_confirmation,
+
+        "signal_expires_at":
+            signal_expires_at,
+
+        "live_mark_price":
+            mark_price,
+
+        "mark_price":
+            mark_price,
+
+        "latest_close":
+            latest_close,
+
+        "atr14":
+            atr14,
+
+        "dynamic_atr":
+            atr14,
+
+        "atr_percent": (
+
+            atr14
+
+            / mark_price
+
+            * 100.0
+        ),
+
+        "exchange_time_ms":
+            analysis.get("exchange_time_ms"),
+
+        "signal_fee_coverage_enabled":
+            fee_enabled,
+
+        "fee_coverage_pass":
+            fee_result["fee_coverage_pass"],
+
+        "fee_admission_pass":
+            fee_admission_pass,
+
+        "fee_coverage_method":
+            fee_result["fee_coverage_method"],
+
+        "fee_coverage_reason":
+            fee_result["fee_coverage_reason"],
+
+        "projected_move_pct":
+            fee_result["projected_move_pct"],
+
+        "required_move_pct":
+            fee_result["required_move_pct"],
+
+        "estimated_round_trip_fee_pct":
+            fee_result["estimated_round_trip_fee_pct"],
+
+        "estimated_net_move_pct":
+            fee_result["estimated_net_move_pct"],
+
+        "projected_target_price":
+            fee_result["target_price"],
+
+        "scalp_quality_score":
+            scalp_result.get("scalp_quality_score"),
+
+        "scalp_quality_minimum":
+            scalp_result.get("scalp_quality_minimum"),
+
+        "scalp_quality_pass":
+            scalp_result.get("scalp_quality_pass"),
+
+        "scalp_persistence":
+            scalp_result.get("persistence_confirmations"),
+
+        "scalp_persistence_required":
+            scalp_result.get("persistence_required"),
+
+        "scalp_persistence_pass":
+            scalp_result.get("persistence_pass"),
+
+        "scalp_late_impulse":
+            scalp_result.get("late_impulse"),
+
+        "scalp_details":
+            scalp_result,
+
+        "fee_details":
+            fee_result,
+
+        "sizing_input":
+            sizing_input,
+
+        "qualification_source":
+            "UNIT6_V10",
+    }
+
+    return result
+
+
+# ============================================================
+# 6.12 OPTIONAL CONSOLIDATED SIGNAL REPORTING
+#
+# NO REPORTING DEPENDENCY.
+# NO TELEGRAM REQUIREMENT.
+# NO EXECUTION PERMISSION ASSERTION.
+# ============================================================
+
+def unit_6_report(result):
+
+    log(
+
+        f"UNIT 6 {result['symbol']}"
+
+        f" | CANDIDATE = "
+
+        f"{result['candidate_mode']}"
+
+        f" | DIRECTION = "
+
+        f"{result['candidate_direction']}"
+
+        f" | STRATEGY PASS = "
+
+        f"{result['strategy_pass']}"
+
+        f" | QUALITY PASS = "
+
+        f"{result['quality_pass']}"
+
+        f" | FEE ENABLED = "
+
+        f"{result['signal_fee_coverage_enabled']}"
+
+        f" | FEE ADMISSION = "
+
+        f"{result['fee_admission_pass']}"
+
+        f" | CONFIRMATION = "
+
+        f"{result['mode_confirmations']}"
+
+        f"/{result['mode_confirmations_required']}"
+
+        f" | QUALIFIED = "
+
+        f"{result['signal_qualified']}"
+
+        f" | REASON = "
+
+        f"{result['qualification_reason']}"
+    )
+
+    if result["candidate_mode"] == "SCALP":
+
+        log(
+
+            "UNIT 6 SCALP"
+
+            f" | QUALITY = "
+
+            f"{result['scalp_quality_score']}"
+
+            f" | MINIMUM = "
+
+            f"{result['scalp_quality_minimum']}"
+
+            f" | PERSISTENCE = "
+
+            f"{result['scalp_persistence']}"
+
+            f"/{result['scalp_persistence_required']}"
+
+            f" | LATE IMPULSE = "
+
+            f"{result['scalp_late_impulse']}"
+        )
+
+
+# ============================================================
+# END COMPLETE UNIT 6 V10
+#
+# ALL THREE PARTS COMPLETE.
+#
+# NO MANDATORY STARTUP EXECUTION.
+# NO GLOBAL READINESS FLAG.
+# NO GLOBAL SIGNAL SNAPSHOT.
+# NO DETERMINISTIC STARTUP VALIDATION.
+# NO EXCHANGE PERMISSION RESTRICTION.
+#
+# UNIT 7 FOLLOWS.
+# ZERO INDENTATION.
+# ============================================================
