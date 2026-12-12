@@ -38220,6 +38220,44 @@ def unit_13_register_lot(
         ]
     )
 
+        raw_leverage = handover.get(
+        "actual_leverage"
+    )
+
+    if raw_leverage is None:
+
+        raw_leverage = handover.get(
+            "selected_leverage"
+        )
+
+    if raw_leverage is None:
+
+        print(
+            "UNIT 13 REGISTRATION LEVERAGE MISSING",
+            flush=True
+        )
+
+        print(
+            "UNIT 13 REGISTRATION HANDOVER =",
+            {
+                key: handover.get(key)
+                for key in (
+                    "source",
+                    "order_symbol",
+                    "direction",
+                    "position_type",
+                    "confirmed_quantity",
+                    "entry_price",
+                    "actual_leverage",
+                    "selected_leverage"
+                )
+            },
+            flush=True
+        )
+
+    leverage = unit_13_v4_D(
+        raw_leverage
+    )
     leverage = unit_13_v4_D(
 
         handover.get(
