@@ -21133,3 +21133,2494 @@ def unit_8_report_entry_configuration(
 #
 # PART 4 STARTS AT ZERO INDENTATION.
 # ============================================================
+
+
+# ============================================================
+# START COMPLETE UNIT 8 V11 - PART 4
+#
+# ADJUSTABLE HEDGE ATR CONFIGURATION
+# PERSISTENT ACCEPTED ATR THRESHOLDS
+# INDEPENDENT CONFIGURATION NOTIFICATIONS
+# CONSOLIDATED TELEGRAM DELIVERY
+#
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 8.72 HEDGE CONFIGURATION CONSTANTS
+# ============================================================
+
+UNIT_8_HEDGE_DEFAULT = "1,2,-1,-2"
+
+UNIT_8_HEDGE_LEGACY_DB = (
+    "/var/data/unit14_atr_configuration.sqlite3"
+)
+
+UNIT_8_HEDGE_SETTING = "HEDGE_ATR_THRESHOLDS"
+
+UNIT_8_HEDGE_SCOPE = "__ACCOUNT_WIDE__"
+
+UNIT_8_NOTIFICATION_LOCK = threading.RLock()
+
+UNIT_8_TELEGRAM_TIMEOUT = 20
+
+UNIT_8_NOTIFICATION_BATCH = 20
+
+UNIT_8_NOTIFICATION_INTERVAL = 10
+
+UNIT_8_NOTIFICATION_LAST_RUN = 0.0
+
+
+# ============================================================
+# 8.73 INDEPENDENT SIGNED ATR PARSER
+#
+# ORIGINAL RENDER FORMAT:
+#
+# HEDGE_ATR_THRESHOLDS=1,2,-1,-2
+#
+# H2 > H1 > 0
+# R2 < R1 < 0
+#
+# NO AUTOMATIC CORRECTION.
+# NO SILENT ADJUSTMENT.
+# ============================================================
+
+def unit_8_parse_hedge_thresholds(raw):
+
+    if isinstance(raw, dict):
+
+        values = [
+
+            raw["h1"],
+
+            raw["h2"],
+
+            raw["r1"],
+
+            raw["r2"],
+        ]
+
+    else:
+
+        values = str(raw).strip().split(",")
+
+    if len(values) != 4:
+
+        raise ValueError(
+            "Exactly four ATR thresholds required"
+        )
+
+    try:
+
+        h1, h2, r1, r2 = [
+
+            Decimal(str(value).strip())
+
+            for value in values
+        ]
+
+    except (
+        InvalidOperation,
+        ValueError,
+        TypeError
+    ):
+
+        raise ValueError(
+            "Invalid ATR threshold number"
+        ) from None
+
+    if not all(
+
+        value.is_finite()
+
+        for value in (
+            h1, h2, r1, r2
+        )
+    ):
+
+        raise ValueError(
+            "ATR thresholds must be finite"
+        )
+
+    if not (
+
+        Decimal("0") < h1 < h2
+
+        and r2 < r1 < Decimal("0")
+    ):
+
+        raise ValueError(
+
+            "Required: H2 > H1 > 0; "
+
+            "R2 < R1 < 0"
+        )
+
+    return {
+
+        "h1": h1,
+
+        "h2": h2,
+
+        "r1": r1,
+
+        "r2": r2,
+    }
+
+
+# ============================================================
+# 8.74 CANONICAL HEDGE CONFIGURATION FORMAT
+# ============================================================
+
+def unit_8_hedge_threshold_text(values):
+
+    thresholds = (
+        unit_8_parse_hedge_thresholds(
+            values
+        )
+    )
+
+    return ",".join(
+
+        unit_8_amount(
+            thresholds[stage]
+        )
+
+        for stage in (
+            "h1", "h2", "r1", "r2"
+        )
+    )
+
+
+# ============================================================
+# 8.75 ORIGINAL ACCEPTED ATR CONFIGURATION
+#
+# READ ONLY.
+#
+# PRESERVE PREVIOUS ACCEPTED VALUES
+# DURING RECONSTRUCTION.
+#
+# NO DELETION OR MODIFICATION OF
+# ORIGINAL UNIT 14 DATABASE.
+# ============================================================
+
+def unit_8_legacy_hedge_thresholds():
+
+    if not os.path.isfile(
+        UNIT_8_HEDGE_LEGACY_DB
+    ):
+
+        return None
+
+    db = sqlite3.connect(
+
+        Path(
+            UNIT_8_HEDGE_LEGACY_DB
+        ).resolve().as_uri() + "?mode=ro",
+
+        uri=True,
+
+        timeout=10
+    )
+
+    try:
+
+        table = db.execute("""
+
+            SELECT name
+
+            FROM sqlite_master
+
+            WHERE type = 'table'
+
+            AND name = 'accepted_atr_configuration'
+
+        """).fetchone()
+
+        if table is None:
+
+            return None
+
+        row = db.execute("""
+
+            SELECT value
+
+            FROM accepted_atr_configuration
+
+            WHERE id = 1
+
+        """).fetchone()
+
+        if row is None:
+
+            return None
+
+        return unit_8_parse_hedge_thresholds(
+            row[0]
+        )
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 8.76 ACCOUNT-WIDE ACCEPTED ATR INITIALIZATION
+#
+# PRIORITY:
+#
+# 1. CURRENT ACCOUNT ACCEPTED CONFIGURATION.
+# 2. ORIGINAL DEMO ACCEPTED CONFIGURATION.
+# 3. AGREED DEFAULT CONFIGURATION.
+#
+# INITIALIZATION DOES NOT CREATE
+# A FALSE RENDER ACCEPTANCE NOTIFICATION.
+# ============================================================
+
+def unit_8_initialize_hedge_configuration(
+    context
+):
+
+    account_id = context["account_id"]
+
+    environment = context[
+        "execution_environment"
+    ]
+
+    with UNIT_8_CONFIGURATION_LOCK:
+
+        db = unit_8_configuration_db()
+
+        try:
+
+            db.execute(
+                "BEGIN IMMEDIATE"
+            )
+
+            row = db.execute("""
+
+                SELECT accepted_value
+
+                FROM unit8_configuration_state
+
+                WHERE account_id = ?
+
+                AND market_symbol = ?
+
+                AND setting = ?
+
+            """, (
+
+                account_id,
+
+                UNIT_8_HEDGE_SCOPE,
+
+                UNIT_8_HEDGE_SETTING
+
+            )).fetchone()
+
+            if (
+
+                row is not None
+
+                and row["accepted_value"] is not None
+            ):
+
+                accepted = (
+                    unit_8_parse_hedge_thresholds(
+
+                        unit_8_decode_configuration(
+                            row["accepted_value"]
+                        )
+                    )
+                )
+
+                db.execute("COMMIT")
+
+                return accepted
+
+            accepted = None
+
+            source = "AGREED_DEFAULT"
+
+            # ------------------------------------------------
+            # LEGACY DEMO CONFIGURATION MIGRATION
+            #
+            # DO NOT ASSIGN LEGACY DEMO
+            # CONFIGURATION TO CASH ACCOUNT.
+            # ------------------------------------------------
+
+            if environment == "DEMO":
+
+                try:
+
+                    accepted = (
+                        unit_8_legacy_hedge_thresholds()
+                    )
+
+                    if accepted is not None:
+
+                        source = (
+                            "LEGACY_DEMO_CONFIGURATION"
+                        )
+
+                except Exception as exc:
+
+                    log(
+
+                        "UNIT 8 LEGACY ATR READ ERROR = "
+
+                        + type(exc).__name__
+                    )
+
+            if accepted is None:
+
+                accepted = (
+                    unit_8_parse_hedge_thresholds(
+                        UNIT_8_HEDGE_DEFAULT
+                    )
+                )
+
+            now = datetime.now(
+                timezone.utc
+            ).isoformat()
+
+            db.execute("""
+
+                INSERT INTO unit8_configuration_state (
+
+                    account_id,
+
+                    execution_environment,
+
+                    market_symbol,
+
+                    setting,
+
+                    accepted_value,
+
+                    requested_value,
+
+                    queued_value,
+
+                    decision_status,
+
+                    decision_reason,
+
+                    minimum_value,
+
+                    updated_at
+                )
+
+                VALUES (
+                    ?, ?, ?, ?, ?,
+                    NULL, NULL, ?, ?, NULL, ?
+                )
+
+                ON CONFLICT (
+                    account_id,
+                    market_symbol,
+                    setting
+                )
+
+                DO UPDATE SET
+
+                    accepted_value =
+                        excluded.accepted_value,
+
+                    decision_status =
+                        excluded.decision_status,
+
+                    decision_reason =
+                        excluded.decision_reason,
+
+                    updated_at =
+                        excluded.updated_at
+
+            """, (
+
+                account_id,
+
+                environment,
+
+                UNIT_8_HEDGE_SCOPE,
+
+                UNIT_8_HEDGE_SETTING,
+
+                unit_8_encode_configuration(
+                    accepted
+                ),
+
+                "INITIALIZED",
+
+                source,
+
+                now
+            ))
+
+            db.execute("COMMIT")
+
+            return accepted
+
+        except Exception:
+
+            if db.in_transaction:
+
+                db.execute("ROLLBACK")
+
+            raise
+
+        finally:
+
+            db.close()
+
+
+# ============================================================
+# 8.77 HEDGE CONFIGURATION NOTIFICATION
+#
+# DISPLAY ACCEPTED VALUES EVEN WHEN
+# A NEW REQUEST IS REJECTED.
+# ============================================================
+
+def unit_8_hedge_configuration_message(
+    status,
+    requested,
+    accepted,
+    reason
+):
+
+    values = (
+        unit_8_parse_hedge_thresholds(
+            accepted
+        )
+    )
+
+    return (
+
+        f"HEDGE ATR CONFIGURATION {status}\n"
+
+        f"Requested: {requested}\n"
+
+        f"H1: {values['h1']:+f} ATR\n"
+
+        f"H2: {values['h2']:+f} ATR\n"
+
+        f"R1: {values['r1']:+f} ATR\n"
+
+        f"R2: {values['r2']:+f} ATR\n"
+
+        f"Reason: {reason}"
+    )
+
+
+# ============================================================
+# 8.78 INDEPENDENT ADJUSTABLE ATR CONTROLLER
+#
+# RECEIVE.
+# VALIDATE.
+# ACCEPT OR REJECT.
+# PERSIST.
+# CREATE NOTIFICATION EVENT.
+#
+# NO POSITION FLAT REQUIREMENT.
+# NO ACCOUNT BALANCE REQUIREMENT.
+# NO MARKET PRICE REQUIREMENT.
+# NO UNIT 13 REQUIREMENT.
+# NO UNIT 14 REQUIREMENT.
+# NO BOT_MODE REQUIREMENT.
+#
+# ATR CONFIGURATION IS ACCOUNT-WIDE.
+# ============================================================
+
+def unit_8_hedge_threshold_control(
+    config,
+    context
+):
+
+    previous = (
+        unit_8_initialize_hedge_configuration(
+            context
+        )
+    )
+
+    raw = os.getenv(
+
+        "HEDGE_ATR_THRESHOLDS",
+
+        UNIT_8_HEDGE_DEFAULT
+    ).strip()
+
+    # --------------------------------------------------------
+    # PARSE REQUESTED CONFIGURATION
+    # --------------------------------------------------------
+
+    try:
+
+        requested = (
+            unit_8_parse_hedge_thresholds(
+                raw
+            )
+        )
+
+    except (
+        ValueError,
+        TypeError,
+        KeyError,
+        InvalidOperation
+    ) as exc:
+
+        reason = str(exc)
+
+        message = (
+            unit_8_hedge_configuration_message(
+
+                status="REJECTED",
+
+                requested=raw,
+
+                accepted=previous,
+
+                reason=reason
+            )
+        )
+
+        result = (
+            unit_8_configuration_decision(
+
+                context=context,
+
+                market_symbol=UNIT_8_HEDGE_SCOPE,
+
+                setting=UNIT_8_HEDGE_SETTING,
+
+                requested={"raw": raw},
+
+                status="REJECTED",
+
+                reason=reason,
+
+                message=message
+            )
+        )
+
+        result["thresholds"] = previous
+
+        return result
+
+    # --------------------------------------------------------
+    # RETAIN UNCHANGED ACCEPTED REQUEST
+    #
+    # NO REPEATED TELEGRAM MESSAGE.
+    # --------------------------------------------------------
+
+    retained = unit_8_retained_decision(
+
+        context=context,
+
+        market_symbol=UNIT_8_HEDGE_SCOPE,
+
+        setting=UNIT_8_HEDGE_SETTING,
+
+        requested=requested
+    )
+
+    if retained is not None:
+
+        accepted = (
+            unit_8_parse_hedge_thresholds(
+
+                retained["accepted_value"]
+            )
+        )
+
+        retained["thresholds"] = accepted
+
+        return retained
+
+    # --------------------------------------------------------
+    # ACCEPT VALID CONFIGURATION
+    #
+    # NO NEED TO WAIT FOR POSITION CLOSURE.
+    # --------------------------------------------------------
+
+    message = (
+        unit_8_hedge_configuration_message(
+
+            status="ACCEPTED",
+
+            requested=raw,
+
+            accepted=requested,
+
+            reason="VALID_CONFIGURATION"
+        )
+    )
+
+    result = unit_8_configuration_decision(
+
+        context=context,
+
+        market_symbol=UNIT_8_HEDGE_SCOPE,
+
+        setting=UNIT_8_HEDGE_SETTING,
+
+        requested=requested,
+
+        status="ACCEPTED",
+
+        reason="VALID_CONFIGURATION",
+
+        message=message
+    )
+
+    result["thresholds"] = (
+        unit_8_parse_hedge_thresholds(
+
+            result["accepted_value"]
+        )
+    )
+
+    return result
+
+
+# ============================================================
+# 8.79 INDEPENDENT ACCEPTED ATR READER
+#
+# READ ACCEPTED VALUES ONLY.
+#
+# NO RENDER INPUT REVALIDATION.
+# NO TELEGRAM NOTIFICATION.
+# NO CONFIGURATION DECISION SIDE EFFECT.
+# ============================================================
+
+def unit_8_accepted_hedge_thresholds(
+    context
+):
+
+    accepted = (
+        unit_8_accepted_configuration(
+
+            context,
+
+            UNIT_8_HEDGE_SCOPE,
+
+            UNIT_8_HEDGE_SETTING
+        )
+    )
+
+    if accepted is None:
+
+        return (
+            unit_8_initialize_hedge_configuration(
+                context
+            )
+        )
+
+    return unit_8_parse_hedge_thresholds(
+        accepted
+    )
+
+
+# ============================================================
+# 8.80 PUBLISH ACCEPTED HEDGE CONFIGURATION
+#
+# SIGNED VALUES:
+#
+# H1 = POSITIVE
+# H2 = POSITIVE
+# R1 = NEGATIVE
+# R2 = NEGATIVE
+#
+# ABSOLUTE RECOVERY DISTANCES ALSO
+# AVAILABLE EXPLICITLY.
+#
+# NO ORDER EXECUTION.
+# ============================================================
+
+def unit_8_publish_hedge_configuration(
+    config,
+    context,
+    thresholds=None
+):
+
+    if thresholds is None:
+
+        thresholds = (
+            unit_8_accepted_hedge_thresholds(
+                context
+            )
+        )
+
+    values = unit_8_parse_hedge_thresholds(
+        thresholds
+    )
+
+    strategy = config.setdefault(
+        "strategy", {}
+    )
+
+    hedge = {
+
+        "h1":
+            values["h1"],
+
+        "h2":
+            values["h2"],
+
+        "r1":
+            values["r1"],
+
+        "r2":
+            values["r2"],
+
+        "h1_atr_multiplier":
+            values["h1"],
+
+        "h2_atr_multiplier":
+            values["h2"],
+
+        "r1_atr_multiplier":
+            values["r1"],
+
+        "r2_atr_multiplier":
+            values["r2"],
+
+        "r1_atr_distance":
+            abs(values["r1"]),
+
+        "r2_atr_distance":
+            abs(values["r2"]),
+
+        "atr_period":
+            14,
+
+        "dynamic_atr":
+            True,
+
+        "hedge_reference":
+            "ORIGINAL_ENTRY",
+
+        "recovery_reference":
+            "ADVERSE_PEAK",
+
+        "inclusive_thresholds":
+            True,
+
+        "combined_h1_h2":
+            True,
+
+        "combined_r1_r2":
+            True,
+
+        "direct_r1_after_h1":
+            True,
+
+        "configuration_source":
+            "PERSISTED_ACCEPTED_ATR_CONFIGURATION",
+    }
+
+    strategy["hedge_atr_thresholds"] = hedge
+
+    strategy["h1_atr_multiplier"] = float(
+        values["h1"]
+    )
+
+    strategy["h2_atr_multiplier"] = float(
+        values["h2"]
+    )
+
+    strategy["r1_atr_multiplier"] = float(
+        values["r1"]
+    )
+
+    strategy["r2_atr_multiplier"] = float(
+        values["r2"]
+    )
+
+    strategy["r1_atr_distance"] = float(
+        abs(values["r1"])
+    )
+
+    strategy["r2_atr_distance"] = float(
+        abs(values["r2"])
+    )
+
+    config["hedge_atr_thresholds"] = hedge
+
+    return hedge
+
+
+# ============================================================
+# 8.81 COMPLETE HEDGE CONFIGURATION HANDOVER
+#
+# VALIDATION FAILURE RETAINS ACCEPTED VALUES.
+#
+# NO HEDGE EXECUTION AUTHORIZATION FLAG.
+# ============================================================
+
+def unit_8_hedge_configuration(
+    config,
+    context
+):
+
+    decision = unit_8_hedge_threshold_control(
+
+        config,
+
+        context
+    )
+
+    accepted = decision["thresholds"]
+
+    handover = unit_8_publish_hedge_configuration(
+
+        config,
+
+        context,
+
+        thresholds=accepted
+    )
+
+    return {
+
+        "decision":
+            decision,
+
+        "accepted_thresholds":
+            accepted,
+
+        "hedge_configuration":
+            handover,
+
+        "status":
+            decision["status"],
+
+        "reason":
+            decision["reason"],
+
+        "decision_event_created":
+
+            decision.get(
+                "decision_event_created",
+                False
+            ),
+    }
+
+
+# ============================================================
+# 8.82 OPTIONAL ATR CONFIGURATION REPORT
+#
+# REPORTING ONLY.
+# ============================================================
+
+def unit_8_report_hedge_configuration(
+    result
+):
+
+    accepted = result[
+        "accepted_thresholds"
+    ]
+
+    log(
+
+        "UNIT 8 HEDGE ATR STATUS = "
+
+        + str(result["status"])
+    )
+
+    log(
+
+        "UNIT 8 ACCEPTED H1 ATR = "
+
+        + str(accepted["h1"])
+    )
+
+    log(
+
+        "UNIT 8 ACCEPTED H2 ATR = "
+
+        + str(accepted["h2"])
+    )
+
+    log(
+
+        "UNIT 8 ACCEPTED R1 ATR = "
+
+        + str(accepted["r1"])
+    )
+
+    log(
+
+        "UNIT 8 ACCEPTED R2 ATR = "
+
+        + str(accepted["r2"])
+    )
+
+
+# ============================================================
+# 8.83 CONSOLIDATED TELEGRAM CONFIGURATION
+#
+# ORIGINAL RENDER VARIABLE NAMES.
+#
+# NO ADDITIONAL TELEGRAM CREDENTIALS.
+# NO UNIT 15 FORWARD DEPENDENCY.
+#
+# NEVER LOG BOT TOKEN.
+# ============================================================
+
+def unit_8_telegram_credentials():
+
+    token = os.getenv(
+
+        "TELEGRAM_BOT_TOKEN",
+
+        ""
+    ).strip()
+
+    chat_id = os.getenv(
+
+        "TELEGRAM_CHAT_ID",
+
+        ""
+    ).strip()
+
+    return {
+
+        "token":
+            token,
+
+        "chat_id":
+            chat_id,
+
+        "available":
+
+            bool(token and chat_id),
+    }
+
+
+# ============================================================
+# 8.84 TELEGRAM MESSAGE TRANSPORT
+#
+# SINGLE SEND ATTEMPT PER INVOCATION.
+#
+# EXPLICIT REJECTION:
+# TELEGRAM CONFIRMED MESSAGE NOT ACCEPTED.
+#
+# DELIVERY UNKNOWN:
+# REQUEST MAY HAVE REACHED TELEGRAM.
+#
+# DO NOT AUTOMATICALLY RESEND AN
+# AMBIGUOUSLY DELIVERED MESSAGE.
+# ============================================================
+
+def unit_8_telegram_send(message):
+
+    credentials = (
+        unit_8_telegram_credentials()
+    )
+
+    if not credentials["available"]:
+
+        return {
+
+            "status":
+                "NOT_CONFIGURED",
+
+            "delivered":
+                False,
+
+            "message_id":
+                None,
+
+            "retry_after":
+                None,
+
+            "error":
+                "TELEGRAM_CREDENTIALS_MISSING",
+        }
+
+    token = credentials["token"]
+
+    chat_id = credentials["chat_id"]
+
+    message = str(message)
+
+    if not message.strip():
+
+        return {
+
+            "status":
+                "REJECTED",
+
+            "delivered":
+                False,
+
+            "message_id":
+                None,
+
+            "retry_after":
+                None,
+
+            "error":
+                "EMPTY_TELEGRAM_MESSAGE",
+        }
+
+    if len(message) > 4096:
+
+        return {
+
+            "status":
+                "REJECTED",
+
+            "delivered":
+                False,
+
+            "message_id":
+                None,
+
+            "retry_after":
+                None,
+
+            "error":
+                "TELEGRAM_MESSAGE_TOO_LONG",
+        }
+
+    url = (
+
+        "https://api.telegram.org/bot"
+
+        + token
+
+        + "/sendMessage"
+    )
+
+    body = urllib.parse.urlencode({
+
+        "chat_id":
+            chat_id,
+
+        "text":
+            message,
+
+    }).encode("utf-8")
+
+    request = urllib.request.Request(
+
+        url,
+
+        data=body,
+
+        method="POST"
+    )
+
+    # --------------------------------------------------------
+    # ACTUAL TELEGRAM REQUEST
+    # --------------------------------------------------------
+
+    try:
+
+        with urllib.request.urlopen(
+
+            request,
+
+            timeout=UNIT_8_TELEGRAM_TIMEOUT
+
+        ) as response:
+
+            reply = json.loads(
+
+                response.read().decode(
+                    "utf-8"
+                )
+            )
+
+    # --------------------------------------------------------
+    # EXPLICIT HTTP RESPONSE
+    # --------------------------------------------------------
+
+    except urllib.error.HTTPError as exc:
+
+        reply = {}
+
+        try:
+
+            reply = json.loads(
+
+                exc.read().decode(
+                    "utf-8"
+                )
+            )
+
+        except Exception:
+
+            pass
+
+        description = str(
+
+            reply.get(
+                "description",
+                ""
+            )
+
+            if isinstance(reply, dict)
+
+            else ""
+
+        ).replace(
+            token,
+            "[REDACTED]"
+        )[:200]
+
+        retry_after = None
+
+        if isinstance(reply, dict):
+
+            parameters = reply.get(
+                "parameters"
+            ) or {}
+
+            if isinstance(parameters, dict):
+
+                retry_after = parameters.get(
+                    "retry_after"
+                )
+
+        # ----------------------------------------------------
+        # EXPLICIT RATE LIMIT
+        # ----------------------------------------------------
+
+        if exc.code == 429:
+
+            return {
+
+                "status":
+                    "RETRY",
+
+                "delivered":
+                    False,
+
+                "message_id":
+                    None,
+
+                "retry_after":
+
+                    retry_after or 60,
+
+                "error":
+                    "TELEGRAM_RATE_LIMIT",
+            }
+
+        # ----------------------------------------------------
+        # SERVER ERROR MAY BE AMBIGUOUS.
+        # ----------------------------------------------------
+
+        if exc.code >= 500:
+
+            status = "DELIVERY_UNKNOWN"
+
+        elif (
+
+            isinstance(reply, dict)
+
+            and reply.get("ok") is False
+        ):
+
+            status = "REJECTED"
+
+        else:
+
+            status = "DELIVERY_UNKNOWN"
+
+        return {
+
+            "status":
+                status,
+
+            "delivered":
+                False,
+
+            "message_id":
+                None,
+
+            "retry_after":
+                None,
+
+            "error":
+
+                "TELEGRAM_HTTP_"
+
+                + str(exc.code)
+
+                + " "
+
+                + description,
+        }
+
+    # --------------------------------------------------------
+    # CONNECTION OR RESPONSE FAILURE
+    #
+    # NO AUTOMATIC DUPLICATE MESSAGE.
+    # --------------------------------------------------------
+
+    except Exception as exc:
+
+        return {
+
+            "status":
+                "DELIVERY_UNKNOWN",
+
+            "delivered":
+                False,
+
+            "message_id":
+                None,
+
+            "retry_after":
+                None,
+
+            "error":
+
+                "TELEGRAM_CONNECTION_"
+
+                + type(exc).__name__,
+        }
+
+    # --------------------------------------------------------
+    # VALIDATE TELEGRAM RESPONSE
+    # --------------------------------------------------------
+
+    if not isinstance(reply, dict):
+
+        return {
+
+            "status":
+                "DELIVERY_UNKNOWN",
+
+            "delivered":
+                False,
+
+            "message_id":
+                None,
+
+            "retry_after":
+                None,
+
+            "error":
+                "INVALID_TELEGRAM_RESPONSE",
+        }
+
+    if reply.get("ok") is not True:
+
+        description = str(
+
+            reply.get(
+                "description",
+                ""
+            )
+
+        ).replace(
+
+            token,
+
+            "[REDACTED]"
+
+        )[:200]
+
+        return {
+
+            "status":
+                "REJECTED",
+
+            "delivered":
+                False,
+
+            "message_id":
+                None,
+
+            "retry_after":
+                None,
+
+            "error":
+
+                "TELEGRAM_API_REJECTED "
+
+                + description,
+        }
+
+    result = reply.get("result")
+
+    if not isinstance(result, dict):
+
+        result = {}
+
+    message_id = result.get(
+        "message_id"
+    )
+
+    if message_id is None:
+
+        return {
+
+            "status":
+                "DELIVERY_UNKNOWN",
+
+            "delivered":
+                False,
+
+            "message_id":
+                None,
+
+            "retry_after":
+                None,
+
+            "error":
+                "TELEGRAM_MESSAGE_ID_MISSING",
+        }
+
+    return {
+
+        "status":
+            "DELIVERED",
+
+        "delivered":
+            True,
+
+        "message_id":
+            str(message_id),
+
+        "retry_after":
+            None,
+
+        "error":
+            None,
+    }
+
+
+# ============================================================
+# 8.85 NOTIFICATION DATABASE SCHEMA EXTENSION
+#
+# PRESERVE ORIGINAL EVENTS.
+#
+# ADD DELIVERY ACCOUNTING.
+#
+# NO DATABASE DELETION.
+# ============================================================
+
+def unit_8_add_notification_columns(
+    db,
+    table
+):
+
+    allowed_tables = {
+
+        "symbol_events",
+
+        "unit8_configuration_events",
+    }
+
+    if table not in allowed_tables:
+
+        raise ValueError(
+            "INVALID NOTIFICATION TABLE"
+        )
+
+    existing = {
+
+        row[1]
+
+        for row in db.execute(
+
+            f"PRAGMA table_info({table})"
+        ).fetchall()
+    }
+
+    columns = {
+
+        "delivery_status":
+
+            "TEXT NOT NULL DEFAULT 'PENDING'",
+
+        "delivery_attempts":
+
+            "INTEGER NOT NULL DEFAULT 0",
+
+        "telegram_message_id":
+
+            "TEXT",
+
+        "delivery_error":
+
+            "TEXT",
+
+        "next_attempt_at":
+
+            "REAL NOT NULL DEFAULT 0",
+
+        "delivery_started_at":
+
+            "REAL",
+
+        "delivered_at":
+
+            "TEXT",
+    }
+
+    for name, definition in columns.items():
+
+        if name in existing:
+
+            continue
+
+        db.execute(
+
+            f"ALTER TABLE {table} "
+
+            f"ADD COLUMN {name} {definition}"
+        )
+
+    if table == "symbol_events":
+
+        db.execute("""
+
+            UPDATE symbol_events
+
+            SET delivery_status = 'DELIVERED'
+
+            WHERE delivered = 1
+
+            AND delivery_status != 'DELIVERED'
+
+        """)
+
+
+# ============================================================
+# 8.86 OPEN NOTIFICATION SOURCE
+#
+# BOTH EXISTING EVENT DATABASES.
+#
+# NO ADDITIONAL DATABASE REQUIRED.
+# ============================================================
+
+def unit_8_notification_source(source):
+
+    if source == "SYMBOL":
+
+        db = unit_8_symbol_switch_db()
+
+        table = "symbol_events"
+
+    elif source == "CONFIGURATION":
+
+        db = unit_8_configuration_db()
+
+        table = "unit8_configuration_events"
+
+    else:
+
+        raise ValueError(
+            "UNKNOWN NOTIFICATION SOURCE"
+        )
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        unit_8_add_notification_columns(
+
+            db,
+
+            table
+        )
+
+        db.execute("COMMIT")
+
+        return db, table
+
+    except Exception:
+
+        if db.in_transaction:
+
+            db.execute("ROLLBACK")
+
+        db.close()
+
+        raise
+
+
+# ============================================================
+# 8.87 RECOVER INTERRUPTED DELIVERY STATE
+#
+# IF PROCESS RESTARTS DURING MESSAGE SEND,
+# DELIVERY RESULT MAY BE UNKNOWN.
+#
+# DO NOT ASSUME FAILURE.
+# DO NOT AUTOMATICALLY RESEND.
+#
+# CONFIGURATION ACCEPTANCE REMAINS VALID.
+# ============================================================
+
+def unit_8_recover_notification_state(
+    source
+):
+
+    db, table = (
+        unit_8_notification_source(
+            source
+        )
+    )
+
+    try:
+
+        cutoff = time.time() - 120
+
+        cursor = db.execute(
+
+            f"""
+
+            UPDATE {table}
+
+            SET
+
+                delivery_status =
+                    'DELIVERY_UNKNOWN',
+
+                delivery_error =
+                    'INTERRUPTED_DELIVERY'
+
+            WHERE delivery_status = 'SENDING'
+
+            AND delivery_started_at <= ?
+
+            """,
+
+            (cutoff,)
+        )
+
+        return cursor.rowcount
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 8.88 CLAIM NEXT NOTIFICATION ATOMICALLY
+#
+# PREVENT MULTIPLE WORKERS FROM CLAIMING
+# THE SAME EVENT.
+#
+# DATABASE TRANSACTION COMPLETES BEFORE
+# TELEGRAM NETWORK REQUEST.
+# ============================================================
+
+def unit_8_claim_notification(
+    source
+):
+
+    db, table = (
+        unit_8_notification_source(
+            source
+        )
+    )
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        row = db.execute(
+
+            f"""
+
+            SELECT *
+
+            FROM {table}
+
+            WHERE delivery_status IN (
+                'PENDING',
+                'RETRY'
+            )
+
+            AND next_attempt_at <= ?
+
+            ORDER BY event_id ASC
+
+            LIMIT 1
+
+            """,
+
+            (time.time(),)
+
+        ).fetchone()
+
+        if row is None:
+
+            db.execute("COMMIT")
+
+            return None
+
+        event = dict(row)
+
+        event_id = event["event_id"]
+
+        db.execute(
+
+            f"""
+
+            UPDATE {table}
+
+            SET
+
+                delivery_status = 'SENDING',
+
+                delivery_attempts =
+                    delivery_attempts + 1,
+
+                delivery_started_at = ?
+
+            WHERE event_id = ?
+
+            """,
+
+            (
+
+                time.time(),
+
+                event_id
+            )
+        )
+
+        db.execute("COMMIT")
+
+        event["source"] = source
+
+        event["delivery_status"] = (
+            "SENDING"
+        )
+
+        event["delivery_attempts"] = (
+
+            int(
+                event.get(
+                    "delivery_attempts",
+                    0
+                )
+            )
+
+            + 1
+        )
+
+        return event
+
+    except Exception:
+
+        if db.in_transaction:
+
+            db.execute("ROLLBACK")
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 8.89 PERSIST TELEGRAM DELIVERY RESULT
+#
+# ONLY CONFIRMED TELEGRAM SUCCESS
+# MARKS EVENT AS DELIVERED.
+#
+# NO CHANGE TO ACCEPTED CONFIGURATION.
+# ============================================================
+
+def unit_8_finish_notification(
+    event,
+    result
+):
+
+    source = event["source"]
+
+    event_id = event["event_id"]
+
+    status = result["status"]
+
+    if status not in {
+
+        "DELIVERED",
+
+        "RETRY",
+
+        "REJECTED",
+
+        "DELIVERY_UNKNOWN",
+
+        "NOT_CONFIGURED",
+    }:
+
+        status = "DELIVERY_UNKNOWN"
+
+    next_attempt_at = 0
+
+    delivered_at = None
+
+    message_id = None
+
+    if status == "DELIVERED":
+
+        delivered_at = datetime.now(
+            timezone.utc
+        ).isoformat()
+
+        message_id = result["message_id"]
+
+    elif status == "RETRY":
+
+        try:
+
+            delay = float(
+
+                result.get(
+                    "retry_after"
+                ) or 60
+            )
+
+            if not math.isfinite(delay):
+
+                delay = 60
+
+        except (
+            ValueError,
+            TypeError
+        ):
+
+            delay = 60
+
+        next_attempt_at = (
+
+            time.time()
+
+            + max(1, delay)
+        )
+
+    elif status == "NOT_CONFIGURED":
+
+        status = "RETRY"
+
+        next_attempt_at = (
+
+            time.time()
+
+            + 60
+        )
+
+    db, table = (
+        unit_8_notification_source(
+            source
+        )
+    )
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        db.execute(
+
+            f"""
+
+            UPDATE {table}
+
+            SET
+
+                delivery_status = ?,
+
+                telegram_message_id = ?,
+
+                delivery_error = ?,
+
+                next_attempt_at = ?,
+
+                delivered_at = ?
+
+            WHERE event_id = ?
+
+            AND delivery_status = 'SENDING'
+
+            """,
+
+            (
+
+                status,
+
+                message_id,
+
+                result.get("error"),
+
+                next_attempt_at,
+
+                delivered_at,
+
+                event_id
+            )
+        )
+
+        # ----------------------------------------------------
+        # ORIGINAL SYMBOL EVENTS COMPATIBILITY
+        # ----------------------------------------------------
+
+        if (
+
+            source == "SYMBOL"
+
+            and status == "DELIVERED"
+        ):
+
+            db.execute("""
+
+                UPDATE symbol_events
+
+                SET delivered = 1
+
+                WHERE event_id = ?
+
+                AND delivery_status = 'DELIVERED'
+
+            """, (
+
+                event_id,
+
+            ))
+
+        db.execute("COMMIT")
+
+        return {
+
+            "source":
+                source,
+
+            "event_id":
+                event_id,
+
+            "status":
+                status,
+
+            "message_id":
+                message_id,
+
+            "delivered_at":
+                delivered_at,
+        }
+
+    except Exception:
+
+        if db.in_transaction:
+
+            db.execute("ROLLBACK")
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 8.90 INDEPENDENT NOTIFICATION DELIVERY
+#
+# NO BOT_MODE REQUIREMENT.
+# NO SIGNAL REQUIREMENT.
+# NO POSITION REQUIREMENT.
+# NO BALANCE REQUIREMENT.
+#
+# TELEGRAM FAILURE DOES NOT INVALIDATE
+# ACCEPTED CONFIGURATION.
+# ============================================================
+
+def unit_8_deliver_notification(
+    source
+):
+
+    event = unit_8_claim_notification(
+        source
+    )
+
+    if event is None:
+
+        return None
+
+    result = unit_8_telegram_send(
+
+        event["message"]
+    )
+
+    delivery = unit_8_finish_notification(
+
+        event,
+
+        result
+    )
+
+    log(
+
+        "UNIT 8 NOTIFICATION SOURCE = "
+
+        + source
+    )
+
+    log(
+
+        "UNIT 8 NOTIFICATION EVENT = "
+
+        + str(event["event_id"])
+    )
+
+    log(
+
+        "UNIT 8 NOTIFICATION STATUS = "
+
+        + str(delivery["status"])
+    )
+
+    if result.get("error"):
+
+        log(
+
+            "UNIT 8 TELEGRAM ERROR = "
+
+            + str(result["error"])
+        )
+
+    return delivery
+
+
+# ============================================================
+# 8.91 CONSOLIDATED NOTIFICATION SCAN
+#
+# SYMBOL EVENTS.
+# ENTRY MARGIN EVENTS.
+# TP ROI EVENTS.
+# HEDGE ATR EVENTS.
+#
+# EACH EVENT DELIVERED INDEPENDENTLY.
+#
+# ONE FAILED SOURCE DOES NOT PREVENT
+# PROCESSING THE OTHER SOURCE.
+#
+# RUN FROM REPORTING WORKER,
+# NOT CRITICAL ORDER EXECUTION THREAD.
+# ============================================================
+
+def unit_8_notification_scan(
+    limit=UNIT_8_NOTIFICATION_BATCH,
+    force=False
+):
+
+    global UNIT_8_NOTIFICATION_LAST_RUN
+
+    limit = max(
+        1,
+        int(limit)
+    )
+
+    with UNIT_8_NOTIFICATION_LOCK:
+
+        now = time.monotonic()
+
+        elapsed = (
+
+            now
+
+            - UNIT_8_NOTIFICATION_LAST_RUN
+        )
+
+        if (
+
+            not force
+
+            and elapsed < UNIT_8_NOTIFICATION_INTERVAL
+        ):
+
+            return {
+
+                "status":
+                    "NOTIFICATION_INTERVAL",
+
+                "processed":
+                    0,
+
+                "results":
+                    [],
+
+                "errors":
+                    {},
+            }
+
+        UNIT_8_NOTIFICATION_LAST_RUN = now
+
+        credentials = (
+            unit_8_telegram_credentials()
+        )
+
+        if not credentials["available"]:
+
+            return {
+
+                "status":
+                    "TELEGRAM_NOT_CONFIGURED",
+
+                "processed":
+                    0,
+
+                "results":
+                    [],
+
+                "errors":
+                    {},
+            }
+
+        sources = (
+
+            "SYMBOL",
+
+            "CONFIGURATION"
+        )
+
+        results = []
+
+        errors = {}
+
+        paused_sources = set()
+
+        # ----------------------------------------------------
+        # RECOVER INTERRUPTED NOTIFICATIONS
+        # ----------------------------------------------------
+
+        for source in sources:
+
+            try:
+
+                unit_8_recover_notification_state(
+                    source
+                )
+
+            except Exception as exc:
+
+                errors[source] = (
+
+                    type(exc).__name__
+
+                    + ": "
+
+                    + str(exc)
+                )
+
+                paused_sources.add(
+                    source
+                )
+
+        # ----------------------------------------------------
+        # FAIR PROCESSING OF BOTH EVENT SOURCES
+        # ----------------------------------------------------
+
+        while len(results) < limit:
+
+            progressed = False
+
+            for source in sources:
+
+                if source in paused_sources:
+
+                    continue
+
+                if len(results) >= limit:
+
+                    break
+
+                try:
+
+                    delivery = (
+                        unit_8_deliver_notification(
+                            source
+                        )
+                    )
+
+                    if delivery is None:
+
+                        continue
+
+                    results.append(
+                        delivery
+                    )
+
+                    progressed = True
+
+                    if delivery["status"] == "RETRY":
+
+                        return {
+
+                            "status":
+                                "TELEGRAM_RETRY_PENDING",
+
+                            "processed":
+                                len(results),
+
+                            "results":
+                                results,
+
+                            "errors":
+                                errors,
+                        }
+
+                    if delivery["status"] in {
+
+                        "DELIVERY_UNKNOWN",
+
+                        "REJECTED"
+                    }:
+
+                        paused_sources.add(
+                            source
+                        )
+
+                except Exception as exc:
+
+                    errors[source] = (
+
+                        type(exc).__name__
+
+                        + ": "
+
+                        + str(exc)
+                    )
+
+                    paused_sources.add(
+                        source
+                    )
+
+            if not progressed:
+
+                break
+
+        return {
+
+            "status": (
+
+                "COMPLETED_WITH_ERRORS"
+
+                if errors
+
+                else "COMPLETED"
+            ),
+
+            "processed":
+                len(results),
+
+            "results":
+                results,
+
+            "errors":
+                errors,
+        }
+
+
+# ============================================================
+# 8.92 NOTIFICATION STATUS INSPECTION
+#
+# READ DELIVERY ACCOUNTING.
+#
+# NO MESSAGE RESEND.
+# NO CONFIGURATION MUTATION.
+# ============================================================
+
+def unit_8_notification_status():
+
+    summary = {}
+
+    errors = {}
+
+    for source in (
+
+        "SYMBOL",
+
+        "CONFIGURATION"
+    ):
+
+        try:
+
+            db, table = (
+                unit_8_notification_source(
+                    source
+                )
+            )
+
+            try:
+
+                rows = db.execute(
+
+                    f"""
+
+                    SELECT
+
+                        delivery_status,
+
+                        COUNT(*) AS total
+
+                    FROM {table}
+
+                    GROUP BY delivery_status
+
+                    """
+
+                ).fetchall()
+
+                summary[source] = {
+
+                    row["delivery_status"]:
+
+                        row["total"]
+
+                    for row in rows
+                }
+
+            finally:
+
+                db.close()
+
+        except Exception as exc:
+
+            errors[source] = str(exc)
+
+    return {
+
+        "notification_sources":
+            summary,
+
+        "errors":
+            errors,
+    }
+
+
+# ============================================================
+# 8.93 READ UNRESOLVED NOTIFICATIONS
+#
+# DELIVERY_UNKNOWN AND REJECTED EVENTS
+# REMAIN AVAILABLE FOR INSPECTION.
+#
+# NO AUTOMATIC HISTORY DELETION.
+# ============================================================
+
+def unit_8_unresolved_notifications(
+    limit=50
+):
+
+    unresolved = []
+
+    limit = max(
+        1,
+        int(limit)
+    )
+
+    for source in (
+
+        "SYMBOL",
+
+        "CONFIGURATION"
+    ):
+
+        db, table = (
+            unit_8_notification_source(
+                source
+            )
+        )
+
+        try:
+
+            rows = db.execute(
+
+                f"""
+
+                SELECT *
+
+                FROM {table}
+
+                WHERE delivery_status IN (
+
+                    'DELIVERY_UNKNOWN',
+
+                    'REJECTED',
+
+                    'SENDING'
+                )
+
+                ORDER BY event_id DESC
+
+                LIMIT ?
+
+                """,
+
+                (limit,)
+
+            ).fetchall()
+
+            for row in rows:
+
+                event = dict(row)
+
+                event["source"] = source
+
+                unresolved.append(
+                    event
+                )
+
+        finally:
+
+            db.close()
+
+    return unresolved
+
+
+# ============================================================
+# 8.94 EXPLICIT NOTIFICATION REQUEUE
+#
+# OPTIONAL ADMINISTRATIVE RECOVERY.
+#
+# ONLY CALL WHEN USER HAS CONFIRMED
+# THAT RESENDING IS APPROPRIATE.
+#
+# NO AUTOMATIC REQUEUE OF UNKNOWN DELIVERY.
+#
+# NO NEW CONFIGURATION DECISION EVENT.
+# ============================================================
+
+def unit_8_requeue_notification(
+    source,
+    event_id
+):
+
+    db, table = (
+        unit_8_notification_source(
+            source
+        )
+    )
+
+    try:
+
+        cursor = db.execute(
+
+            f"""
+
+            UPDATE {table}
+
+            SET
+
+                delivery_status = 'PENDING',
+
+                next_attempt_at = 0,
+
+                delivery_started_at = NULL,
+
+                delivery_error = NULL
+
+            WHERE event_id = ?
+
+            AND delivery_status IN (
+
+                'REJECTED',
+
+                'DELIVERY_UNKNOWN'
+            )
+
+            """,
+
+            (int(event_id),)
+        )
+
+        return {
+
+            "source":
+                source,
+
+            "event_id":
+                int(event_id),
+
+            "requeued":
+                cursor.rowcount == 1,
+        }
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 8.95 COMPLETE CONFIGURATION NOTIFICATION REPORT
+#
+# OPTIONAL LOGGING.
+#
+# NO ORDER EXECUTION.
+# ============================================================
+
+def unit_8_report_notification_status():
+
+    result = (
+        unit_8_notification_status()
+    )
+
+    for source, statuses in result[
+        "notification_sources"
+    ].items():
+
+        log(
+
+            "UNIT 8 "
+
+            + source
+
+            + " NOTIFICATION STATUS = "
+
+            + str(statuses)
+        )
+
+    for source, error in result[
+        "errors"
+    ].items():
+
+        log(
+
+            "UNIT 8 "
+
+            + source
+
+            + " NOTIFICATION ERROR = "
+
+            + str(error)
+        )
+
+    return result
+
+
+# ============================================================
+# END COMPLETE UNIT 8 V11 - PART 4
+#
+# ADJUSTABLE H1 H2 R1 R2 ATR THRESHOLDS.
+# SIGNED RECOVERY INDICES.
+# ORIGINAL RENDER VARIABLE PRESERVED.
+# ACCOUNT-WIDE ACCEPTED CONFIGURATION.
+# ORIGINAL ATR DATABASE READ COMPATIBILITY.
+# PERSISTENT ACCEPTANCE AND REJECTION.
+#
+# CONSOLIDATED TELEGRAM DELIVERY.
+# INDEPENDENT CONFIGURATION EVENT ACCOUNTING.
+# NO REPEATED DECISION EVENTS.
+# NO AUTOMATIC AMBIGUOUS DELIVERY RESEND.
+#
+# NO POSITION FLAT REQUIREMENT FOR ATR.
+# NO BOT_MODE DEPENDENCY.
+# NO UNIT 13 DEPENDENCY.
+# NO UNIT 14 DEPENDENCY.
+# NO UNIT 15 FORWARD DEPENDENCY.
+# NO EXCHANGE ORDER SUBMISSION.
+# NO AUTOMATIC DATABASE DELETION.
+#
+# PART 5 STARTS AT ZERO INDENTATION.
+# ============================================================
