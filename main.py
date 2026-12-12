@@ -3626,3 +3626,744 @@ def fresh_reconstruction_unit_5(
     # END UNIT 5 V9 - PART 1
     # PART 2 CONTINUES INSIDE THIS FUNCTION
     # ========================================================
+
+        # ========================================================
+    # 5.8 ADJUSTABLE BREAKOUT QUALIFICATION
+    # ========================================================
+
+    breakout_side = (
+
+        "LONG" if b_long and not b_short
+
+        else "SHORT" if b_short and not b_long
+
+        else "NONE"
+    )
+
+    breakout_enabled = setting_bool(
+        b,
+        "enabled",
+        True
+    )
+
+    breakout_momentum_ok = (
+
+        breakout_side != "NONE"
+
+        and momentum_pass(
+            breakout_side,
+            b
+        )
+    )
+
+    breakout_votes_ok = (
+
+        breakout_side != "NONE"
+
+        and votes_pass(
+            breakout_side,
+            b
+        )
+    )
+
+    # BREAKOUT uses its own extension conditions.
+    # STRUCTURE overextension must not reject BREAKOUT.
+
+    breakout_qualified = bool(
+
+        breakout_enabled
+
+        and breakout_side != "NONE"
+
+        and breakout_side == direction_evidence
+
+        and breakout_votes_ok
+
+        and breakout_momentum_ok
+    )
+
+    # ========================================================
+    # 5.9 ADJUSTABLE STRUCTURE QUALIFICATION
+    # ========================================================
+
+    structure_enabled = setting_bool(
+        s,
+        "enabled",
+        True
+    )
+
+    structure_side = structure_trend
+
+    structure_developing_same_side = (
+
+        sd_long if structure_side == "LONG"
+
+        else sd_short if structure_side == "SHORT"
+
+        else False
+    )
+
+    structure_votes_ok = (
+
+        structure_side in (
+            "LONG",
+            "SHORT"
+        )
+
+        and votes_pass(
+            structure_side,
+            s
+        )
+    )
+
+    structure_momentum_ok = (
+
+        structure_side in (
+            "LONG",
+            "SHORT"
+        )
+
+        and momentum_pass(
+            structure_side,
+            s
+        )
+    )
+
+    extension_atr = (
+
+        abs(latest_close - ema19)
+
+        / atr14
+    )
+
+    max_structure_extension = setting_number(
+
+        s,
+
+        "max_price_extension_atr",
+
+        2.0
+    )
+
+    structure_extension_ok = (
+
+        extension_atr
+
+        <= max_structure_extension
+    )
+
+    # EARLY mode does not require EMA200 alignment.
+    # STRICT alignment is already evaluated in Unit 4.
+    # No additional EMA200 restriction is introduced.
+
+    structure_qualified = bool(
+
+        structure_enabled
+
+        and structure_side in (
+            "LONG",
+            "SHORT"
+        )
+
+        and direction_evidence == structure_side
+
+        and structure_developing_same_side
+
+        and structure_votes_ok
+
+        and structure_momentum_ok
+
+        and structure_extension_ok
+
+        and not overextended
+    )
+
+    # ========================================================
+    # 5.10 ADJUSTABLE SCALP PRELIMINARY QUALIFICATION
+    # ========================================================
+
+    scalp_enabled = setting_bool(
+
+        p,
+
+        "enabled",
+
+        True
+    )
+
+    scalp_ema_min = setting_number(
+
+        p,
+
+        "preliminary_ema_separation_percent",
+
+        0.03
+    )
+
+    scalp_move_min = setting_number(
+
+        p,
+
+        "preliminary_move_5m_percent",
+
+        0.015
+    )
+
+    if scalp_ema_min < 0 or scalp_move_min < 0:
+
+        raise ValueError(
+            "UNIT 5 INVALID SCALP THRESHOLDS"
+        )
+
+    # --------------------------------------------------------
+    # ORIGINAL EMA-BASED SCALP SIGNAL
+    # --------------------------------------------------------
+
+    original_scalp_signal = bool(
+
+        scalp_direction in (
+            "LONG",
+            "SHORT"
+        )
+
+        and separation >= scalp_ema_min
+
+        and scalp_move >= scalp_move_min
+    )
+
+    # --------------------------------------------------------
+    # PRICE-FIRST SCALP SIGNAL
+    #
+    # ALLOWS PRICE ACTION TO DEVELOP BEFORE EMA ALIGNMENT.
+    # --------------------------------------------------------
+
+    price_first_scalp_signal = bool(
+
+        directions[5] in (
+            "LONG",
+            "SHORT"
+        )
+
+        and abs(moves[5]) >= scalp_move_min
+
+        and directions[1] == directions[5]
+    )
+
+    scalp_direction_candidate = (
+        scalp_direction
+    )
+
+    if (
+
+        scalp_direction_candidate == "NONE"
+
+        and price_first_scalp_signal
+
+    ):
+
+        scalp_direction_candidate = (
+            directions[5]
+        )
+
+    scalp_preliminary = bool(
+
+        scalp_enabled
+
+        and (
+
+            original_scalp_signal
+
+            or price_first_scalp_signal
+        )
+
+        and scalp_direction_candidate in (
+            "LONG",
+            "SHORT"
+        )
+    )
+
+    # ========================================================
+    # 5.11 SIDEWAYS MARKET POLICY
+    # ========================================================
+
+    scalp_require_sideways = setting_bool(
+
+        p,
+
+        "require_sideways_market",
+
+        True
+    )
+
+    scalp_sideways_ok = (
+
+        sideways_evidence
+
+        if scalp_require_sideways
+
+        else True
+    )
+
+    scalp_quality_minimum = setting_number(
+
+        p,
+
+        "quality_threshold",
+
+        70.0
+    )
+
+    fee_multiplier = setting_number(
+
+        p,
+
+        "minimum_fee_coverage_multiplier",
+
+        2.0
+    )
+
+    if not (
+
+        0 <= scalp_quality_minimum <= 100
+
+        and fee_multiplier >= 1
+
+    ):
+
+        raise ValueError(
+            "UNIT 5 INVALID SCALP QUALITY SETTINGS"
+        )
+
+    # ========================================================
+    # 5.12 DEVELOPING HIGHER-PRIORITY CANDIDATES
+    #
+    # ONLY ENABLED STRATEGIES MAY RESERVE PRIORITY.
+    # DISABLED STRATEGIES MUST NOT BLOCK SCALP.
+    # ========================================================
+
+    breakout_developing_enabled = setting_bool(
+
+        b,
+
+        "developing_candidate_enabled",
+
+        True
+    )
+
+    breakout_developing = bool(
+
+        breakout_enabled
+
+        and breakout_developing_enabled
+
+        and (bd_long != bd_short)
+    )
+
+    structure_developing = bool(
+
+        structure_enabled
+
+        and (sd_long != sd_short)
+    )
+
+    higher_mode_developing = bool(
+
+        breakout_developing
+
+        or structure_developing
+    )
+
+    developing_breakout_direction = (
+
+        "LONG" if breakout_developing and bd_long
+
+        else "SHORT" if breakout_developing and bd_short
+
+        else "NONE"
+    )
+
+    developing_structure_direction = (
+
+        "LONG" if structure_developing and sd_long
+
+        else "SHORT" if structure_developing and sd_short
+
+        else "NONE"
+    )
+
+    # ========================================================
+    # 5.13 EXCLUSIVE STRATEGY ARBITRATION
+    #
+    # PRIORITY:
+    #
+    # 1. QUALIFIED BREAKOUT
+    # 2. QUALIFIED STRUCTURE
+    # 3. DEVELOPING BREAKOUT
+    # 4. DEVELOPING STRUCTURE
+    # 5. PRELIMINARY SCALP
+    #
+    # APPLIES ONLY TO NEW AUTOMATED ENTRY.
+    # DOES NOT CONTROL EXISTING POSITION MANAGEMENT.
+    # ========================================================
+
+    qualified = False
+
+    active_mode = "NONE"
+
+    direction = "NONE"
+
+    candidate_mode = "NONE"
+
+    candidate_stage = "NONE"
+
+    candidate_direction = "NONE"
+
+    reason = "NO_ACCEPTABLE_CANDIDATE"
+
+    breakout_ready = False
+
+    structure_ready = False
+
+    scalp_ready = False
+
+    # --------------------------------------------------------
+    # PRIORITY 1: QUALIFIED BREAKOUT
+    # --------------------------------------------------------
+
+    if breakout_qualified:
+
+        qualified = True
+
+        active_mode = "BREAKOUT"
+
+        direction = breakout_side
+
+        candidate_mode = "BREAKOUT"
+
+        candidate_stage = "QUALIFIED"
+
+        candidate_direction = breakout_side
+
+        breakout_ready = True
+
+        reason = "HYBRID_BREAKOUT_CONFIRMED"
+
+    # --------------------------------------------------------
+    # PRIORITY 2: QUALIFIED STRUCTURE
+    # --------------------------------------------------------
+
+    elif structure_qualified:
+
+        qualified = True
+
+        active_mode = "STRUCTURE"
+
+        direction = structure_side
+
+        candidate_mode = "STRUCTURE"
+
+        candidate_stage = "QUALIFIED"
+
+        candidate_direction = structure_side
+
+        structure_ready = True
+
+        reason = "HYBRID_STRUCTURE_QUALIFIED"
+
+    # --------------------------------------------------------
+    # PRIORITY 3: DEVELOPING BREAKOUT
+    # --------------------------------------------------------
+
+    elif breakout_developing:
+
+        candidate_mode = "BREAKOUT"
+
+        candidate_stage = "DEVELOPING"
+
+        candidate_direction = (
+            developing_breakout_direction
+        )
+
+        reason = "BREAKOUT_DEVELOPING_PROTECTED"
+
+    # --------------------------------------------------------
+    # PRIORITY 4: DEVELOPING STRUCTURE
+    # --------------------------------------------------------
+
+    elif structure_developing:
+
+        candidate_mode = "STRUCTURE"
+
+        candidate_stage = "DEVELOPING"
+
+        candidate_direction = (
+            developing_structure_direction
+        )
+
+        reason = "STRUCTURE_DEVELOPING_PROTECTED"
+
+    # --------------------------------------------------------
+    # PRIORITY 5: PRELIMINARY SCALP
+    # --------------------------------------------------------
+
+    elif scalp_preliminary and scalp_sideways_ok:
+
+        candidate_mode = "SCALP"
+
+        candidate_stage = "PENDING_UNIT_6"
+
+        candidate_direction = (
+            scalp_direction_candidate
+        )
+
+        scalp_ready = True
+
+        reason = "SCALP_PENDING_UNIT_6_QUALITY"
+
+    # --------------------------------------------------------
+    # SCALP PRELIMINARY SIGNAL WITHOUT SIDEWAYS CONTEXT
+    # --------------------------------------------------------
+
+    elif scalp_preliminary:
+
+        candidate_stage = "REJECTED"
+
+        reason = "SCALP_NOT_SIDEWAYS_MARKET"
+
+    # ========================================================
+    # 5.14 INDEPENDENT STRATEGY DIAGNOSTICS
+    #
+    # DIAGNOSTICS EXPLAIN CLASSIFICATION.
+    # THEY DO NOT INTRODUCE ADDITIONAL QUALIFICATION RULES.
+    # ========================================================
+
+    breakout_rejection_reason = "NOT_CONFIRMED"
+
+    if not breakout_enabled:
+
+        breakout_rejection_reason = "DISABLED"
+
+    elif b_long and b_short:
+
+        breakout_rejection_reason = (
+            "CONFLICTING_DIRECTION"
+        )
+
+    elif breakout_qualified:
+
+        breakout_rejection_reason = "NONE"
+
+    elif breakout_side != "NONE":
+
+        if breakout_side != direction_evidence:
+
+            breakout_rejection_reason = (
+                "DIRECTION_MISMATCH"
+            )
+
+        elif not breakout_votes_ok:
+
+            breakout_rejection_reason = (
+                "INSUFFICIENT_VOTES"
+            )
+
+        elif not breakout_momentum_ok:
+
+            breakout_rejection_reason = (
+                "MOMENTUM_FAILED"
+            )
+
+        else:
+
+            breakout_rejection_reason = (
+                "NOT_QUALIFIED"
+            )
+
+    elif breakout_developing:
+
+        breakout_rejection_reason = "DEVELOPING"
+
+    # --------------------------------------------------------
+    # STRUCTURE DIAGNOSTICS
+    # --------------------------------------------------------
+
+    structure_rejection_reason = "NOT_QUALIFIED"
+
+    if not structure_enabled:
+
+        structure_rejection_reason = "DISABLED"
+
+    elif structure_qualified:
+
+        structure_rejection_reason = "NONE"
+
+    elif structure_side not in (
+        "LONG",
+        "SHORT"
+    ):
+
+        structure_rejection_reason = (
+            "NO_STRUCTURE_DIRECTION"
+        )
+
+    elif structure_side != direction_evidence:
+
+        structure_rejection_reason = (
+            "DIRECTION_MISMATCH"
+        )
+
+    elif not structure_votes_ok:
+
+        structure_rejection_reason = (
+            "INSUFFICIENT_VOTES"
+        )
+
+    elif not structure_momentum_ok:
+
+        structure_rejection_reason = (
+            "MOMENTUM_FAILED"
+        )
+
+    elif not structure_extension_ok or overextended:
+
+        structure_rejection_reason = (
+            "PRICE_OVEREXTENDED"
+        )
+
+    elif structure_developing:
+
+        structure_rejection_reason = "DEVELOPING"
+
+    # --------------------------------------------------------
+    # SCALP DIAGNOSTICS
+    # --------------------------------------------------------
+
+    if not scalp_enabled:
+
+        scalp_rejection_reason = "DISABLED"
+
+    elif not scalp_preliminary:
+
+        scalp_rejection_reason = (
+            "PRELIMINARY_FAILED"
+        )
+
+    elif breakout_ready or structure_ready:
+
+        scalp_rejection_reason = (
+            "HIGHER_MODE_QUALIFIED"
+        )
+
+    elif higher_mode_developing:
+
+        scalp_rejection_reason = (
+            "HIGHER_MODE_DEVELOPING"
+        )
+
+    elif not scalp_sideways_ok:
+
+        scalp_rejection_reason = (
+            "NOT_SIDEWAYS_MARKET"
+        )
+
+    else:
+
+        scalp_rejection_reason = (
+            "PENDING_UNIT_6"
+        )
+
+    # --------------------------------------------------------
+    # PRESERVE HIGHER-PRIORITY REJECTION INFORMATION
+    # --------------------------------------------------------
+
+    if (
+
+        not qualified
+
+        and candidate_stage == "REJECTED"
+
+        and breakout_side != "NONE"
+
+    ):
+
+        reason = (
+
+            "BREAKOUT_REJECTED_"
+
+            + breakout_rejection_reason
+        )
+
+    # ========================================================
+    # 5.15 SCALP TRANSACTION COST ESTIMATE
+    #
+    # ESTIMATION ONLY.
+    # NO FEE COVERAGE REJECTION IN UNIT 5.
+    # UNIT 6 APPLIES THE EXISTING RENDER SWITCH.
+    # ========================================================
+
+    include_entry_fee = setting_bool(
+
+        p,
+
+        "include_entry_fee",
+
+        True
+    )
+
+    include_exit_fee = setting_bool(
+
+        p,
+
+        "include_exit_fee",
+
+        True
+    )
+
+    fee_sides = (
+
+        int(include_entry_fee)
+
+        + int(include_exit_fee)
+    )
+
+    estimated_taker_fee = setting_number(
+
+        p,
+
+        "estimated_taker_fee_percent",
+
+        0.08
+    )
+
+    estimated_slippage = setting_number(
+
+        p,
+
+        "estimated_slippage_percent",
+
+        0.0
+    )
+
+    if (
+
+        estimated_taker_fee < 0
+
+        or estimated_slippage < 0
+
+    ):
+
+        raise ValueError(
+            "UNIT 5 INVALID TRANSACTION COST"
+        )
+
+    round_trip_fee = (
+
+        estimated_taker_fee * fee_sides
+
+        + estimated_slippage
+    )
+
+    # ========================================================
+    # END COMPLETE UNIT 5 V9 - PART 2
+    # PART 3 CONTINUES INSIDE THIS FUNCTION
+    # ========================================================
