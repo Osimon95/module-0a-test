@@ -26745,3 +26745,1702 @@ def unit_8_local_calculation_test():
 #
 # UNIT 9 STARTS AT ZERO INDENTATION.
 # ============================================================
+
+
+# ============================================================
+# START COMPLETE UNIT 9 V5 REPLACEMENT
+#
+# INDEPENDENT EXECUTION CANDIDATE PREPARATION
+#
+# UNIT 8 -> UNIT 9 -> UNIT 10
+#
+# DYNAMIC MARKET SYMBOL
+# DYNAMIC ORDER SYMBOL
+# DYNAMIC EXECUTION ENVIRONMENT
+# ACCEPTED ENTRY MARGIN PRESERVATION
+# DIRECTIONAL LEVERAGE PRESERVATION
+# EXECUTABLE QUANTITY PRESERVATION
+#
+# ZERO INDENTATION
+# ============================================================
+
+
+UNIT_9_VERSION = "UNIT9_V5_DYNAMIC_HANDOVER"
+
+UNIT_9_LAST_RESULT = None
+
+
+# ============================================================
+# 9.1 INDEPENDENT NUMBER NORMALIZATION
+#
+# NO SIZING RECALCULATION.
+# NO RENDER CONFIGURATION READ.
+# ============================================================
+
+def unit_9_decimal(
+    value,
+    name,
+    allow_zero=False
+):
+
+    if value is None or isinstance(value, bool):
+
+        raise ValueError(
+            name + " UNAVAILABLE"
+        )
+
+    try:
+
+        number = Decimal(str(value))
+
+    except (
+        InvalidOperation,
+        ValueError,
+        TypeError
+    ):
+
+        raise ValueError(
+            name + " INVALID"
+        ) from None
+
+    if not number.is_finite():
+
+        raise ValueError(
+            name + " NOT FINITE"
+        )
+
+    if number < 0:
+
+        raise ValueError(
+            name + " NEGATIVE"
+        )
+
+    if not allow_zero and number == 0:
+
+        raise ValueError(
+            name + " ZERO"
+        )
+
+    return number
+
+
+# ============================================================
+# 9.2 EXACT DECIMAL REPRESENTATION
+#
+# PRESERVE EXECUTABLE QUANTITY.
+#
+# NO FLOAT ROUNDING BEFORE PAYLOAD
+# CONSTRUCTION.
+# ============================================================
+
+def unit_9_exact(value):
+
+    return format(
+        Decimal(str(value)).normalize(),
+        "f"
+    )
+
+
+# ============================================================
+# 9.3 JSON COMPATIBLE HANDOVER
+#
+# PRESERVE DECIMAL VALUES AS EXACT STRINGS.
+#
+# NO CREDENTIAL INFORMATION REQUIRED.
+# ============================================================
+
+def unit_9_serializable(value):
+
+    if isinstance(value, Decimal):
+
+        return unit_9_exact(value)
+
+    if isinstance(value, dict):
+
+        return {
+
+            key: unit_9_serializable(item)
+
+            for key, item in value.items()
+        }
+
+    if isinstance(value, (list, tuple)):
+
+        return [
+
+            unit_9_serializable(item)
+
+            for item in value
+        ]
+
+    return value
+
+
+# ============================================================
+# 9.4 ORIGINAL UNIT 10 OUTPUT STRUCTURE
+#
+# RETAIN USEFUL FIELD NAMES.
+#
+# DESCRIPTIVE FLAGS ONLY.
+#
+# NO MANDATORY VERSION DEPENDENCY.
+# ============================================================
+
+def unit_9_base_result(
+    unit_8_result=None
+):
+
+    upstream = unit_8_result or {}
+
+    candidate = upstream.get(
+        "candidate"
+    ) or {}
+
+    return {
+
+        "unit_9_version":
+            UNIT_9_VERSION,
+
+        "status":
+            "IDLE",
+
+        "active_mode":
+
+            upstream.get(
+                "active_mode",
+                "NONE"
+            ),
+
+        "direction":
+
+            upstream.get(
+                "direction",
+                "NONE"
+            ),
+
+        "signal_qualified":
+
+            candidate.get(
+                "ready",
+                False
+            ) is True,
+
+        "execution_intent":
+            False,
+
+        "trade_plan_ready":
+            False,
+
+        "trade_plan":
+            None,
+
+        "execution_ready":
+            False,
+
+        "execution_candidate":
+            None,
+
+        "entry_eligible":
+            False,
+
+        "skip_reason":
+            "NONE",
+
+        "reason":
+            "NONE",
+
+        "market_symbol":
+
+            upstream.get(
+                "market_symbol"
+            ),
+
+        "order_symbol":
+
+            upstream.get(
+                "order_symbol"
+            ),
+
+        "execution_environment":
+
+            upstream.get(
+                "execution_environment"
+            ),
+
+        "account_id":
+
+            upstream.get(
+                "account_id"
+            ),
+
+        "entry_margin_usdt":
+            None,
+
+        "entry_margin_source":
+            None,
+
+        "entry_margin_verified":
+            False,
+
+        "quantity":
+            None,
+
+        "quantity_exact":
+            None,
+
+        "selected_leverage":
+            None,
+
+        "leverage_source":
+            None,
+
+        "exchange_leverage_verified":
+            False,
+
+        "margin_budget_prechecked":
+            False,
+
+        "margin_budget_fresh_verified":
+            False,
+
+        "order_payload_created":
+            False,
+
+        "tp_execution_requested":
+            False,
+
+        "sl_execution_requested":
+            False,
+
+        "trade_authorized":
+            False,
+
+        "exchange_write":
+            False,
+
+        "read_only":
+            True,
+    }
+
+
+# ============================================================
+# 9.5 NORMAL IDLE HANDOVER
+#
+# NO NEW ENTRY DOES NOT MEAN
+# ACCOUNT OR MANAGEMENT FAILURE.
+#
+# NO EXCEPTION FOR ORDINARY IDLE STATE.
+# ============================================================
+
+def unit_9_idle(
+    result,
+    reason
+):
+
+    result.update({
+
+        "status":
+            "IDLE",
+
+        "reason":
+            str(reason),
+
+        "skip_reason":
+            str(reason),
+
+        "entry_eligible":
+            False,
+
+        "execution_intent":
+            False,
+
+        "trade_plan_ready":
+            False,
+
+        "execution_ready":
+            False,
+
+        "trade_plan":
+            None,
+
+        "execution_candidate":
+            None,
+    })
+
+    return result
+
+
+# ============================================================
+# 9.6 MALFORMED HANDOVER REPORT
+#
+# ONLY FOR UNUSABLE EXECUTION INFORMATION.
+#
+# NOT A STRATEGY REJECTION.
+# NOT A CONFIGURATION REJECTION.
+# NOT A MANAGEMENT RESTRICTION.
+# ============================================================
+
+def unit_9_handover_error(
+    result,
+    reason
+):
+
+    result = unit_9_idle(
+
+        result,
+
+        reason
+    )
+
+    result["status"] = "ERROR"
+
+    result["handover_error"] = str(
+        reason
+    )
+
+    return result
+
+
+# ============================================================
+# 9.7 EXTRACT ACCEPTED ENTRY MARGIN
+#
+# UNIT 8 IS THE CONFIGURATION AUTHORITY.
+#
+# NO READING INITIAL_ENTRY_MARGIN_USDT.
+# NO SECOND CONFIGURATION DECISION.
+# NO UNIT 7 GLOBAL DEPENDENCY.
+# ============================================================
+
+def unit_9_entry_margin(
+    unit_8_result
+):
+
+    plan = unit_8_result.get(
+        "trade_plan"
+    ) or {}
+
+    sizing = plan.get(
+        "position_sizing"
+    ) or {}
+
+    margin = unit_9_decimal(
+
+        sizing.get(
+            "margin_allocation"
+        ),
+
+        "ACCEPTED ENTRY MARGIN"
+    )
+
+    return {
+
+        "entry_margin":
+            margin,
+
+        "entry_margin_exact":
+            unit_9_exact(margin),
+
+        "entry_margin_source":
+            "UNIT_8_ACCEPTED_CONFIGURATION",
+    }
+
+
+# ============================================================
+# 9.8 EXECUTION PLAN EXTRACTION
+#
+# PRESERVE UNIT 8 EXECUTABLE QUANTITY.
+#
+# PRESERVE UNIT 8 DIRECTIONAL LEVERAGE.
+#
+# NO SECOND SIZING CALCULATOR.
+# NO ROUNDING OR AUTOMATIC ADJUSTMENT.
+# ============================================================
+
+def unit_9_extract_plan(
+    unit_8_result
+):
+
+    plan = unit_8_result.get(
+        "trade_plan"
+    )
+
+    if not isinstance(plan, dict):
+
+        raise ValueError(
+            "TRADE PLAN UNAVAILABLE"
+        )
+
+    sizing = plan.get(
+        "position_sizing"
+    )
+
+    if not isinstance(sizing, dict):
+
+        raise ValueError(
+            "POSITION SIZING UNAVAILABLE"
+        )
+
+    direction = str(
+
+        plan.get(
+            "direction",
+            ""
+        )
+
+    ).strip().upper()
+
+    mode = str(
+
+        plan.get(
+            "active_mode",
+            ""
+        )
+
+    ).strip().upper()
+
+    market_symbol = str(
+
+        plan.get("market_symbol")
+
+        or plan.get("symbol")
+
+        or ""
+
+    ).strip().upper()
+
+    order_symbol = str(
+
+        plan.get("order_symbol")
+
+        or plan.get("demo_order_symbol")
+
+        or ""
+
+    ).strip().upper()
+
+    environment = str(
+
+        plan.get(
+            "execution_environment",
+            ""
+        )
+
+    ).strip().upper()
+
+    account_id = plan.get(
+        "account_id"
+    )
+
+    # --------------------------------------------------------
+    # ESSENTIAL EXECUTION IDENTITY
+    #
+    # NO EXCHANGE DIRECTORY VERIFICATION.
+    # NO HARDCODED SYMBOL.
+    # NO SYMBOL SUFFIX RESTRICTION.
+    # --------------------------------------------------------
+
+    if not market_symbol or not order_symbol:
+
+        raise ValueError(
+            "EXECUTION SYMBOL UNAVAILABLE"
+        )
+
+    if not account_id:
+
+        raise ValueError(
+            "ACCOUNT IDENTITY UNAVAILABLE"
+        )
+
+    if direction not in (
+        "LONG", "SHORT"
+    ):
+
+        raise ValueError(
+            "EXECUTION DIRECTION INVALID"
+        )
+
+    if not mode or mode == "NONE":
+
+        raise ValueError(
+            "ENTRY MODE UNAVAILABLE"
+        )
+
+    if environment not in (
+        "DEMO", "CASH"
+    ):
+
+        raise ValueError(
+            "EXECUTION ENVIRONMENT INVALID"
+        )
+
+    # --------------------------------------------------------
+    # PRESERVE EXACT EXECUTABLE QUANTITY
+    # --------------------------------------------------------
+
+    raw_quantity = plan.get(
+        "quantity_exact"
+    )
+
+    if raw_quantity is None:
+
+        raw_quantity = sizing.get(
+            "quantity_exact"
+        )
+
+    if raw_quantity is None:
+
+        raw_quantity = plan.get(
+            "quantity"
+        )
+
+    quantity = unit_9_decimal(
+
+        raw_quantity,
+
+        "EXECUTION QUANTITY"
+    )
+
+    leverage = unit_9_decimal(
+
+        sizing.get(
+            "leverage_target"
+        ),
+
+        "SELECTED LEVERAGE"
+    )
+
+    margin = unit_9_entry_margin(
+        unit_8_result
+    )
+
+    # --------------------------------------------------------
+    # PRESERVE SIGNAL LIFETIME INFORMATION
+    #
+    # NO NEW EXPIRY TIMER CREATED HERE.
+    # --------------------------------------------------------
+
+    candidate = unit_8_result.get(
+        "candidate"
+    ) or {}
+
+    source = candidate.get(
+        "source"
+    ) or {}
+
+    signal_created_at = source.get(
+        "signal_created_at"
+    )
+
+    signal_expires_at = source.get(
+        "signal_expires_at"
+    )
+
+    return {
+
+        "plan":
+            plan,
+
+        "sizing":
+            sizing,
+
+        "market_symbol":
+            market_symbol,
+
+        "order_symbol":
+            order_symbol,
+
+        "execution_environment":
+            environment,
+
+        "account_id":
+            account_id,
+
+        "direction":
+            direction,
+
+        "active_mode":
+            mode,
+
+        "quantity":
+            quantity,
+
+        "quantity_exact":
+            unit_9_exact(quantity),
+
+        "selected_leverage":
+            leverage,
+
+        "entry_margin":
+            margin["entry_margin"],
+
+        "entry_margin_exact":
+            margin["entry_margin_exact"],
+
+        "entry_margin_source":
+            margin["entry_margin_source"],
+
+        "signal_created_at":
+            signal_created_at,
+
+        "signal_expires_at":
+            signal_expires_at,
+    }
+
+
+# ============================================================
+# 9.9 INDEPENDENT BACKUP POLICY HANDOVER
+#
+# B1 B2 B3 B4 B5
+#
+# NO BACKUP QUANTITY CALCULATION.
+# NO ADVANCE MARGIN RESERVATION.
+# NO BACKUP MULTIPLIERS.
+#
+# UNIT 14 CALCULATES EACH BACKUP AT
+# ITS ACTUAL EXECUTION TRIGGER.
+# ============================================================
+
+def unit_9_backup_policy(
+    config,
+    sizing
+):
+
+    strategy = config.get(
+        "strategy", {}
+    )
+
+    controls = config.get(
+        "controls", {}
+    )
+
+    enabled = controls.get(
+
+        "BACKUP_EXECUTION_ENABLED",
+
+        strategy.get(
+            "backup_execution_enabled",
+            True
+        )
+    )
+
+    return {
+
+        "enabled":
+            enabled,
+
+        "max_backups":
+            5,
+
+        "stages": [
+
+            "B1",
+
+            "B2",
+
+            "B3",
+
+            "B4",
+
+            "B5",
+        ],
+
+        "backup_margin_percent":
+
+            sizing.get(
+
+                "backup_margin_percent",
+
+                strategy.get(
+                    "backup_margin_percent",
+                    0.5
+                )
+            ),
+
+        "backup_buffer_percent":
+
+            strategy.get(
+                "backup_buffer_percent",
+                0.3
+            ),
+
+        "exposure_cap_percent":
+
+            sizing.get(
+
+                "exposure_cap_percent",
+
+                strategy.get(
+                    "exposure_cap_percent",
+                    35
+                )
+            ),
+
+        "backup_sizing_mode":
+            "PERCENT_AVAILABLE_BALANCE",
+
+        "execution_sequence":
+            "AFTER_RECOVERY_SEQUENCE",
+
+        "progressive_execution":
+            True,
+
+        "independent_positions":
+            True,
+
+        "independent_tp1_tp2_tp3":
+            True,
+
+        "backup_margin_reserved":
+            False,
+
+        "hedge_margin_reserved":
+            False,
+    }
+
+
+# ============================================================
+# 9.10 EXECUTION CANDIDATE CONSTRUCTION
+#
+# NO EXCHANGE ORDER PAYLOAD.
+#
+# NO ORDER SUBMISSION.
+#
+# NO NEW ENTRY OWNERSHIP RECORD.
+#
+# UNIT 12 WILL ASSIGN AND PERSIST
+# THE ACTUAL EXECUTION IDENTITY.
+# ============================================================
+
+def unit_9_execution_candidate(
+    config,
+    extracted
+):
+
+    plan = extracted["plan"]
+
+    sizing = extracted["sizing"]
+
+    return {
+
+        "active_mode":
+            extracted["active_mode"],
+
+        "direction":
+            extracted["direction"],
+
+        "market_symbol":
+            extracted["market_symbol"],
+
+        "symbol":
+            extracted["market_symbol"],
+
+        "order_symbol":
+            extracted["order_symbol"],
+
+        "demo_order_symbol":
+            extracted["order_symbol"],
+
+        "execution_environment":
+            extracted["execution_environment"],
+
+        "account_id":
+            extracted["account_id"],
+
+        "entry_type":
+            "E0",
+
+        "quantity":
+
+            float(
+                extracted["quantity"]
+            ),
+
+        "quantity_exact":
+            extracted["quantity_exact"],
+
+        "selected_leverage":
+
+            float(
+                extracted["selected_leverage"]
+            ),
+
+        "entry_margin_usdt":
+            extracted["entry_margin_exact"],
+
+        "entry_margin_source":
+            extracted["entry_margin_source"],
+
+        "signal_created_at":
+            extracted["signal_created_at"],
+
+        "signal_expires_at":
+            extracted["signal_expires_at"],
+
+        "position_sizing":
+            sizing,
+
+        "trade_plan":
+            plan,
+
+        "backup_policy":
+
+            unit_9_backup_policy(
+
+                config,
+
+                sizing
+            ),
+
+        "source":
+            "UNIT_8_EXECUTABLE_TRADE_PLAN",
+    }
+
+
+# ============================================================
+# 9.11 COMPLETE UNIT 9 CONTROLLER
+#
+# NO REPEATED STRATEGY QUALIFICATION.
+# NO REPEATED ENTRY MARGIN ACCEPTANCE.
+# NO REPEATED BALANCE CHECK.
+# NO REPEATED EXPOSURE CHECK.
+# NO REPEATED LEVERAGE CHECK.
+# NO REPEATED QUANTITY SIZING.
+#
+# PRESERVE THE UNIT 8 DECISION.
+# ============================================================
+
+def fresh_reconstruction_unit_9(
+    config,
+    unit_8_result
+):
+
+    if not isinstance(
+        unit_8_result,
+        dict
+    ):
+
+        return unit_9_handover_error(
+
+            unit_9_base_result(),
+
+            "UNIT_8_RESULT_UNAVAILABLE"
+        )
+
+    result = unit_9_base_result(
+        unit_8_result
+    )
+
+    # --------------------------------------------------------
+    # EXISTING POSITION MANAGEMENT
+    #
+    # RETAIN HANDOVER FOR OPTIONAL ACCESS.
+    #
+    # DO NOT MODIFY OR CONDITION IT
+    # ON NEW ENTRY READINESS.
+    # --------------------------------------------------------
+
+    result["management_handover"] = (
+        unit_8_result.get(
+            "management_handover"
+        )
+    )
+
+    # --------------------------------------------------------
+    # ORDINARY NO-ENTRY CONDITION
+    # --------------------------------------------------------
+
+    if unit_8_result.get(
+        "entry_eligible"
+    ) is not True:
+
+        reason = (
+
+            unit_8_result.get("reason")
+
+            or unit_8_result.get(
+                "skip_reason"
+            )
+
+            or "NO_NEW_ENTRY"
+        )
+
+        return unit_9_idle(
+
+            result,
+
+            reason
+        )
+
+    # --------------------------------------------------------
+    # EXTRACT EXECUTABLE TRADE PLAN
+    # --------------------------------------------------------
+
+    try:
+
+        extracted = unit_9_extract_plan(
+            unit_8_result
+        )
+
+        candidate = unit_9_execution_candidate(
+
+            config,
+
+            extracted
+        )
+
+    except (
+        ValueError,
+        TypeError,
+        KeyError,
+        InvalidOperation
+    ) as exc:
+
+        return unit_9_handover_error(
+
+            result,
+
+            "EXECUTION_HANDOVER_ERROR: "
+
+            + str(exc)
+        )
+
+    # --------------------------------------------------------
+    # PRESERVE UNIT 8 TRADE PLAN
+    #
+    # NO RECONSTRUCTION OF ENTRY QUANTITY.
+    # NO NEW ENTRY MARGIN.
+    # NO LEVERAGE ADJUSTMENT.
+    # --------------------------------------------------------
+
+    result.update({
+
+        "status":
+            "READY",
+
+        "reason":
+            "EXECUTION_CANDIDATE_READY",
+
+        "skip_reason":
+            "NONE",
+
+        "active_mode":
+            extracted["active_mode"],
+
+        "direction":
+            extracted["direction"],
+
+        "market_symbol":
+            extracted["market_symbol"],
+
+        "order_symbol":
+            extracted["order_symbol"],
+
+        "demo_order_symbol":
+            extracted["order_symbol"],
+
+        "execution_environment":
+            extracted["execution_environment"],
+
+        "account_id":
+            extracted["account_id"],
+
+        "signal_qualified":
+            True,
+
+        "execution_intent":
+            True,
+
+        "trade_plan_ready":
+            True,
+
+        "execution_ready":
+            True,
+
+        "entry_eligible":
+            True,
+
+        "trade_plan":
+            extracted["plan"],
+
+        "execution_candidate":
+            candidate,
+
+        "position_sizing":
+            extracted["sizing"],
+
+        "entry_margin_usdt":
+            extracted["entry_margin_exact"],
+
+        "entry_margin_source":
+            extracted["entry_margin_source"],
+
+        "entry_margin_verified":
+            False,
+
+        "entry_margin_preserved":
+            True,
+
+        "quantity":
+
+            float(
+                extracted["quantity"]
+            ),
+
+        "quantity_exact":
+            extracted["quantity_exact"],
+
+        "selected_leverage":
+
+            float(
+                extracted["selected_leverage"]
+            ),
+
+        "leverage_source":
+
+            extracted["sizing"].get(
+
+                "leverage_source",
+
+                "UNIT_8_SELECTED_LEVERAGE"
+            ),
+
+        "exchange_leverage_verified":
+            False,
+
+        "margin_budget_prechecked":
+            False,
+
+        "margin_budget_fresh_verified":
+            False,
+
+        "signal_created_at":
+            extracted["signal_created_at"],
+
+        "signal_expires_at":
+            extracted["signal_expires_at"],
+
+        "backup_policy":
+            candidate["backup_policy"],
+
+        "order_payload_created":
+            False,
+
+        "trade_authorized":
+            False,
+
+        "exchange_write":
+            False,
+
+        "read_only":
+            True,
+    })
+
+    return result
+
+
+# ============================================================
+# 9.12 UNIVERSAL CONTRACT SPECIFICATION ACCESSOR
+#
+# ORIGINAL CALLABLE NAME PRESERVED.
+#
+# UNIT 8 OWNS CONTRACT SPECIFICATION
+# RETRIEVAL AND NORMALIZATION.
+#
+# NO DUPLICATE EXCHANGE IMPLEMENTATION.
+#
+# OPTIONAL COMPATIBILITY ACCESSOR.
+#
+# NOT CALLED BY THE MAIN UNIT 9 CONTROLLER.
+# ============================================================
+
+def unit_9_load_symbol_specifications(
+    config,
+    symbol
+):
+
+    symbol = str(
+        symbol
+    ).strip().upper()
+
+    if not symbol:
+
+        raise ValueError(
+            "CONTRACT SYMBOL UNAVAILABLE"
+        )
+
+    specifications = (
+        unit_8_contract_specifications(
+            symbol
+        )
+    )
+
+    if not isinstance(
+        specifications,
+        dict
+    ):
+
+        raise ValueError(
+            "CONTRACT SPECIFICATIONS UNAVAILABLE"
+        )
+
+    precision = {
+
+        key: specifications.get(key)
+
+        for key in (
+
+            "quantity_precision",
+
+            "price_precision",
+
+            "quantity_step",
+
+            "minimum_quantity",
+
+            "price_step",
+
+            "contract_multiplier",
+
+            "contract_value",
+
+            "minimum_notional",
+
+            "maximum_quantity",
+        )
+    }
+
+    precision["specifications_symbol"] = (
+        symbol
+    )
+
+    config["market_precision"] = precision
+
+    return precision
+
+
+# ============================================================
+# 9.13 OPTIONAL UNIT 9 REPORT
+#
+# NO TELEGRAM CONFIGURATION MESSAGE.
+#
+# NO EXCHANGE REQUEST.
+#
+# NO EXECUTION SIDE EFFECT.
+# ============================================================
+
+def unit_9_report(result):
+
+    log("=" * 72)
+
+    log(
+        "UNIT 9 V5 EXECUTION HANDOVER"
+    )
+
+    fields = (
+
+        (
+            "MARKET SYMBOL",
+            "market_symbol"
+        ),
+
+        (
+            "ORDER SYMBOL",
+            "order_symbol"
+        ),
+
+        (
+            "EXECUTION ENVIRONMENT",
+            "execution_environment"
+        ),
+
+        (
+            "ACTIVE MODE",
+            "active_mode"
+        ),
+
+        (
+            "DIRECTION",
+            "direction"
+        ),
+
+        (
+            "ENTRY MARGIN USDT",
+            "entry_margin_usdt"
+        ),
+
+        (
+            "ENTRY MARGIN SOURCE",
+            "entry_margin_source"
+        ),
+
+        (
+            "EXECUTION QUANTITY",
+            "quantity_exact"
+        ),
+
+        (
+            "SELECTED LEVERAGE",
+            "selected_leverage"
+        ),
+
+        (
+            "EXECUTION READY",
+            "execution_ready"
+        ),
+
+        (
+            "STATUS",
+            "status"
+        ),
+
+        (
+            "REASON",
+            "reason"
+        ),
+    )
+
+    for label, key in fields:
+
+        log(
+
+            "UNIT 9 "
+
+            + label
+
+            + " = "
+
+            + str(
+                result.get(key)
+            )
+        )
+
+    log(
+        "UNIT 9 SIZING RECALCULATED = FALSE"
+    )
+
+    log(
+        "UNIT 9 ORDER PAYLOAD CREATED = FALSE"
+    )
+
+    log(
+        "UNIT 9 EXCHANGE WRITE = FALSE"
+    )
+
+    log("=" * 72)
+
+
+# ============================================================
+# 9.14 CONTINUOUS SCAN ADAPTER
+#
+# NO INDEPENDENT LOOP.
+# NO STARTUP EXECUTION.
+#
+# EXPLICIT CURRENT UNIT 8 INPUT.
+# NO STALE UPSTREAM GLOBAL DEPENDENCY.
+# ============================================================
+
+def fresh_unit_9_hybrid_adapter(
+    config,
+    unit_8_result,
+    report=False
+):
+
+    global UNIT_9_LAST_RESULT
+
+    result = fresh_reconstruction_unit_9(
+
+        config,
+
+        unit_8_result
+    )
+
+    UNIT_9_LAST_RESULT = result
+
+    if report:
+
+        unit_9_report(result)
+
+    return result
+
+
+# ============================================================
+# 9.15 OPTIONAL LOCAL FUNCTIONAL TEST
+#
+# NO NETWORK REQUEST.
+# NO DATABASE MUTATION.
+# NO RENDER VARIABLE MODIFICATION.
+# NO ORDER SUBMISSION.
+#
+# NOT A STARTUP REQUIREMENT.
+# ============================================================
+
+def unit_9_local_test():
+
+    tests = {}
+
+    config = {
+
+        "strategy": {},
+
+        "controls": {},
+    }
+
+    # --------------------------------------------------------
+    # TEST 1: ORDINARY IDLE
+    # --------------------------------------------------------
+
+    idle = fresh_reconstruction_unit_9(
+
+        config,
+
+        {
+
+            "status":
+                "IDLE",
+
+            "entry_eligible":
+                False,
+
+            "reason":
+                "NO_ENTRY_CANDIDATE",
+        }
+    )
+
+    tests["NORMAL_IDLE"] = (
+
+        idle["status"] == "IDLE"
+
+        and not idle["execution_ready"]
+    )
+
+    # --------------------------------------------------------
+    # TEST 2: DEMO EXECUTION HANDOVER
+    # --------------------------------------------------------
+
+    sizing = {
+
+        "margin_allocation":
+            8,
+
+        "quantity":
+            12,
+
+        "quantity_exact":
+            "12",
+
+        "leverage_target":
+            5,
+
+        "quantity_step":
+            1,
+
+        "price_step":
+            0.001,
+
+        "max_backups":
+            5,
+
+        "backup_margin_percent":
+            0.5,
+
+        "leverage_source":
+            "RENDER_CONFIGURATION",
+    }
+
+    plan = {
+
+        "market_symbol":
+            "NEARUSDT",
+
+        "order_symbol":
+            "NEARSUSDT",
+
+        "execution_environment":
+            "DEMO",
+
+        "account_id":
+            "LOCAL_TEST_DEMO",
+
+        "active_mode":
+            "STRUCTURE",
+
+        "direction":
+            "SHORT",
+
+        "quantity":
+            12,
+
+        "quantity_exact":
+            "12",
+
+        "position_sizing":
+            sizing,
+    }
+
+    upstream = {
+
+        "status":
+            "READY",
+
+        "entry_eligible":
+            True,
+
+        "trade_plan":
+            plan,
+    }
+
+    demo = fresh_reconstruction_unit_9(
+
+        config,
+
+        upstream
+    )
+
+    tests["DEMO_HANDOVER"] = (
+
+        demo["execution_ready"]
+
+        and demo["order_symbol"]
+        == "NEARSUSDT"
+    )
+
+    tests["ENTRY_MARGIN_PRESERVED"] = (
+
+        demo["entry_margin_usdt"]
+        == "8"
+    )
+
+    tests["QUANTITY_PRESERVED"] = (
+
+        demo["quantity_exact"]
+        == "12"
+    )
+
+    tests["LEVERAGE_PRESERVED"] = (
+
+        demo["selected_leverage"]
+        == 5
+    )
+
+    tests["PLAN_PRESERVED"] = (
+
+        demo["trade_plan"] is plan
+    )
+
+    # --------------------------------------------------------
+    # TEST 3: CASH ENVIRONMENT HANDOVER
+    #
+    # LOCAL DATA ONLY.
+    # NO CASH ORDER.
+    # --------------------------------------------------------
+
+    cash_plan = {
+
+        **plan,
+
+        "market_symbol":
+            "LINKUSDT",
+
+        "order_symbol":
+            "LINKUSDT",
+
+        "execution_environment":
+            "CASH",
+
+        "account_id":
+            "LOCAL_TEST_CASH",
+    }
+
+    cash = fresh_reconstruction_unit_9(
+
+        config,
+
+        {
+
+            "entry_eligible":
+                True,
+
+            "trade_plan":
+                cash_plan,
+        }
+    )
+
+    tests["CASH_HANDOVER"] = (
+
+        cash["execution_ready"]
+
+        and cash["execution_environment"]
+        == "CASH"
+
+        and cash["order_symbol"]
+        == "LINKUSDT"
+    )
+
+    # --------------------------------------------------------
+    # TEST 4: EXISTING MANAGEMENT INDEPENDENCE
+    # --------------------------------------------------------
+
+    management = {
+
+        "management_required":
+            True,
+
+        "open_position_count":
+            1,
+    }
+
+    occupied = fresh_reconstruction_unit_9(
+
+        config,
+
+        {
+
+            "entry_eligible":
+                False,
+
+            "reason":
+                "EXISTING_POSITION_OR_PENDING_ENTRY",
+
+            "management_handover":
+                management,
+        }
+    )
+
+    tests["MANAGEMENT_INDEPENDENCE"] = (
+
+        not occupied["execution_ready"]
+
+        and occupied["management_handover"]
+        is management
+    )
+
+    # --------------------------------------------------------
+    # TEST 5: UNUSABLE QUANTITY
+    # --------------------------------------------------------
+
+    invalid_plan = {
+
+        **plan,
+
+        "quantity_exact":
+            "0",
+    }
+
+    invalid = fresh_reconstruction_unit_9(
+
+        config,
+
+        {
+
+            "entry_eligible":
+                True,
+
+            "trade_plan":
+                invalid_plan,
+        }
+    )
+
+    tests["INVALID_QUANTITY_HANDOVER"] = (
+
+        invalid["status"] == "ERROR"
+
+        and not invalid["execution_ready"]
+    )
+
+    # --------------------------------------------------------
+    # TEST 6: INDEPENDENT BACKUP TP POLICY
+    # --------------------------------------------------------
+
+    backup = demo.get(
+        "backup_policy"
+    ) or {}
+
+    tests["INDEPENDENT_BACKUP_TP"] = (
+
+        backup.get(
+            "independent_tp1_tp2_tp3"
+        ) is True
+
+        and backup.get(
+            "max_backups"
+        ) == 5
+
+        and backup.get(
+            "backup_margin_reserved"
+        ) is False
+    )
+
+    # --------------------------------------------------------
+    # TEST 7: NO EXCHANGE MUTATION
+    # --------------------------------------------------------
+
+    tests["NO_EXCHANGE_WRITE"] = all(
+
+        item["exchange_write"] is False
+
+        for item in (
+
+            idle,
+
+            demo,
+
+            cash,
+
+            occupied,
+
+            invalid
+        )
+    )
+
+    return {
+
+        "tests":
+            tests,
+
+        "passed":
+
+            sum(
+                bool(value)
+                for value in tests.values()
+            ),
+
+        "total":
+            len(tests),
+
+        "all_pass":
+            all(tests.values()),
+
+        "network_used":
+            False,
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# END COMPLETE UNIT 9 V5
+#
+# ORIGINAL EXECUTION CANDIDATE FUNCTIONALITY.
+#
+# DYNAMIC MARKET SYMBOL.
+# DYNAMIC ORDER SYMBOL.
+# DYNAMIC DEMO / CASH ENVIRONMENT.
+#
+# ACCEPTED ENTRY MARGIN PRESERVED.
+# EXECUTABLE QUANTITY PRESERVED.
+# DIRECTIONAL LEVERAGE PRESERVED.
+#
+# INDEPENDENT B1-B5 TP POLICY.
+#
+# NO DUPLICATE SIZING.
+# NO DUPLICATE CONFIGURATION CONTROLLER.
+# NO DUPLICATE QUALIFICATION.
+# NO MANDATORY VERSION CHECK.
+# NO FIXED BTC DEPENDENCY.
+# NO DEMO ONLY RESTRICTION.
+# NO STARTUP EXECUTION.
+# NO EXCHANGE WRITE.
+#
+# UNIT 10 STARTS AT ZERO INDENTATION.
+# ============================================================
