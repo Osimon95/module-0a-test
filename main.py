@@ -64838,3 +64838,2674 @@ def unit15_part2_local_test():
 # ZERO INDENTATION
 # ============================================================
 
+# ============================================================
+# COMPLETE UNIT 15 V9
+# PART 3 OF 3
+#
+# TELEGRAM API
+# PERSISTENT COMMAND OFFSET
+# ON-DEMAND REPORT EXECUTION
+# SCHEDULED REPORT EXECUTION
+# NOTIFICATION DELIVERY
+# UNIT 8 NOTIFICATION INTEGRATION
+# INDEPENDENT REPORTING THREAD
+# CONTINUOUS SCAN ADAPTER
+# COMPLETE REPORTING CONTROLLER
+#
+# ZERO INDENTATION
+# ============================================================
+
+import copy
+
+
+UNIT_15_WORKER_THREAD = None
+
+UNIT_15_WORKER_STOP = threading.Event()
+
+UNIT_15_WORKER_WAKE = threading.Event()
+
+UNIT_15_WORKER_CONFIG = None
+
+UNIT_15_WORKER_CONTEXT = None
+
+UNIT_15_WORKER_BALANCE = None
+
+UNIT_15_WORKER_POSITIONS = None
+
+UNIT_15_WORKER_GENERATION = 0
+
+UNIT_15_WORKER_INTERVAL = 5
+
+UNIT_15_LAST_BUILD = 0.0
+
+UNIT_15_BUILD_INTERVAL = 30
+
+UNIT_15_LAST_ACCOUNT_ID = None
+
+UNIT_15_LAST_WORKER_ERROR = None
+
+UNIT_15_TELEGRAM_MAX_ATTEMPTS = 5
+
+
+# ============================================================
+# 15.80 TELEGRAM API REQUEST
+#
+# TELEGRAM COMMUNICATION ONLY.
+# NO EXCHANGE WRITE.
+# ============================================================
+
+def unit15_telegram_api(
+    method,
+    payload=None,
+    telegram=None
+):
+
+    if telegram is None:
+
+        telegram = (
+            unit15_telegram_configuration()
+        )
+
+    if not telegram["configured"]:
+
+        return {
+            "status": "NOT_CONFIGURED",
+            "response": None,
+            "error": "TELEGRAM_NOT_CONFIGURED",
+        }
+
+    if method not in (
+        "sendMessage",
+        "getUpdates"
+    ):
+
+        raise ValueError(
+            "UNSUPPORTED TELEGRAM METHOD"
+        )
+
+    url = (
+        "https://api.telegram.org/bot"
+        + telegram["token"]
+        + "/"
+        + method
+    )
+
+    body = json.dumps(
+        payload or {},
+        ensure_ascii=False
+    ).encode("utf-8")
+
+    request = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Content-Type":
+                "application/json"
+        },
+        method="POST"
+    )
+
+    try:
+
+        with urllib.request.urlopen(
+            request,
+            timeout=15
+        ) as response:
+
+            raw = response.read()
+
+            result = json.loads(
+                raw.decode("utf-8")
+            )
+
+        if result.get("ok") is True:
+
+            return {
+                "status": "SUCCESS",
+                "response": result,
+                "error": None,
+            }
+
+        return {
+            "status": "REJECTED",
+            "response": result,
+            "error": str(
+                result.get(
+                    "description",
+                    "TELEGRAM_REJECTED"
+                )
+            ),
+        }
+
+    except urllib.error.HTTPError as exc:
+
+        try:
+
+            result = json.loads(
+                exc.read().decode(
+                    "utf-8"
+                )
+            )
+
+        except Exception:
+
+            result = {}
+
+        retry_after = result.get(
+            "parameters", {}
+        ).get(
+            "retry_after"
+        )
+
+        if exc.code == 429:
+
+            status = "RETRY"
+
+        elif exc.code >= 500:
+
+            status = (
+                "DELIVERY_UNKNOWN"
+                if method == "sendMessage"
+                else "RETRY"
+            )
+
+        else:
+
+            status = "REJECTED"
+
+        return {
+            "status": status,
+            "response": result,
+            "http_status": exc.code,
+            "retry_after": retry_after,
+            "error": (
+                "TELEGRAM_HTTP_"
+                + str(exc.code)
+            ),
+        }
+
+    except Exception as exc:
+
+        # Never log the request URL.
+        # The URL contains the bot token.
+
+        return {
+            "status": (
+                "DELIVERY_UNKNOWN"
+                if method == "sendMessage"
+                else "RETRY"
+            ),
+            "response": None,
+            "error": type(exc).__name__,
+        }
+
+
+# ============================================================
+# 15.81 TELEGRAM MESSAGE DELIVERY
+# ============================================================
+
+def unit15_send_message(
+    message,
+    chat_id=None,
+    telegram=None
+):
+
+    if telegram is None:
+
+        telegram = (
+            unit15_telegram_configuration()
+        )
+
+    if not telegram["configured"]:
+
+        return {
+            "status": "NOT_CONFIGURED",
+            "message_id": None,
+            "error": "TELEGRAM_NOT_CONFIGURED",
+        }
+
+    destination = (
+        chat_id
+        or telegram["chat_id"]
+    )
+
+    result = unit15_telegram_api(
+        "sendMessage",
+        {
+            "chat_id": destination,
+            "text": str(message),
+            "disable_web_page_preview": True,
+        },
+        telegram
+    )
+
+    if result["status"] == "SUCCESS":
+
+        response = result.get(
+            "response"
+        ) or {}
+
+        message_id = response.get(
+            "result", {}
+        ).get(
+            "message_id"
+        )
+
+        return {
+            "status": "DELIVERED",
+            "message_id": message_id,
+            "error": None,
+        }
+
+    return {
+        "status": result["status"],
+        "message_id": None,
+        "retry_after": result.get(
+            "retry_after"
+        ),
+        "error": result.get("error"),
+    }
+
+
+# ============================================================
+# 15.82 TELEGRAM RETRY TIMING
+#
+# NO SLEEP INSIDE DELIVERY EXECUTOR.
+# ============================================================
+
+def unit15_notification_retry_key(
+    notification_id
+):
+
+    return (
+        "NOTIFICATION_RETRY:"
+        + notification_id
+    )
+
+
+def unit15_notification_retry_ready(
+    notification
+):
+
+    retry_at = unit15_state_get(
+        unit15_notification_retry_key(
+            notification["notification_id"]
+        ),
+        0
+    )
+
+    return (
+        unit15_now_ms()
+        >= int(retry_at or 0)
+    )
+
+
+def unit15_schedule_notification_retry(
+    notification_id,
+    attempts,
+    retry_after=None
+):
+
+    if retry_after is None:
+
+        delay = min(
+            300,
+            5 * (
+                2 ** min(
+                    int(attempts),
+                    6
+                )
+            )
+        )
+
+    else:
+
+        delay = max(
+            1,
+            int(retry_after)
+        )
+
+    retry_at = (
+        unit15_now_ms()
+        + delay * 1000
+    )
+
+    unit15_state_set(
+        unit15_notification_retry_key(
+            notification_id
+        ),
+        retry_at
+    )
+
+    return retry_at
+
+
+# ============================================================
+# 15.83 NOTIFICATION EXECUTION
+#
+# CLAIM BEFORE SENDING.
+# RECORD ACTUAL DELIVERY RESULT.
+# ============================================================
+
+def unit15_deliver_notification(
+    notification,
+    telegram=None
+):
+
+    if telegram is None:
+
+        telegram = (
+            unit15_telegram_configuration()
+        )
+
+    notification_id = notification[
+        "notification_id"
+    ]
+
+    if not telegram["configured"]:
+
+        return {
+            "status": "NOT_CONFIGURED",
+            "notification_id":
+                notification_id,
+        }
+
+    if notification["bot_scope"] != (
+        telegram["bot_scope"]
+    ):
+
+        return {
+            "status": "BOT_SCOPE_CHANGED",
+            "notification_id":
+                notification_id,
+        }
+
+    if str(notification["chat_id"]) != (
+        str(telegram["chat_id"])
+    ):
+
+        return {
+            "status": "CHAT_DESTINATION_CHANGED",
+            "notification_id":
+                notification_id,
+        }
+
+    if not unit15_notification_retry_ready(
+        notification
+    ):
+
+        return {
+            "status": "RETRY_NOT_DUE",
+            "notification_id":
+                notification_id,
+        }
+
+    claimed = unit15_claim_notification(
+        notification_id
+    )
+
+    if claimed is None:
+
+        return {
+            "status": "ALREADY_PROCESSED",
+            "notification_id":
+                notification_id,
+        }
+
+    delivery = unit15_send_message(
+        claimed["message"],
+        claimed["chat_id"],
+        telegram
+    )
+
+    status = delivery["status"]
+
+    if status == "DELIVERED":
+
+        unit15_update_notification(
+            notification_id,
+            "DELIVERED",
+            telegram_message_id=(
+                delivery["message_id"]
+            )
+        )
+
+    elif status in (
+        "RETRY",
+        "NOT_CONFIGURED"
+    ):
+
+        attempts = int(
+            claimed["attempts"]
+        )
+
+        if attempts >= (
+            UNIT_15_TELEGRAM_MAX_ATTEMPTS
+        ):
+
+            status = "REJECTED"
+
+            unit15_update_notification(
+                notification_id,
+                status,
+                error="RETRY_LIMIT_REACHED"
+            )
+
+        else:
+
+            status = "RETRY"
+
+            unit15_schedule_notification_retry(
+                notification_id,
+                attempts,
+                delivery.get(
+                    "retry_after"
+                )
+            )
+
+            unit15_update_notification(
+                notification_id,
+                status,
+                error=delivery.get(
+                    "error"
+                )
+            )
+
+    elif status == "DELIVERY_UNKNOWN":
+
+        unit15_update_notification(
+            notification_id,
+            "DELIVERY_UNKNOWN",
+            error=delivery.get("error")
+        )
+
+    else:
+
+        status = "REJECTED"
+
+        unit15_update_notification(
+            notification_id,
+            status,
+            error=delivery.get("error")
+        )
+
+    return {
+        "notification_id":
+            notification_id,
+
+        "status":
+            status,
+
+        "message_id":
+            delivery.get(
+                "message_id"
+            ),
+
+        "error":
+            delivery.get("error"),
+    }
+
+
+# ============================================================
+# 15.84 NOTIFICATION DELIVERY SCAN
+#
+# EACH NOTIFICATION HAS INDEPENDENT
+# DELIVERY STATE.
+# ============================================================
+
+def unit15_notification_scan(
+    context,
+    limit=20
+):
+
+    telegram = (
+        unit15_telegram_configuration()
+    )
+
+    if not telegram["configured"]:
+
+        return {
+            "status": "NOT_CONFIGURED",
+            "processed": 0,
+            "delivered": 0,
+            "results": [],
+        }
+
+    pending = unit15_pending_notifications(
+        telegram["bot_scope"],
+        limit=limit
+    )
+
+    results = []
+
+    for notification in pending:
+
+        if UNIT_15_WORKER_STOP.is_set():
+
+            break
+
+        try:
+
+            result = (
+                unit15_deliver_notification(
+                    notification,
+                    telegram
+                )
+            )
+
+        except Exception as exc:
+
+            result = {
+                "notification_id":
+                    notification[
+                        "notification_id"
+                    ],
+
+                "status":
+                    "ERROR",
+
+                "error":
+                    type(exc).__name__,
+            }
+
+        results.append(result)
+
+    delivered = sum(
+
+        result["status"] == "DELIVERED"
+
+        for result in results
+    )
+
+    return {
+        "status": "PROCESSED",
+        "processed": len(results),
+        "delivered": delivered,
+        "results": results,
+    }
+
+
+# ============================================================
+# 15.85 UNRESOLVED NOTIFICATION REPORT
+#
+# UNKNOWN DELIVERY IS NOT
+# AUTOMATICALLY RESENT.
+# ============================================================
+
+def unit15_unresolved_notifications(
+    account_id
+):
+
+    db = unit15_db()
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT
+
+                notification_id,
+
+                notification_type,
+
+                report_key,
+
+                status,
+
+                attempts,
+
+                last_error,
+
+                updated_at
+
+            FROM unit15_notifications
+
+            WHERE account_id = ?
+
+            AND status IN (
+                'REJECTED',
+                'DELIVERY_UNKNOWN'
+            )
+
+            ORDER BY updated_at DESC
+            """,
+            (account_id,)
+        ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.86 EXPLICIT NOTIFICATION REQUEUE
+#
+# OPTIONAL MANUAL MAINTENANCE FUNCTION.
+# NEVER CALLED AUTOMATICALLY.
+# ============================================================
+
+def unit15_requeue_notification(
+    notification_id
+):
+
+    db = unit15_db()
+
+    try:
+
+        cursor = db.execute(
+            """
+            UPDATE unit15_notifications
+
+            SET status = 'PENDING',
+
+                attempts = 0,
+
+                last_error = NULL,
+
+                updated_at = ?
+
+            WHERE notification_id = ?
+
+            AND status IN (
+                'REJECTED',
+                'DELIVERY_UNKNOWN'
+            )
+            """,
+            (
+                unit15_now_ms(),
+                notification_id
+            )
+        )
+
+        db.commit()
+
+        changed = (
+            cursor.rowcount == 1
+        )
+
+    finally:
+
+        db.close()
+
+    if changed:
+
+        unit15_state_set(
+            unit15_notification_retry_key(
+                notification_id
+            ),
+            0
+        )
+
+        UNIT_15_WORKER_WAKE.set()
+
+    return changed
+
+
+# ============================================================
+# 15.87 PERSISTENT TELEGRAM UPDATE OFFSET
+#
+# OFFSET IS BOT-SPECIFIC.
+# ============================================================
+
+def unit15_telegram_offset_key(
+    bot_scope
+):
+
+    return (
+        "TELEGRAM_OFFSET:"
+        + bot_scope
+    )
+
+
+def unit15_telegram_offset(
+    bot_scope
+):
+
+    value = unit15_state_get(
+        unit15_telegram_offset_key(
+            bot_scope
+        ),
+        0
+    )
+
+    return max(
+        0,
+        int(value or 0)
+    )
+
+
+def unit15_save_telegram_offset(
+    bot_scope,
+    offset
+):
+
+    previous = unit15_telegram_offset(
+        bot_scope
+    )
+
+    offset = max(
+        previous,
+        int(offset)
+    )
+
+    unit15_state_set(
+        unit15_telegram_offset_key(
+            bot_scope
+        ),
+        offset
+    )
+
+    return offset
+
+
+# ============================================================
+# 15.88 TELEGRAM UPDATE RETRIEVAL
+#
+# NON-LONG-POLLING REQUEST.
+# REPORTING THREAD ONLY.
+# ============================================================
+
+def unit15_get_updates(
+    telegram=None
+):
+
+    if telegram is None:
+
+        telegram = (
+            unit15_telegram_configuration()
+        )
+
+    if not telegram["configured"]:
+
+        return {
+            "status": "NOT_CONFIGURED",
+            "updates": [],
+        }
+
+    offset = unit15_telegram_offset(
+        telegram["bot_scope"]
+    )
+
+    result = unit15_telegram_api(
+        "getUpdates",
+        {
+            "offset": offset,
+            "limit": 100,
+            "timeout": 0,
+            "allowed_updates": [
+                "message"
+            ],
+        },
+        telegram
+    )
+
+    if result["status"] != "SUCCESS":
+
+        return {
+            "status": result["status"],
+            "updates": [],
+            "error": result.get("error"),
+        }
+
+    updates = result[
+        "response"
+    ].get(
+        "result",
+        []
+    )
+
+    if not isinstance(updates, list):
+
+        return {
+            "status": "ERROR",
+            "updates": [],
+            "error":
+                "INVALID_TELEGRAM_UPDATES",
+        }
+
+    return {
+        "status": "SUCCESS",
+        "updates": updates,
+        "offset": offset,
+    }
+
+
+# ============================================================
+# 15.89 TELEGRAM COMMAND AUTHORIZATION
+#
+# ACCEPT REPORT COMMANDS ONLY FROM
+# CONFIGURED TELEGRAM CHAT.
+#
+# NO TRADING COMMANDS HERE.
+# ============================================================
+
+def unit15_extract_command(
+    update,
+    telegram
+):
+
+    message = update.get(
+        "message"
+    )
+
+    if not isinstance(message, dict):
+
+        return None
+
+    chat = message.get(
+        "chat",
+        {}
+    )
+
+    chat_id = str(
+        chat.get("id", "")
+    )
+
+    if chat_id != str(
+        telegram["chat_id"]
+    ):
+
+        return None
+
+    command = unit15_normalize_command(
+        message.get("text")
+    )
+
+    if command is None:
+
+        return None
+
+    update_id = update.get(
+        "update_id"
+    )
+
+    if update_id is None:
+
+        return None
+
+    received_at = unit15_ms(
+        message.get("date")
+    )
+
+    if received_at is None:
+
+        received_at = unit15_now_ms()
+
+    return {
+        "update_id":
+            int(update_id),
+
+        "chat_id":
+            chat_id,
+
+        "command":
+            command,
+
+        "received_at":
+            received_at,
+
+        "period_hours":
+            UNIT_15_COMMANDS[command],
+    }
+
+
+# ============================================================
+# 15.90 PERSIST TELEGRAM COMMANDS
+#
+# ADVANCE OFFSET ONLY AFTER
+# COMMAND PERSISTENCE.
+# ============================================================
+
+def unit15_poll_commands(
+    config,
+    context,
+    force=False
+):
+
+    global UNIT_15_LAST_POLL
+
+    settings = unit15_configuration(
+        config
+    )
+
+    if not settings["on_demand_enabled"]:
+
+        return {
+            "status": "DISABLED",
+            "registered": 0,
+        }
+
+    now = time.monotonic()
+
+    if not force:
+
+        if (
+            now - UNIT_15_LAST_POLL
+            < UNIT_15_POLL_INTERVAL
+        ):
+
+            return {
+                "status": "NOT_DUE",
+                "registered": 0,
+            }
+
+    UNIT_15_LAST_POLL = now
+
+    telegram = (
+        unit15_telegram_configuration()
+    )
+
+    if not telegram["configured"]:
+
+        return {
+            "status": "NOT_CONFIGURED",
+            "registered": 0,
+        }
+
+    response = unit15_get_updates(
+        telegram
+    )
+
+    if response["status"] != "SUCCESS":
+
+        return {
+            "status": response["status"],
+            "registered": 0,
+            "error": response.get("error"),
+        }
+
+    updates = sorted(
+        response["updates"],
+        key=lambda update: int(
+            update.get("update_id", 0)
+        )
+    )
+
+    registered = 0
+
+    processed = 0
+
+    for update in updates:
+
+        update_id = update.get(
+            "update_id"
+        )
+
+        if update_id is None:
+
+            continue
+
+        command = unit15_extract_command(
+            update,
+            telegram
+        )
+
+        if command is not None:
+
+            inserted = unit15_store_command(
+                context=context,
+                bot_scope=telegram[
+                    "bot_scope"
+                ],
+                chat_id=command[
+                    "chat_id"
+                ],
+                update_id=command[
+                    "update_id"
+                ],
+                command=command[
+                    "command"
+                ],
+                received_at=command[
+                    "received_at"
+                ]
+            )
+
+            if inserted:
+
+                registered += 1
+
+        unit15_save_telegram_offset(
+            telegram["bot_scope"],
+            int(update_id) + 1
+        )
+
+        processed += 1
+
+    return {
+        "status": "SUCCESS",
+        "registered": registered,
+        "processed": processed,
+        "offset": unit15_telegram_offset(
+            telegram["bot_scope"]
+        ),
+    }
+
+
+# ============================================================
+# 15.91 ON-DEMAND REPORT REGISTRATION
+#
+# SAME COMMAND ALWAYS RETAINS
+# SAME REPORT ID.
+# ============================================================
+
+def unit15_register_command_reports(
+    config,
+    context
+):
+
+    settings = unit15_configuration(
+        config
+    )
+
+    if not settings["on_demand_enabled"]:
+
+        return []
+
+    telegram = (
+        unit15_telegram_configuration()
+    )
+
+    if not telegram["configured"]:
+
+        return []
+
+    commands = unit15_pending_commands(
+        context["account_id"],
+        telegram["bot_scope"]
+    )
+
+    registered = []
+
+    for command in commands:
+
+        identity = (
+            command["bot_scope"]
+            + ":"
+            + str(
+                command["update_id"]
+            )
+        )
+
+        report = unit15_register_report(
+            context=context,
+            report_type="ON_DEMAND",
+            period_hours=command[
+                "period_hours"
+            ],
+            end_time=command[
+                "received_at"
+            ],
+            command_identity=identity
+        )
+
+        unit15_associate_command_report(
+            command["bot_scope"],
+            command["update_id"],
+            report["report_key"]
+        )
+
+        registered.append(report)
+
+    return registered
+
+
+# ============================================================
+# 15.92 EQUITY SAMPLING
+#
+# SAMPLE CURRENT EQUITY PERIODICALLY.
+# INDEPENDENT OF ENTRY STATUS.
+# ============================================================
+
+def unit15_equity_scan(
+    context,
+    balance=None,
+    force=False
+):
+
+    global UNIT_15_LAST_EQUITY
+
+    now = time.monotonic()
+
+    if not force:
+
+        if (
+            now - UNIT_15_LAST_EQUITY
+            < UNIT_15_EQUITY_INTERVAL
+        ):
+
+            return {
+                "status": "NOT_DUE",
+                "saved": False,
+            }
+
+    UNIT_15_LAST_EQUITY = now
+
+    if balance is None:
+
+        balance = unit_8_account_balance(
+            context
+        )
+
+    result = unit15_save_equity(
+        context,
+        balance
+    )
+
+    return {
+        "status": (
+            "SAVED"
+            if result["saved"]
+            else "UNAVAILABLE"
+        ),
+        **result,
+    }
+
+
+# ============================================================
+# 15.93 UNIT 8 CONFIGURATION NOTIFICATIONS
+#
+# ENTRY MARGIN ACCEPTED / REJECTED
+# TP FLOOR ACCEPTED / REJECTED
+# SYMBOL SWITCH
+# ATR CONFIGURATION
+#
+# UNIT 8 RETAINS DECISION OWNERSHIP.
+# UNIT 15 ONLY INVOKES ITS OUTBOX.
+# ============================================================
+
+def unit15_unit8_notification_scan():
+
+    sender = globals().get(
+        "unit_8_notification_scan"
+    )
+
+    if not callable(sender):
+
+        return {
+            "status": "NOT_AVAILABLE",
+            "reason":
+                "UNIT_8_OUTBOX_NOT_CONNECTED",
+        }
+
+    try:
+
+        result = sender(
+            limit=20,
+            force=False
+        )
+
+        return {
+            "status": "PROCESSED",
+            "result": result,
+        }
+
+    except Exception as exc:
+
+        return {
+            "status": "ERROR",
+            "error": type(exc).__name__,
+        }
+
+
+# ============================================================
+# 15.94 REPORTING COMPONENT ISOLATION
+#
+# FAILURE OF ONE COMPONENT DOES NOT
+# STOP OTHER REPORTING COMPONENTS.
+# ============================================================
+
+def unit15_run_component(
+    context,
+    component,
+    function,
+    *args,
+    **kwargs
+):
+
+    try:
+
+        result = function(
+            *args,
+            **kwargs
+        )
+
+        status = (
+            result.get("status")
+            if isinstance(result, dict)
+            else None
+        )
+
+        error = (
+            result.get("error")
+            if isinstance(result, dict)
+            else None
+        )
+
+        if status in (
+            "ERROR",
+            "REJECTED",
+            "DELIVERY_UNKNOWN",
+            "RETRY"
+        ):
+
+            unit15_health_set(
+                context["account_id"],
+                component,
+                error or status
+            )
+
+        elif status != "NOT_DUE":
+
+            unit15_health_set(
+                context["account_id"],
+                component
+            )
+
+        return {
+            "component": component,
+            "status": status or "OK",
+            "result": result,
+        }
+
+    except Exception as exc:
+
+        error = type(exc).__name__
+
+        try:
+
+            unit15_health_set(
+                context["account_id"],
+                component,
+                error
+            )
+
+        except Exception:
+
+            pass
+
+        log(
+            "UNIT 15 "
+            + component
+            + " ERROR = "
+            + error
+        )
+
+        return {
+            "component": component,
+            "status": "ERROR",
+            "error": error,
+        }
+
+
+# ============================================================
+# 15.95 REPORT BUILD INTERVAL
+#
+# AVOID REPEATED HISTORY REQUESTS
+# ON EVERY WORKER ITERATION.
+# ============================================================
+
+def unit15_report_build_scan(
+    config,
+    context,
+    balance=None,
+    positions=None,
+    force=False
+):
+
+    global UNIT_15_LAST_BUILD
+
+    now = time.monotonic()
+
+    if not force:
+
+        if (
+            now - UNIT_15_LAST_BUILD
+            < UNIT_15_BUILD_INTERVAL
+        ):
+
+            return {
+                "status": "NOT_DUE",
+                "pending_reports": 0,
+            }
+
+    pending = unit15_pending_reports(
+        context["account_id"],
+        limit=5
+    )
+
+    if not pending:
+
+        return {
+            "status": "NO_PENDING_REPORTS",
+            "pending_reports": 0,
+        }
+
+    telegram = (
+        unit15_telegram_configuration()
+    )
+
+    if not telegram["configured"]:
+
+        return {
+            "status": "NOT_CONFIGURED",
+            "pending_reports": len(pending),
+        }
+
+    UNIT_15_LAST_BUILD = now
+
+    result = unit15_build_pending_reports(
+        config=config,
+        context=context,
+        balance=balance,
+        positions=positions,
+        limit=5
+    )
+
+    return {
+        "status": "PROCESSED",
+        **result,
+    }
+
+
+# ============================================================
+# 15.96 REPORTING DATABASE STATUS
+# ============================================================
+
+def unit15_database_status(
+    account_id
+):
+
+    db = unit15_db()
+
+    try:
+
+        reports = db.execute(
+            """
+            SELECT status, COUNT(*) AS count
+
+            FROM unit15_reports
+
+            WHERE account_id = ?
+
+            GROUP BY status
+            """,
+            (account_id,)
+        ).fetchall()
+
+        notifications = db.execute(
+            """
+            SELECT status, COUNT(*) AS count
+
+            FROM unit15_notifications
+
+            WHERE account_id = ?
+
+            GROUP BY status
+            """,
+            (account_id,)
+        ).fetchall()
+
+        commands = db.execute(
+            """
+            SELECT status, COUNT(*) AS count
+
+            FROM unit15_commands
+
+            WHERE account_id = ?
+
+            GROUP BY status
+            """,
+            (account_id,)
+        ).fetchall()
+
+        return {
+
+            "reports": {
+
+                row["status"]:
+                    row["count"]
+
+                for row in reports
+            },
+
+            "notifications": {
+
+                row["status"]:
+                    row["count"]
+
+                for row in notifications
+            },
+
+            "commands": {
+
+                row["status"]:
+                    row["count"]
+
+                for row in commands
+            },
+
+            "database":
+                UNIT_15_DB_PATH,
+        }
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.97 COMPLETE SINGLE REPORTING ITERATION
+#
+# EXECUTED BY REPORTING THREAD.
+#
+# NO BOT_MODE RESTRICTION.
+# NO POSITION-FLAT RESTRICTION.
+# NO AVAILABLE-BALANCE RESTRICTION.
+# ============================================================
+
+def fresh_reconstruction_unit_15(
+    config,
+    context=None,
+    balance=None,
+    positions=None
+):
+
+    global UNIT_15_LAST_ACCOUNT_ID
+
+    global UNIT_15_LAST_POLL
+
+    global UNIT_15_LAST_EQUITY
+
+    global UNIT_15_LAST_BUILD
+
+    settings = unit15_configuration(
+        config
+    )
+
+    result = {
+        "version": UNIT_15_VERSION,
+        "status": "RUNNING",
+        "enabled": settings["enabled"],
+        "scheduled_enabled":
+            settings["scheduled_enabled"],
+        "on_demand_enabled":
+            settings["on_demand_enabled"],
+        "components": {},
+        "errors": [],
+        "exchange_write": False,
+        "reporting_independent_of_bot_mode":
+            True,
+    }
+
+    if not settings["enabled"]:
+
+        result["status"] = "DISABLED"
+
+        return result
+
+    context = unit15_account_context(
+        config,
+        context
+    )
+
+    account_id = context["account_id"]
+
+    result["account_id"] = account_id
+
+    result["execution_environment"] = (
+        context["execution_environment"]
+    )
+
+    if account_id != (
+        UNIT_15_LAST_ACCOUNT_ID
+    ):
+
+        UNIT_15_LAST_POLL = 0.0
+
+        UNIT_15_LAST_EQUITY = 0.0
+
+        UNIT_15_LAST_BUILD = 0.0
+
+        UNIT_15_LAST_ACCOUNT_ID = (
+            account_id
+        )
+
+    components = (
+
+        (
+            "INITIALIZATION",
+            unit15_initialize,
+            (
+                config,
+                context
+            ),
+            {}
+        ),
+
+        (
+            "SYMBOL_REGISTRATION",
+            unit15_register_active_symbols,
+            (
+                config,
+                context
+            ),
+            {}
+        ),
+
+        (
+            "EQUITY",
+            unit15_equity_scan,
+            (
+                context,
+            ),
+            {
+                "balance": balance
+            }
+        ),
+
+        (
+            "TELEGRAM_COMMANDS",
+            unit15_poll_commands,
+            (
+                config,
+                context
+            ),
+            {}
+        ),
+
+        (
+            "ON_DEMAND_REPORTS",
+            unit15_register_command_reports,
+            (
+                config,
+                context
+            ),
+            {}
+        ),
+
+        (
+            "SCHEDULED_REPORTS",
+            unit15_register_due_reports,
+            (
+                config,
+                context
+            ),
+            {}
+        ),
+
+        (
+            "UNIT_8_NOTIFICATIONS",
+            unit15_unit8_notification_scan,
+            (),
+            {}
+        ),
+
+        (
+            "NOTIFICATION_DELIVERY",
+            unit15_notification_scan,
+            (
+                context,
+            ),
+            {}
+        ),
+
+        (
+            "REPORT_BUILD",
+            unit15_report_build_scan,
+            (
+                config,
+                context
+            ),
+            {
+                "balance": balance,
+                "positions": positions,
+            }
+        ),
+
+        (
+            "DATABASE_STATUS",
+            unit15_database_status,
+            (
+                account_id,
+            ),
+            {}
+        ),
+    )
+
+    for (
+        name,
+        function,
+        args,
+        kwargs
+    ) in components:
+
+        if UNIT_15_WORKER_STOP.is_set():
+
+            result["status"] = (
+                "STOP_REQUESTED"
+            )
+
+            break
+
+        component = unit15_run_component(
+            context,
+            name,
+            function,
+            *args,
+            **kwargs
+        )
+
+        result["components"][
+            name
+        ] = component
+
+        if component["status"] in (
+            "ERROR",
+            "REJECTED",
+            "DELIVERY_UNKNOWN"
+        ):
+
+            result["errors"].append(
+                {
+                    "component": name,
+                    "status":
+                        component["status"],
+                    "error":
+                        component.get("error"),
+                }
+            )
+
+    result["symbols"] = (
+        unit15_active_symbols(config)
+    )
+
+    result["completed_at"] = (
+        unit15_now_ms()
+    )
+
+    if result["errors"]:
+
+        result["status"] = (
+            "RUNNING_WITH_ERRORS"
+        )
+
+    return result
+
+
+# ============================================================
+# 15.98 REPORTING INPUT PUBLICATION
+#
+# CONTINUOUS SCAN PROVIDES
+# CURRENT CONFIGURATION AND SNAPSHOTS.
+#
+# NO NETWORK REQUEST HERE.
+# ============================================================
+
+def unit15_publish_worker_inputs(
+    config,
+    context=None,
+    balance=None,
+    positions=None
+):
+
+    global UNIT_15_WORKER_CONFIG
+
+    global UNIT_15_WORKER_CONTEXT
+
+    global UNIT_15_WORKER_BALANCE
+
+    global UNIT_15_WORKER_POSITIONS
+
+    global UNIT_15_WORKER_GENERATION
+
+    with UNIT_15_LOCK:
+
+        UNIT_15_WORKER_CONFIG = (
+            copy.deepcopy(config)
+        )
+
+        UNIT_15_WORKER_CONTEXT = (
+            copy.deepcopy(context)
+            if context is not None
+            else None
+        )
+
+        UNIT_15_WORKER_BALANCE = (
+            copy.deepcopy(balance)
+            if balance is not None
+            else None
+        )
+
+        UNIT_15_WORKER_POSITIONS = (
+            copy.deepcopy(positions)
+            if positions is not None
+            else None
+        )
+
+        UNIT_15_WORKER_GENERATION += 1
+
+        return {
+            "published": True,
+            "generation":
+                UNIT_15_WORKER_GENERATION,
+            "exchange_write": False,
+        }
+
+
+# ============================================================
+# 15.99 SNAPSHOT FRESHNESS
+#
+# DO NOT REUSE OLD ACCOUNT DATA
+# INDEFINITELY.
+# ============================================================
+
+def unit15_fresh_snapshot(
+    snapshot,
+    account_id,
+    maximum_age_ms=120000
+):
+
+    if not isinstance(snapshot, dict):
+
+        return None
+
+    snapshot_account = snapshot.get(
+        "account_id"
+    )
+
+    if snapshot_account != account_id:
+
+        return None
+
+    received_at = unit15_ms(
+        unit15_value(
+            snapshot,
+            "received_time_ms",
+            "snapshot_time",
+            "received_at"
+        )
+    )
+
+    if received_at is None:
+
+        return None
+
+    age = (
+        unit15_now_ms()
+        - received_at
+    )
+
+    if age < -5000:
+
+        return None
+
+    if age > maximum_age_ms:
+
+        return None
+
+    return snapshot
+
+
+# ============================================================
+# 15.100 REPORTING INPUT SELECTION
+#
+# ACCOUNT IDENTITY MUST MATCH.
+# STALE SNAPSHOTS ARE REFRESHED
+# INSIDE REPORTING THREAD.
+# ============================================================
+
+def unit15_worker_inputs():
+
+    with UNIT_15_LOCK:
+
+        config = copy.deepcopy(
+            UNIT_15_WORKER_CONFIG
+        )
+
+        context = copy.deepcopy(
+            UNIT_15_WORKER_CONTEXT
+        )
+
+        balance = copy.deepcopy(
+            UNIT_15_WORKER_BALANCE
+        )
+
+        positions = copy.deepcopy(
+            UNIT_15_WORKER_POSITIONS
+        )
+
+        generation = (
+            UNIT_15_WORKER_GENERATION
+        )
+
+    if config is None:
+
+        return None
+
+    context = unit15_account_context(
+        config,
+        context
+    )
+
+    account_id = context["account_id"]
+
+    balance = unit15_fresh_snapshot(
+        balance,
+        account_id
+    )
+
+    positions = unit15_fresh_snapshot(
+        positions,
+        account_id
+    )
+
+    return {
+        "config": config,
+        "context": context,
+        "balance": balance,
+        "positions": positions,
+        "generation": generation,
+    }
+
+
+# ============================================================
+# 15.101 REPORTING WORKER LOOP
+#
+# SEPARATE FROM CONTINUOUS SCAN.
+#
+# REPORTING NETWORK DELAYS DO NOT
+# BLOCK TRADING EXECUTION THREAD.
+# ============================================================
+
+def unit15_worker_loop():
+
+    global UNIT_15_LAST_RESULT
+
+    global UNIT_15_LAST_WORKER_ERROR
+
+    log(
+        "UNIT 15 V9 REPORTING THREAD STARTED"
+    )
+
+    while not UNIT_15_WORKER_STOP.is_set():
+
+        try:
+
+            inputs = unit15_worker_inputs()
+
+            if inputs is not None:
+
+                result = (
+                    fresh_reconstruction_unit_15(
+                        config=inputs["config"],
+                        context=inputs["context"],
+                        balance=inputs["balance"],
+                        positions=inputs["positions"]
+                    )
+                )
+
+                result["worker_generation"] = (
+                    inputs["generation"]
+                )
+
+                result["worker_thread"] = (
+                    threading.current_thread().name
+                )
+
+                with UNIT_15_LOCK:
+
+                    UNIT_15_LAST_RESULT = result
+
+                    UNIT_15_LAST_WORKER_ERROR = None
+
+        except Exception as exc:
+
+            error = type(exc).__name__
+
+            with UNIT_15_LOCK:
+
+                previous_error = (
+                    UNIT_15_LAST_WORKER_ERROR
+                )
+
+                UNIT_15_LAST_WORKER_ERROR = (
+                    error
+                )
+
+                UNIT_15_LAST_RESULT = {
+                    "version":
+                        UNIT_15_VERSION,
+
+                    "status":
+                        "WORKER_ERROR",
+
+                    "error":
+                        error,
+
+                    "exchange_write":
+                        False,
+
+                    "completed_at":
+                        unit15_now_ms(),
+                }
+
+            if previous_error != error:
+
+                log(
+                    "UNIT 15 WORKER ERROR = "
+                    + error
+                )
+
+        UNIT_15_WORKER_WAKE.wait(
+            UNIT_15_WORKER_INTERVAL
+        )
+
+        UNIT_15_WORKER_WAKE.clear()
+
+    log(
+        "UNIT 15 V9 REPORTING THREAD STOPPED"
+    )
+
+
+# ============================================================
+# 15.102 SINGLE REPORTING THREAD STARTER
+#
+# REPEATED CONTINUOUS SCANS MUST NOT
+# CREATE MULTIPLE REPORTING THREADS.
+# ============================================================
+
+def unit15_start_worker(
+    config,
+    context=None,
+    balance=None,
+    positions=None
+):
+
+    global UNIT_15_WORKER_THREAD
+
+    settings = unit15_configuration(
+        config
+    )
+
+    publication = (
+        unit15_publish_worker_inputs(
+            config,
+            context,
+            balance,
+            positions
+        )
+    )
+
+    if not settings["enabled"]:
+
+        return {
+            "status": "DISABLED",
+            "worker_started": False,
+            "publication": publication,
+            "exchange_write": False,
+        }
+
+    with UNIT_15_LOCK:
+
+        if (
+            UNIT_15_WORKER_THREAD
+            is not None
+
+            and UNIT_15_WORKER_THREAD.is_alive()
+        ):
+
+            return {
+                "status": "RUNNING",
+                "worker_started": False,
+                "worker_alive": True,
+                "publication": publication,
+                "exchange_write": False,
+            }
+
+        UNIT_15_WORKER_STOP.clear()
+
+        UNIT_15_WORKER_WAKE.clear()
+
+        UNIT_15_WORKER_THREAD = (
+            threading.Thread(
+                target=unit15_worker_loop,
+                name="WEEX_UNIT15_REPORTING",
+                daemon=True
+            )
+        )
+
+        UNIT_15_WORKER_THREAD.start()
+
+        return {
+            "status": "STARTED",
+            "worker_started": True,
+            "worker_alive": True,
+            "publication": publication,
+            "exchange_write": False,
+        }
+
+
+# ============================================================
+# 15.103 REPORTING THREAD STOP
+#
+# OPTIONAL PROCESS SHUTDOWN FUNCTION.
+# NEVER CALLED BY BOT_MODE PAUSE.
+# ============================================================
+
+def unit15_stop_worker(
+    timeout=2
+):
+
+    UNIT_15_WORKER_STOP.set()
+
+    UNIT_15_WORKER_WAKE.set()
+
+    with UNIT_15_LOCK:
+
+        worker = UNIT_15_WORKER_THREAD
+
+    if (
+        worker is not None
+
+        and worker.is_alive()
+
+        and worker is not (
+            threading.current_thread()
+        )
+    ):
+
+        worker.join(
+            timeout=float(timeout)
+        )
+
+    alive = bool(
+
+        worker is not None
+
+        and worker.is_alive()
+    )
+
+    return {
+        "status": (
+            "STOP_REQUESTED"
+            if alive
+            else "STOPPED"
+        ),
+        "worker_alive": alive,
+        "exchange_write": False,
+    }
+
+
+# ============================================================
+# 15.104 LATEST REPORTING RESULT
+#
+# NO NETWORK.
+# NO SQLITE ACCESS.
+# ============================================================
+
+def unit15_last_result():
+
+    with UNIT_15_LOCK:
+
+        return copy.deepcopy(
+            UNIT_15_LAST_RESULT
+        )
+
+
+# ============================================================
+# 15.105 REPORTING WORKER STATUS
+# ============================================================
+
+def unit15_worker_status():
+
+    with UNIT_15_LOCK:
+
+        worker = UNIT_15_WORKER_THREAD
+
+        alive = bool(
+
+            worker is not None
+
+            and worker.is_alive()
+        )
+
+        latest = UNIT_15_LAST_RESULT
+
+        return {
+            "version":
+                UNIT_15_VERSION,
+
+            "worker_alive":
+                alive,
+
+            "worker_name": (
+                worker.name
+                if worker is not None
+                else None
+            ),
+
+            "worker_generation":
+                UNIT_15_WORKER_GENERATION,
+
+            "last_status": (
+                latest.get("status")
+                if latest
+                else "INITIALIZING"
+            ),
+
+            "last_completed_at": (
+                latest.get("completed_at")
+                if latest
+                else None
+            ),
+
+            "last_error":
+                UNIT_15_LAST_WORKER_ERROR,
+
+            "reporting_independent_of_bot_mode":
+                True,
+
+            "exchange_write":
+                False,
+        }
+
+
+# ============================================================
+# 15.106 REPORTING STATUS LOG
+#
+# OPTIONAL DIAGNOSTIC OUTPUT.
+# ============================================================
+
+def unit15_report(result=None):
+
+    if result is None:
+
+        result = unit15_worker_status()
+
+    log(
+        "UNIT 15 VERSION = "
+        + str(
+            result.get(
+                "version",
+                UNIT_15_VERSION
+            )
+        )
+    )
+
+    log(
+        "UNIT 15 WORKER ALIVE = "
+        + str(
+            result.get(
+                "worker_alive"
+            )
+        )
+    )
+
+    log(
+        "UNIT 15 STATUS = "
+        + str(
+            result.get(
+                "status",
+                result.get(
+                    "last_status"
+                )
+            )
+        )
+    )
+
+    log(
+        "UNIT 15 SCHEDULE = "
+        "05:00 / 13:00 / 21:00 WAT"
+    )
+
+    log(
+        "UNIT 15 COMMANDS = "
+        "/report /report1h "
+        "/report8h /report24h"
+    )
+
+    log(
+        "UNIT 15 SQLITE = "
+        + UNIT_15_DB_PATH
+    )
+
+    log(
+        "UNIT 15 BOT MODE INDEPENDENT = True"
+    )
+
+    log(
+        "UNIT 15 EXCHANGE WRITE = False"
+    )
+
+    if result.get("last_error"):
+
+        log(
+            "UNIT 15 LAST ERROR = "
+            + str(
+                result["last_error"]
+            )
+        )
+
+
+# ============================================================
+# 15.107 CONTINUOUS SCAN ADAPTER
+#
+# THIS IS THE ONLY UNIT 15 FUNCTION
+# REQUIRED BY CONTINUOUS SCAN.
+#
+# NO TELEGRAM REQUEST.
+# NO EXCHANGE HISTORY REQUEST.
+# NO REPORT GENERATION IN SCAN THREAD.
+# ============================================================
+
+def fresh_unit_15_hybrid_adapter(
+    execution_config,
+    unit_8_result=None,
+    report=False,
+    account_context=None,
+    balance_snapshot=None,
+    position_snapshot=None
+):
+
+    unit_8_result = (
+        unit_8_result or {}
+    )
+
+    management = unit_8_result.get(
+        "management_handover"
+    ) or {}
+
+    if balance_snapshot is None:
+
+        balance_snapshot = (
+            unit_8_result.get(
+                "balance_snapshot"
+            )
+
+            or management.get(
+                "balance"
+            )
+        )
+
+    if position_snapshot is None:
+
+        candidate = (
+            unit_8_result.get(
+                "position_snapshot"
+            )
+
+            or management.get(
+                "position_snapshot"
+            )
+        )
+
+        if isinstance(candidate, dict):
+
+            position_snapshot = candidate
+
+        elif (
+            isinstance(management, dict)
+
+            and management.get(
+                "positions_received"
+            ) is True
+        ):
+
+            position_snapshot = management
+
+    startup = unit15_start_worker(
+        config=execution_config,
+        context=account_context,
+        balance=balance_snapshot,
+        positions=position_snapshot
+    )
+
+    worker = unit15_worker_status()
+
+    result = {
+        "version":
+            UNIT_15_VERSION,
+
+        "status":
+            startup["status"],
+
+        "worker_started":
+            startup.get(
+                "worker_started",
+                False
+            ),
+
+        "worker_alive":
+            worker["worker_alive"],
+
+        "last_status":
+            worker["last_status"],
+
+        "last_completed_at":
+            worker["last_completed_at"],
+
+        "last_error":
+            worker["last_error"],
+
+        "reporting_independent_of_bot_mode":
+            True,
+
+        "reporting_independent_of_entry":
+            True,
+
+        "reporting_independent_of_positions":
+            True,
+
+        "reporting_independent_of_balance":
+            True,
+
+        "continuous_scan_blocked":
+            False,
+
+        "exchange_write":
+            False,
+    }
+
+    if report or result["worker_started"]:
+
+        unit15_report(result)
+
+    return result
+
+
+# ============================================================
+# 15.108 OPTIONAL ON-DEMAND LOCAL REPORT
+#
+# DOES NOT EXECUTE EXCHANGE ORDERS.
+#
+# USE FOR INTERNAL DIAGNOSTICS.
+# NOT CALLED BY CONTINUOUS SCAN.
+# ============================================================
+
+def unit15_request_local_report(
+    config,
+    period_hours=8,
+    context=None
+):
+
+    context = unit15_account_context(
+        config,
+        context
+    )
+
+    period_hours = int(
+        period_hours
+    )
+
+    if period_hours not in (
+        1,
+        8,
+        24
+    ):
+
+        raise ValueError(
+            "UNSUPPORTED REPORT PERIOD"
+        )
+
+    report = unit15_register_report(
+        context=context,
+        report_type="LOCAL_REQUEST",
+        period_hours=period_hours,
+        end_time=unit15_now_ms(),
+        command_identity=uuid.uuid4().hex
+    )
+
+    unit15_start_worker(
+        config,
+        context
+    )
+
+    UNIT_15_WORKER_WAKE.set()
+
+    return {
+        "status": "REGISTERED",
+        "report_key":
+            report["report_key"],
+        "period_hours":
+            period_hours,
+        "exchange_write": False,
+    }
+
+
+# ============================================================
+# 15.109 OPTIONAL PART 3 LOCAL TEST
+#
+# NO TELEGRAM REQUEST.
+# NO EXCHANGE REQUEST.
+# NO PRODUCTION DATABASE MUTATION.
+# ============================================================
+
+def unit15_part3_local_test():
+
+    telegram = {
+        "chat_id": "123456",
+        "bot_scope": "TEST",
+    }
+
+    update = {
+        "update_id": 100,
+
+        "message": {
+
+            "chat": {
+                "id": 123456
+            },
+
+            "text": "/report24h",
+
+            "date": 1700000000,
+        }
+    }
+
+    command = unit15_extract_command(
+        update,
+        telegram
+    )
+
+    unauthorized = {
+        "update_id": 101,
+
+        "message": {
+
+            "chat": {
+                "id": 999999
+            },
+
+            "text": "/report",
+        }
+    }
+
+    unsupported = {
+        "update_id": 102,
+
+        "message": {
+
+            "chat": {
+                "id": 123456
+            },
+
+            "text": "/openlong",
+        }
+    }
+
+    fresh = {
+        "account_id": "TEST",
+        "received_time_ms":
+            unit15_now_ms(),
+    }
+
+    stale = {
+        "account_id": "TEST",
+        "received_time_ms":
+            unit15_now_ms() - 500000,
+    }
+
+    wrong_account = {
+        "account_id": "OTHER",
+        "received_time_ms":
+            unit15_now_ms(),
+    }
+
+    tests = {
+
+        "REPORT_COMMAND_EXTRACTED":
+            command is not None,
+
+        "REPORT_24H":
+            command is not None
+            and command["period_hours"] == 24,
+
+        "COMMAND_UPDATE_ID":
+            command is not None
+            and command["update_id"] == 100,
+
+        "UNAUTHORIZED_CHAT_REJECTED":
+            unit15_extract_command(
+                unauthorized,
+                telegram
+            ) is None,
+
+        "TRADING_COMMAND_IGNORED":
+            unit15_extract_command(
+                unsupported,
+                telegram
+            ) is None,
+
+        "FRESH_SNAPSHOT":
+            unit15_fresh_snapshot(
+                fresh,
+                "TEST"
+            ) is not None,
+
+        "STALE_SNAPSHOT":
+            unit15_fresh_snapshot(
+                stale,
+                "TEST"
+            ) is None,
+
+        "WRONG_ACCOUNT_SNAPSHOT":
+            unit15_fresh_snapshot(
+                wrong_account,
+                "TEST"
+            ) is None,
+
+        "BOT_SPECIFIC_OFFSET":
+            unit15_telegram_offset_key(
+                "BOT1"
+            )
+            != unit15_telegram_offset_key(
+                "BOT2"
+            ),
+
+        "REPORTING_INDEPENDENT":
+            unit15_configuration(
+                {
+                    "bot_mode": "PAUSE"
+                }
+            )[
+                "reporting_independent_of_bot_mode"
+            ] is True,
+    }
+
+    return {
+        "tests": tests,
+        "passed": sum(
+            bool(value)
+            for value in tests.values()
+        ),
+        "total": len(tests),
+        "all_pass": all(
+            tests.values()
+        ),
+        "exchange_write": False,
+    }
+
+
+# ============================================================
+# 15.110 COMPLETE UNIT 15 LOCAL TEST
+#
+# OPTIONAL.
+# NEVER AUTOMATICALLY EXECUTED
+# DURING CONTINUOUS SCAN.
+# ============================================================
+
+def unit15_local_test():
+
+    part1 = unit15_part1_local_test()
+
+    part2 = unit15_part2_local_test()
+
+    part3 = unit15_part3_local_test()
+
+    passed = (
+        part1["passed"]
+        + part2["passed"]
+        + part3["passed"]
+    )
+
+    total = (
+        part1["total"]
+        + part2["total"]
+        + part3["total"]
+    )
+
+    return {
+        "version":
+            UNIT_15_VERSION,
+
+        "part1":
+            part1,
+
+        "part2":
+            part2,
+
+        "part3":
+            part3,
+
+        "passed":
+            passed,
+
+        "total":
+            total,
+
+        "all_pass":
+            passed == total,
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# END COMPLETE UNIT 15 V9
+#
+# PART 1: PERSISTENT FOUNDATION
+# PART 2: TRANSACTION AND REPORT ANALYSIS
+# PART 3: INDEPENDENT REPORTING WORKER
+#
+# REPORTING INDEPENDENT OF BOT_MODE
+# REPORTING INDEPENDENT OF ENTRY
+# REPORTING INDEPENDENT OF TP EXECUTION
+# REPORTING INDEPENDENT OF HEDGE EXECUTION
+# REPORTING INDEPENDENT OF BACKUP EXECUTION
+#
+# NO EXCHANGE ORDER SUBMISSION
+# NO AUTOMATIC STARTUP CALL HERE
+#
+# CONTINUOUS SCAN OWNS INITIALIZATION
+#
+# ZERO INDENTATION
+# ============================================================
+
+
