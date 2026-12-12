@@ -38220,7 +38220,7 @@ def unit_13_register_lot(
         ]
     )
 
-        raw_leverage = handover.get(
+    raw_leverage = handover.get(
         "actual_leverage"
     )
 
