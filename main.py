@@ -32814,3 +32814,3779 @@ def unit_11_local_test():
 # ============================================================
 
 
+# ============================================================
+# START COMPLETE UNIT 12 V6 REPLACEMENT
+#
+# DYNAMIC WEEX ENTRY EXECUTION
+# PERSISTENT TRANSACTION ACCOUNTING
+# ACK_UNKNOWN RECONCILIATION
+# ACTUAL E0 FILL HANDOVER
+#
+# UNIT 11 -> UNIT 12 -> UNIT 13 / UNIT 14
+#
+# ZERO INDENTATION
+# ============================================================
+
+UNIT_12_VERSION = "UNIT12_V6"
+
+UNIT_12_DB_PATH = (
+    "/var/data/unit12_execution_v6.sqlite3"
+)
+
+UNIT_12_BASE_URL = (
+    "https://api-contract.weex.com"
+)
+
+UNIT_12_ENDPOINTS = {
+
+    "DEMO": {
+
+        "order":
+            "/capi/v3/sim/order",
+
+        "history":
+            "/capi/v3/sim/order/history",
+
+        "positions":
+            "/capi/v3/sim/position/allPosition",
+    },
+
+    "CASH": {
+
+        "order":
+            "/capi/v3/order",
+
+        "history":
+            "/capi/v3/order/history",
+
+        "positions":
+            "/capi/v3/position/allPosition",
+    },
+}
+
+UNIT_12_LOCK = threading.RLock()
+
+UNIT_12_LAST_RESULT = None
+
+UNIT_12_PENDING_STATES = (
+
+    "SUBMITTING",
+
+    "ACK_UNKNOWN",
+
+    "ACKNOWLEDGED",
+
+    "PARTIALLY_FILLED",
+)
+
+UNIT_12_TERMINAL_STATES = (
+
+    "FILLED",
+
+    "REJECTED",
+
+    "CANCELED",
+
+    "EXPIRED",
+)
+
+
+# ============================================================
+# 12.1 DECIMAL ACCOUNTING
+# ============================================================
+
+def unit_12_decimal(
+    value,
+    name="NUMBER",
+    allow_zero=False
+):
+
+    if value is None or isinstance(value, bool):
+
+        raise ValueError(
+            name + " UNAVAILABLE"
+        )
+
+    number = Decimal(str(value))
+
+    if not number.is_finite():
+
+        raise ValueError(
+            name + " NOT FINITE"
+        )
+
+    if number < 0:
+
+        raise ValueError(
+            name + " NEGATIVE"
+        )
+
+    if not allow_zero and number == 0:
+
+        raise ValueError(
+            name + " ZERO"
+        )
+
+    return number
+
+
+def unit_12_exact(value):
+
+    return format(
+        Decimal(str(value)),
+        "f"
+    )
+
+
+def unit_12_json_default(value):
+
+    if isinstance(value, Decimal):
+
+        return unit_12_exact(value)
+
+    raise TypeError(
+        "UNSUPPORTED JSON VALUE"
+    )
+
+
+def unit_12_json(value):
+
+    return json.dumps(
+
+        value,
+
+        separators=(",", ":"),
+
+        ensure_ascii=False,
+
+        default=unit_12_json_default
+    )
+
+
+def unit_12_now():
+
+    return time.time()
+
+
+# ============================================================
+# 12.2 INDEPENDENT SQLITE TRANSACTION DATABASE
+#
+# NO DELETION OF EXISTING TRANSACTION HISTORY.
+#
+# PERSIST CLIENT ID BEFORE POST.
+# PERSIST ACTUAL EXECUTED QUANTITY.
+# PERSIST ACTUAL AVERAGE FILL PRICE.
+# ============================================================
+
+def unit_12_db():
+
+    Path(
+        UNIT_12_DB_PATH
+    ).parent.mkdir(
+
+        parents=True,
+
+        exist_ok=True
+    )
+
+    db = sqlite3.connect(
+
+        UNIT_12_DB_PATH,
+
+        timeout=30
+    )
+
+    db.row_factory = sqlite3.Row
+
+    db.execute(
+        "PRAGMA journal_mode=WAL"
+    )
+
+    db.execute(
+        "PRAGMA busy_timeout=30000"
+    )
+
+    db.execute(
+        "PRAGMA synchronous=FULL"
+    )
+
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS
+        unit12_transactions (
+
+            transaction_id TEXT PRIMARY KEY,
+
+            account_id TEXT NOT NULL,
+
+            execution_environment TEXT NOT NULL,
+
+            market_symbol TEXT NOT NULL,
+
+            order_symbol TEXT NOT NULL,
+
+            direction TEXT NOT NULL,
+
+            active_mode TEXT NOT NULL,
+
+            entry_type TEXT NOT NULL,
+
+            client_order_id TEXT NOT NULL,
+
+            signal_key TEXT NOT NULL,
+
+            exchange_order_id TEXT,
+
+            requested_quantity TEXT NOT NULL,
+
+            requested_margin TEXT,
+
+            selected_leverage TEXT,
+
+            confirmed_quantity TEXT NOT NULL
+                DEFAULT '0',
+
+            average_fill_price TEXT,
+
+            status TEXT NOT NULL,
+
+            request_payload TEXT NOT NULL,
+
+            submission_handover TEXT NOT NULL,
+
+            exchange_response TEXT,
+
+            last_error TEXT,
+
+            created_at REAL NOT NULL,
+
+            updated_at REAL NOT NULL,
+
+            submitted_at REAL,
+
+            confirmed_at REAL,
+
+            UNIQUE (
+                account_id,
+                client_order_id
+            ),
+
+            UNIQUE (
+                account_id,
+                signal_key
+            )
+        )
+        """
+    )
+
+    db.execute(
+        """
+        CREATE INDEX IF NOT EXISTS
+        unit12_pending_index
+
+        ON unit12_transactions (
+            account_id,
+            status
+        )
+        """
+    )
+
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS
+        unit12_transaction_events (
+
+            event_id INTEGER PRIMARY KEY
+                AUTOINCREMENT,
+
+            transaction_id TEXT NOT NULL,
+
+            event_type TEXT NOT NULL,
+
+            event_data TEXT,
+
+            created_at REAL NOT NULL
+        )
+        """
+    )
+
+    db.commit()
+
+    return db
+
+
+# ============================================================
+# 12.3 PERSISTENT TRANSACTION ACCESS
+# ============================================================
+
+def unit_12_transaction(transaction_id):
+
+    db = unit_12_db()
+
+    try:
+
+        row = db.execute(
+            """
+            SELECT *
+
+            FROM unit12_transactions
+
+            WHERE transaction_id = ?
+            """,
+
+            (transaction_id,)
+        ).fetchone()
+
+        return dict(row) if row else None
+
+    finally:
+
+        db.close()
+
+
+def unit_12_pending_transactions(
+    account_id
+):
+
+    db = unit_12_db()
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT *
+
+            FROM unit12_transactions
+
+            WHERE account_id = ?
+
+            AND status IN (
+
+                'SUBMITTING',
+
+                'ACK_UNKNOWN',
+
+                'ACKNOWLEDGED',
+
+                'PARTIALLY_FILLED'
+            )
+
+            ORDER BY created_at
+            """,
+
+            (account_id,)
+        ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+def unit_12_pending_entry_count(
+    account_id
+):
+
+    return len(
+
+        unit_12_pending_transactions(
+            account_id
+        )
+    )
+
+
+# ============================================================
+# 12.4 TRANSACTION EVENT ACCOUNTING
+# ============================================================
+
+def unit_12_event(
+    db,
+    transaction_id,
+    event_type,
+    event_data=None
+):
+
+    db.execute(
+        """
+        INSERT INTO unit12_transaction_events (
+
+            transaction_id,
+
+            event_type,
+
+            event_data,
+
+            created_at
+        )
+
+        VALUES (?, ?, ?, ?)
+        """,
+
+        (
+
+            transaction_id,
+
+            event_type,
+
+            unit_12_json(event_data),
+
+            unit_12_now()
+        )
+    )
+
+
+# ============================================================
+# 12.5 TRANSACTION STATE UPDATE
+#
+# CONFIRMED QUANTITY MUST NEVER
+# DECREASE BECAUSE OF STALE HISTORY.
+#
+# TERMINAL STATES ARE NOT RESET
+# TO PENDING STATES.
+# ============================================================
+
+def unit_12_update_transaction(
+    transaction_id,
+    status=None,
+    exchange_order_id=None,
+    confirmed_quantity=None,
+    average_fill_price=None,
+    exchange_response=None,
+    last_error=None
+):
+
+    db = unit_12_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        row = db.execute(
+            """
+            SELECT *
+
+            FROM unit12_transactions
+
+            WHERE transaction_id = ?
+            """,
+
+            (transaction_id,)
+        ).fetchone()
+
+        if row is None:
+
+            raise RuntimeError(
+                "UNIT 12 TRANSACTION NOT FOUND"
+            )
+
+        old = dict(row)
+
+        old_quantity = unit_12_decimal(
+
+            old["confirmed_quantity"],
+
+            allow_zero=True
+        )
+
+        new_quantity = old_quantity
+
+        new_price = old[
+            "average_fill_price"
+        ]
+
+        if confirmed_quantity is not None:
+
+            received_quantity = (
+                unit_12_decimal(
+
+                    confirmed_quantity,
+
+                    allow_zero=True
+                )
+            )
+
+            if received_quantity >= old_quantity:
+
+                new_quantity = received_quantity
+
+                if average_fill_price is not None:
+
+                    new_price = unit_12_exact(
+
+                        unit_12_decimal(
+                            average_fill_price
+                        )
+                    )
+
+                elif received_quantity > old_quantity:
+
+                    # Previous average cannot describe
+                    # a larger cumulative fill.
+
+                    new_price = None
+
+        new_status = status or old["status"]
+
+        if old["status"] in (
+            UNIT_12_TERMINAL_STATES
+        ):
+
+            new_status = old["status"]
+
+        order_id = (
+
+            str(exchange_order_id)
+
+            if exchange_order_id is not None
+
+            else old["exchange_order_id"]
+        )
+
+        if (
+
+            old["exchange_order_id"]
+
+            and order_id
+
+            and old["exchange_order_id"]
+            != order_id
+        ):
+
+            raise RuntimeError(
+                "CONFLICTING EXCHANGE ORDER ID"
+            )
+
+        response_text = (
+
+            unit_12_json(exchange_response)
+
+            if exchange_response is not None
+
+            else old["exchange_response"]
+        )
+
+        confirmed_at = old["confirmed_at"]
+
+        if new_quantity > 0 and new_price:
+
+            confirmed_at = (
+                confirmed_at
+                or unit_12_now()
+            )
+
+        db.execute(
+            """
+            UPDATE unit12_transactions
+
+            SET
+
+                status = ?,
+
+                exchange_order_id = ?,
+
+                confirmed_quantity = ?,
+
+                average_fill_price = ?,
+
+                exchange_response = ?,
+
+                last_error = ?,
+
+                updated_at = ?,
+
+                confirmed_at = ?
+
+            WHERE transaction_id = ?
+            """,
+
+            (
+
+                new_status,
+
+                order_id,
+
+                unit_12_exact(new_quantity),
+
+                new_price,
+
+                response_text,
+
+                last_error,
+
+                unit_12_now(),
+
+                confirmed_at,
+
+                transaction_id
+            )
+        )
+
+        changed = (
+
+            new_status != old["status"]
+
+            or new_quantity != old_quantity
+
+            or new_price != old[
+                "average_fill_price"
+            ]
+
+            or order_id != old[
+                "exchange_order_id"
+            ]
+        )
+
+        if changed:
+
+            unit_12_event(
+
+                db,
+
+                transaction_id,
+
+                new_status,
+
+                {
+
+                    "confirmed_quantity":
+
+                        unit_12_exact(
+                            new_quantity
+                        ),
+
+                    "average_fill_price":
+                        new_price,
+
+                    "exchange_order_id":
+                        order_id,
+                }
+            )
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+    return unit_12_transaction(
+        transaction_id
+    )
+
+
+# ============================================================
+# 12.6 DYNAMIC ACCOUNT CONTEXT
+#
+# UNIT 8 OWNS CREDENTIAL SELECTION.
+#
+# NO DUPLICATE CREDENTIAL SELECTOR.
+# NO LEVERAGE MUTATION.
+# ============================================================
+
+def unit_12_account_context(config):
+
+    context = unit_8_account_context(
+        config
+    )
+
+    environment = context[
+        "execution_environment"
+    ]
+
+    if environment not in UNIT_12_ENDPOINTS:
+
+        raise ValueError(
+            "INVALID EXECUTION ENVIRONMENT"
+        )
+
+    return context
+
+
+def unit_12_endpoint(
+    context,
+    endpoint_type
+):
+
+    environment = context[
+        "execution_environment"
+    ]
+
+    return UNIT_12_ENDPOINTS[
+        environment
+    ][endpoint_type]
+
+
+# ============================================================
+# 12.7 ORIGINAL WEEX SIGNED API COMMUNICATION
+#
+# TIMESTAMP + METHOD + REQUEST PATH + BODY
+#
+# HMAC SHA256
+# BASE64 SIGNATURE
+#
+# NO AUTOMATIC POST RETRY.
+# ============================================================
+
+def unit_12_signed_request(
+    context,
+    method,
+    path,
+    params=None,
+    body=None
+):
+
+    method = str(method).upper()
+
+    query = ""
+
+    if params:
+
+        query = urllib.parse.urlencode(
+            params
+        )
+
+    request_path = path
+
+    if query:
+
+        request_path += "?" + query
+
+    body_text = (
+
+        unit_12_json(body)
+
+        if body is not None
+
+        else ""
+    )
+
+    timestamp = str(
+
+        int(
+            time.time() * 1000
+        )
+    )
+
+    message = (
+
+        timestamp
+
+        + method
+
+        + request_path
+
+        + body_text
+    )
+
+    signature = base64.b64encode(
+
+        hmac.new(
+
+            context[
+                "api_secret"
+            ].encode("utf-8"),
+
+            message.encode("utf-8"),
+
+            hashlib.sha256
+
+        ).digest()
+
+    ).decode("utf-8")
+
+    request = urllib.request.Request(
+
+        UNIT_12_BASE_URL
+        + request_path,
+
+        data=(
+
+            body_text.encode("utf-8")
+
+            if body is not None
+
+            else None
+        ),
+
+        method=method,
+
+        headers={
+
+            "ACCESS-KEY":
+
+                context["api_key"],
+
+            "ACCESS-SIGN":
+                signature,
+
+            "ACCESS-TIMESTAMP":
+                timestamp,
+
+            "ACCESS-PASSPHRASE":
+
+                context["api_passphrase"],
+
+            "Content-Type":
+                "application/json",
+
+            "Accept":
+                "application/json",
+        }
+    )
+
+    try:
+
+        with urllib.request.urlopen(
+
+            request,
+
+            timeout=15
+
+        ) as response:
+
+            http_status = response.getcode()
+
+            raw = response.read().decode(
+
+                "utf-8",
+
+                errors="replace"
+            )
+
+    except urllib.error.HTTPError as exc:
+
+        http_status = exc.code
+
+        raw = exc.read().decode(
+
+            "utf-8",
+
+            errors="replace"
+        )
+
+    # Network errors propagate to the caller.
+    # A POST timeout is not a confirmed rejection.
+
+    try:
+
+        response_data = json.loads(raw)
+
+    except ValueError:
+
+        response_data = {
+
+            "invalid_json": True
+        }
+
+    return {
+
+        "http_status":
+            http_status,
+
+        "response":
+            response_data,
+    }
+
+
+# ============================================================
+# 12.8 BOT_MODE CONTROL
+#
+# APPLIES ONLY TO NEW AUTOMATED E0.
+#
+# DOES NOT CONTROL RECONCILIATION.
+# DOES NOT CONTROL TP.
+# DOES NOT CONTROL HEDGE.
+# DOES NOT CONTROL RECOVERY.
+# DOES NOT CONTROL BACKUPS.
+# ============================================================
+
+def unit_12_bot_mode(config):
+
+    controls = config.get(
+        "controls", {}
+    )
+
+    mode = os.getenv(
+        "BOT_MODE"
+    )
+
+    if mode is None:
+
+        mode = controls.get(
+
+            "BOT_MODE",
+
+            config.get(
+                "bot_mode",
+                "RUN"
+            )
+        )
+
+    return str(mode).strip().upper()
+
+
+# ============================================================
+# 12.9 ESSENTIAL SUBMISSION HANDOVER
+#
+# NO SECOND POSITION SIZING.
+# NO SECOND MARGIN ACCEPTANCE.
+# NO STRATEGY REQUALIFICATION.
+# ============================================================
+
+def unit_12_extract_submission(
+    unit_11_result,
+    context
+):
+
+    handover = unit_11_result.get(
+        "submission_handover"
+    )
+
+    payload = unit_11_result.get(
+        "order_payload"
+    )
+
+    if not isinstance(handover, dict):
+
+        raise ValueError(
+            "SUBMISSION HANDOVER MISSING"
+        )
+
+    if not isinstance(payload, dict):
+
+        raise ValueError(
+            "ORDER PAYLOAD MISSING"
+        )
+
+    if handover.get(
+        "order_payload"
+    ) != payload:
+
+        raise ValueError(
+            "CONFLICTING ORDER PAYLOAD"
+        )
+
+    required = {
+
+        "symbol",
+
+        "side",
+
+        "positionSide",
+
+        "type",
+
+        "quantity",
+
+        "newClientOrderId",
+    }
+
+    if set(payload) != required:
+
+        raise ValueError(
+            "INVALID WEEX PAYLOAD FIELDS"
+        )
+
+    if handover.get(
+        "account_id"
+    ) != context["account_id"]:
+
+        raise ValueError(
+            "EXECUTION ACCOUNT CHANGED"
+        )
+
+    if handover.get(
+        "execution_environment"
+    ) != context[
+        "execution_environment"
+    ]:
+
+        raise ValueError(
+            "EXECUTION ENVIRONMENT CHANGED"
+        )
+
+    if payload["symbol"] != handover.get(
+        "order_symbol"
+    ):
+
+        raise ValueError(
+            "ORDER SYMBOL CONFLICT"
+        )
+
+    direction = handover.get(
+        "direction"
+    )
+
+    mapping = {
+
+        "LONG": ("BUY", "LONG"),
+
+        "SHORT": ("SELL", "SHORT"),
+    }
+
+    if direction not in mapping:
+
+        raise ValueError(
+            "INVALID ENTRY DIRECTION"
+        )
+
+    if (
+
+        payload["side"],
+
+        payload["positionSide"]
+
+    ) != mapping[direction]:
+
+        raise ValueError(
+            "ENTRY SIDE CONFLICT"
+        )
+
+    if payload["type"] != "MARKET":
+
+        raise ValueError(
+            "INVALID ENTRY ORDER TYPE"
+        )
+
+    quantity = unit_12_decimal(
+
+        payload["quantity"],
+
+        "REQUESTED QUANTITY"
+    )
+
+    if quantity != unit_12_decimal(
+
+        handover.get(
+            "requested_quantity"
+        ),
+
+        "HANDOVER QUANTITY"
+    ):
+
+        raise ValueError(
+            "ENTRY QUANTITY CONFLICT"
+        )
+
+    client_id = str(
+
+        payload["newClientOrderId"]
+    )
+
+    if not client_id or len(client_id) > 36:
+
+        raise ValueError(
+            "INVALID CLIENT ORDER ID"
+        )
+
+    if client_id != handover.get(
+        "client_order_id"
+    ):
+
+        raise ValueError(
+            "CLIENT ORDER ID CONFLICT"
+        )
+
+    return {
+
+        "handover":
+            handover,
+
+        "payload":
+            dict(payload),
+
+        "quantity":
+            quantity,
+
+        "client_order_id":
+            client_id,
+    }
+
+
+# ============================================================
+# 12.10 PERSISTENT SIGNAL IDENTITY
+#
+# A NEW UUID EVERY SCAN MUST NOT
+# PRODUCE A DUPLICATE ENTRY.
+#
+# SIGNAL IDENTITY IS INDEPENDENT
+# OF CLIENT ORDER ID.
+# ============================================================
+
+def unit_12_signal_key(
+    handover
+):
+
+    created_at = handover.get(
+        "signal_created_at"
+    )
+
+    explicit_signal_id = handover.get(
+        "signal_id"
+    )
+
+    if (
+
+        explicit_signal_id is None
+
+        and created_at is None
+    ):
+
+        raise ValueError(
+            "STABLE SIGNAL IDENTITY UNAVAILABLE"
+        )
+
+    identity = [
+
+        handover["account_id"],
+
+        handover["execution_environment"],
+
+        handover["order_symbol"],
+
+        handover["direction"],
+
+        handover["active_mode"],
+
+        str(
+
+            explicit_signal_id
+
+            if explicit_signal_id is not None
+
+            else created_at
+        ),
+    ]
+
+    return hashlib.sha256(
+
+        unit_12_json(
+            identity
+        ).encode("utf-8")
+
+    ).hexdigest()
+
+
+# ============================================================
+# 12.11 SIGNAL EXPIRY
+#
+# NO NEW EXPIRY TIMER.
+# PRESERVE ORIGINAL SIGNAL LIFETIME.
+# ============================================================
+
+def unit_12_signal_expired(
+    handover
+):
+
+    expires = handover.get(
+        "signal_expires_at"
+    )
+
+    if expires is None:
+
+        return False
+
+    expires = float(expires)
+
+    if not math.isfinite(expires):
+
+        raise ValueError(
+            "INVALID SIGNAL EXPIRY"
+        )
+
+    # Support seconds and milliseconds.
+
+    if expires > 100000000000:
+
+        expires /= 1000
+
+    return unit_12_now() >= expires
+
+
+# ============================================================
+# 12.12 ATOMIC ENTRY RESERVATION
+#
+# ONE PERSISTENT E0 INTENT PER SIGNAL.
+#
+# SUBMITTING STATE IS WRITTEN BEFORE POST.
+#
+# A RESTART DURING POST DOES NOT
+# GENERATE ANOTHER ORDER.
+# ============================================================
+
+def unit_12_reserve_transaction(
+    context,
+    submission
+):
+
+    handover = submission[
+        "handover"
+    ]
+
+    payload = submission[
+        "payload"
+    ]
+
+    signal_key = unit_12_signal_key(
+        handover
+    )
+
+    account_id = context[
+        "account_id"
+    ]
+
+    db = unit_12_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        existing = db.execute(
+            """
+            SELECT *
+
+            FROM unit12_transactions
+
+            WHERE account_id = ?
+
+            AND (
+
+                signal_key = ?
+
+                OR client_order_id = ?
+            )
+            """,
+
+            (
+
+                account_id,
+
+                signal_key,
+
+                submission[
+                    "client_order_id"
+                ]
+            )
+        ).fetchone()
+
+        if existing:
+
+            db.commit()
+
+            return {
+
+                "reserved": False,
+
+                "reason":
+                    "SIGNAL_ALREADY_ACCOUNTED",
+
+                "transaction":
+                    dict(existing),
+            }
+
+        pending = db.execute(
+            """
+            SELECT *
+
+            FROM unit12_transactions
+
+            WHERE account_id = ?
+
+            AND status IN (
+
+                'SUBMITTING',
+
+                'ACK_UNKNOWN',
+
+                'ACKNOWLEDGED',
+
+                'PARTIALLY_FILLED'
+            )
+
+            LIMIT 1
+            """,
+
+            (account_id,)
+        ).fetchone()
+
+        if pending:
+
+            db.commit()
+
+            return {
+
+                "reserved": False,
+
+                "reason":
+                    "EXISTING_PENDING_E0",
+
+                "transaction":
+                    dict(pending),
+            }
+
+        transaction_id = uuid.uuid4().hex
+
+        now = unit_12_now()
+
+        db.execute(
+            """
+            INSERT INTO unit12_transactions (
+
+                transaction_id,
+
+                account_id,
+
+                execution_environment,
+
+                market_symbol,
+
+                order_symbol,
+
+                direction,
+
+                active_mode,
+
+                entry_type,
+
+                client_order_id,
+
+                signal_key,
+
+                requested_quantity,
+
+                requested_margin,
+
+                selected_leverage,
+
+                confirmed_quantity,
+
+                status,
+
+                request_payload,
+
+                submission_handover,
+
+                created_at,
+
+                updated_at,
+
+                submitted_at
+            )
+
+            VALUES (
+
+                ?, ?, ?, ?, ?, ?,
+
+                ?, ?, ?, ?, ?, ?,
+
+                ?, ?, ?, ?, ?, ?,
+
+                ?, ?
+            )
+            """,
+
+            (
+
+                transaction_id,
+
+                account_id,
+
+                context[
+                    "execution_environment"
+                ],
+
+                handover["market_symbol"],
+
+                handover["order_symbol"],
+
+                handover["direction"],
+
+                handover["active_mode"],
+
+                "E0",
+
+                submission["client_order_id"],
+
+                signal_key,
+
+                unit_12_exact(
+                    submission["quantity"]
+                ),
+
+                str(
+
+                    handover.get(
+                        "requested_entry_margin_usdt"
+                    )
+                ),
+
+                str(
+
+                    handover.get(
+                        "selected_leverage"
+                    )
+                ),
+
+                "0",
+
+                "SUBMITTING",
+
+                unit_12_json(payload),
+
+                unit_12_json(handover),
+
+                now,
+
+                now,
+
+                now
+            )
+        )
+
+        unit_12_event(
+
+            db,
+
+            transaction_id,
+
+            "SUBMITTING",
+
+            payload
+        )
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+    return {
+
+        "reserved": True,
+
+        "reason":
+            "TRANSACTION_PERSISTED",
+
+        "transaction":
+
+            unit_12_transaction(
+                transaction_id
+            ),
+    }
+
+
+# ============================================================
+# 12.13 WEEX RESPONSE CLASSIFICATION
+#
+# ACKNOWLEDGEMENT IS NOT A FILL.
+#
+# HTTP TIMEOUT / SERVER ERROR /
+# MALFORMED RESPONSE = ACK_UNKNOWN.
+# ============================================================
+
+def unit_12_response_data(response):
+
+    if not isinstance(response, dict):
+
+        return {}
+
+    data = response.get("data")
+
+    if isinstance(data, dict):
+
+        return {
+
+            **response,
+
+            **data,
+        }
+
+    return response
+
+
+def unit_12_classify_submission(
+    reply
+):
+
+    http_status = reply[
+        "http_status"
+    ]
+
+    response = reply[
+        "response"
+    ]
+
+    if not isinstance(response, dict):
+
+        return {
+
+            "status":
+                "ACK_UNKNOWN",
+
+            "order_id":
+                None,
+
+            "reason":
+                "UNRECOGNIZED_RESPONSE",
+        }
+
+    data = unit_12_response_data(
+        response
+    )
+
+    order_id = data.get(
+        "orderId"
+    )
+
+    code = response.get(
+        "code"
+    )
+
+    success = (
+
+        response.get("success") is True
+
+        or str(code) in (
+            "0", "00000", "200"
+        )
+    )
+
+    if (
+
+        200 <= http_status < 300
+
+        and success
+
+        and order_id
+    ):
+
+        return {
+
+            "status":
+                "ACKNOWLEDGED",
+
+            "order_id":
+                str(order_id),
+
+            "reason":
+                "EXCHANGE_ORDER_ACKNOWLEDGED",
+        }
+
+    # A server failure or rate limit may
+    # leave the submission outcome uncertain.
+
+    if (
+
+        http_status >= 500
+
+        or http_status in (
+            408, 409, 425, 429
+        )
+
+        or response.get("invalid_json")
+    ):
+
+        return {
+
+            "status":
+                "ACK_UNKNOWN",
+
+            "order_id":
+                order_id,
+
+            "reason":
+                "UNCERTAIN_HTTP_RESPONSE",
+        }
+
+    # Recognize only explicit application
+    # rejection, not an ambiguous response.
+    #
+    # Without a documented WEEX rejection-code
+    # allowlist, retain uncertain cases.
+
+    message = str(
+
+        response.get("msg")
+
+        or response.get("errorMessage")
+
+        or response.get("message")
+
+        or ""
+    )
+
+    return {
+
+        "status":
+            "ACK_UNKNOWN",
+
+        "order_id":
+            order_id,
+
+        "reason":
+
+            "WEEX_RESPONSE_REQUIRES_RECONCILIATION: "
+
+            + message[:200],
+    }
+
+
+# ============================================================
+# 12.14 ACTUAL ORDER SUBMISSION
+#
+# EXACTLY ONE POST FOR A NEWLY
+# RESERVED TRANSACTION.
+#
+# NO BLIND RETRY.
+# ============================================================
+
+def unit_12_submit_reserved(
+    context,
+    transaction
+):
+
+    transaction_id = transaction[
+        "transaction_id"
+    ]
+
+    payload = json.loads(
+
+        transaction[
+            "request_payload"
+        ]
+    )
+
+    path = unit_12_endpoint(
+
+        context,
+
+        "order"
+    )
+
+    try:
+
+        reply = unit_12_signed_request(
+
+            context,
+
+            "POST",
+
+            path,
+
+            body=payload
+        )
+
+        classification = (
+            unit_12_classify_submission(
+                reply
+            )
+        )
+
+    except Exception as exc:
+
+        return unit_12_update_transaction(
+
+            transaction_id,
+
+            status="ACK_UNKNOWN",
+
+            last_error=(
+
+                type(exc).__name__
+
+                + ": "
+
+                + str(exc)[:200]
+            )
+        )
+
+    return unit_12_update_transaction(
+
+        transaction_id,
+
+        status=classification["status"],
+
+        exchange_order_id=classification[
+            "order_id"
+        ],
+
+        exchange_response=reply[
+            "response"
+        ],
+
+        last_error=classification[
+            "reason"
+        ]
+    )
+
+
+# ============================================================
+# 12.15 ORDER HISTORY NORMALIZATION
+#
+# SUPPORT LIST AND NESTED DATA RESPONSES.
+#
+# AN EMPTY HISTORY IS NOT PROOF
+# THAT AN ORDER WAS REJECTED.
+# ============================================================
+
+def unit_12_history_records(
+    payload
+):
+
+    if isinstance(payload, list):
+
+        if not all(
+
+            isinstance(item, dict)
+
+            for item in payload
+        ):
+
+            raise ValueError(
+                "INVALID HISTORY RECORD"
+            )
+
+        return payload
+
+    if isinstance(payload, dict):
+
+        if (
+
+            payload.get("success") is False
+
+            or payload.get("invalid_json")
+        ):
+
+            raise ValueError(
+                "WEEX HISTORY REQUEST FAILED"
+            )
+
+        code = payload.get("code")
+
+        if (
+
+            code is not None
+
+            and str(code) not in (
+                "0", "00000", "200"
+            )
+        ):
+
+            raise ValueError(
+                "WEEX HISTORY RESPONSE ERROR"
+            )
+
+        if (
+
+            payload.get("orderId")
+
+            or payload.get("clientOrderId")
+
+            or payload.get("newClientOrderId")
+        ):
+
+            return [payload]
+
+        for key in (
+
+            "data",
+
+            "orders",
+
+            "orderList",
+
+            "list",
+
+            "rows",
+
+            "records"
+        ):
+
+            if key in payload:
+
+                return unit_12_history_records(
+                    payload[key]
+                )
+
+    raise ValueError(
+        "UNRECOGNIZED ORDER HISTORY"
+    )
+
+
+# ============================================================
+# 12.16 ACTUAL WEEX ORDER HISTORY
+#
+# DYNAMIC SYMBOL.
+# NO HARDCODED BTC.
+# ============================================================
+
+def unit_12_order_history(
+    context,
+    order_symbol
+):
+
+    reply = unit_12_signed_request(
+
+        context,
+
+        "GET",
+
+        unit_12_endpoint(
+
+            context,
+
+            "history"
+        ),
+
+        params={
+
+            "symbol":
+                order_symbol
+        }
+    )
+
+    if not (
+
+        200 <= reply["http_status"] < 300
+    ):
+
+        raise RuntimeError(
+            "ORDER HISTORY HTTP ERROR"
+        )
+
+    return unit_12_history_records(
+
+        reply["response"]
+    )
+
+
+# ============================================================
+# 12.17 EXACT ORDER HISTORY MATCH
+#
+# MATCH PERSISTED CLIENT ID OR
+# PERSISTED EXCHANGE ORDER ID.
+#
+# NEVER MATCH BY SYMBOL ALONE.
+# NEVER MATCH BY QUANTITY ALONE.
+# NEVER ADOPT AN UNRELATED ORDER.
+# ============================================================
+
+def unit_12_find_history_order(
+    transaction,
+    records
+):
+
+    matches = []
+
+    expected_client = transaction[
+        "client_order_id"
+    ]
+
+    expected_order = transaction[
+        "exchange_order_id"
+    ]
+
+    expected_symbol = transaction[
+        "order_symbol"
+    ]
+
+    for record in records:
+
+        symbol = record.get(
+            "symbol"
+        )
+
+        if (
+
+            symbol
+
+            and str(symbol).upper()
+            != expected_symbol
+        ):
+
+            continue
+
+        client_id = (
+
+            record.get("clientOrderId")
+
+            or record.get("newClientOrderId")
+
+            or record.get("clientOid")
+        )
+
+        order_id = record.get(
+            "orderId"
+        )
+
+        client_match = (
+
+            client_id is not None
+
+            and str(client_id)
+            == expected_client
+        )
+
+        order_match = (
+
+            expected_order is not None
+
+            and order_id is not None
+
+            and str(order_id)
+            == str(expected_order)
+        )
+
+        if not (
+            client_match or order_match
+        ):
+
+            continue
+
+        if (
+
+            client_id is not None
+
+            and str(client_id)
+            != expected_client
+        ):
+
+            continue
+
+        if (
+
+            expected_order is not None
+
+            and order_id is not None
+
+            and str(order_id)
+            != str(expected_order)
+        ):
+
+            continue
+
+        matches.append(record)
+
+    if not matches:
+
+        return None
+
+    # Prefer the largest cumulative executed
+    # quantity when multiple snapshots exist.
+
+    def sort_key(record):
+
+        quantity = (
+            unit_12_history_quantity(record)
+        )
+
+        status = str(
+
+            record.get("status")
+
+            or record.get("orderStatus")
+
+            or ""
+        ).upper()
+
+        terminal = status in (
+
+            "FILLED",
+
+            "CANCELED",
+
+            "CANCELLED",
+
+            "REJECTED",
+
+            "EXPIRED"
+        )
+
+        return (
+
+            quantity
+            if quantity is not None
+            else Decimal("0"),
+
+            terminal
+        )
+
+    return max(
+        matches,
+        key=sort_key
+    )
+
+
+# ============================================================
+# 12.18 ACTUAL EXECUTED QUANTITY
+#
+# NEVER SUBSTITUTE REQUESTED QUANTITY
+# FOR EXECUTED QUANTITY.
+# ============================================================
+
+def unit_12_history_quantity(
+    record
+):
+
+    for key in (
+
+        "executedQty",
+
+        "filledQty",
+
+        "filledSize",
+
+        "executedQuantity"
+    ):
+
+        value = record.get(key)
+
+        if value is not None:
+
+            return unit_12_decimal(
+
+                value,
+
+                "ACTUAL FILLED QUANTITY",
+
+                allow_zero=True
+            )
+
+    return None
+
+
+# ============================================================
+# 12.19 ACTUAL AVERAGE FILL PRICE
+#
+# NEVER SUBSTITUTE MARK PRICE.
+# NEVER SUBSTITUTE REQUEST PRICE.
+# ============================================================
+
+def unit_12_history_fill_price(
+    record
+):
+
+    for key in (
+
+        "avgPrice",
+
+        "averagePrice",
+
+        "avgFillPrice",
+
+        "averageFillPrice"
+    ):
+
+        value = record.get(key)
+
+        if value is None:
+
+            continue
+
+        price = unit_12_decimal(
+
+            value,
+
+            "ACTUAL FILL PRICE",
+
+            allow_zero=True
+        )
+
+        if price > 0:
+
+            return price
+
+    return None
+
+
+# ============================================================
+# 12.20 HISTORY STATE CLASSIFICATION
+# ============================================================
+
+def unit_12_history_status(
+    record,
+    quantity
+):
+
+    raw_status = str(
+
+        record.get("status")
+
+        or record.get("orderStatus")
+
+        or ""
+
+    ).strip().upper()
+
+    if raw_status == "FILLED":
+
+        return "FILLED"
+
+    if raw_status in (
+
+        "CANCELED",
+
+        "CANCELLED"
+    ):
+
+        return "CANCELED"
+
+    if raw_status == "REJECTED":
+
+        return "REJECTED"
+
+    if raw_status == "EXPIRED":
+
+        return "EXPIRED"
+
+    if quantity is not None and quantity > 0:
+
+        return "PARTIALLY_FILLED"
+
+    if raw_status in (
+
+        "NEW",
+
+        "OPEN",
+
+        "PENDING",
+
+        "ACCEPTED"
+    ):
+
+        return "ACKNOWLEDGED"
+
+    return "ACK_UNKNOWN"
+
+
+# ============================================================
+# 12.21 INDEPENDENT TRANSACTION RECONCILIATION
+#
+# RUN EVEN WHEN BOT_MODE = PAUSE.
+#
+# NO AUTOMATIC ORDER RESUBMISSION.
+# ============================================================
+
+def unit_12_reconcile_transaction(
+    context,
+    transaction,
+    records=None
+):
+
+    transaction_id = transaction[
+        "transaction_id"
+    ]
+
+    if transaction["account_id"] != context[
+        "account_id"
+    ]:
+
+        raise ValueError(
+            "RECONCILIATION ACCOUNT CONFLICT"
+        )
+
+    try:
+
+        if records is None:
+
+            records = unit_12_order_history(
+
+                context,
+
+                transaction["order_symbol"]
+            )
+
+        record = unit_12_find_history_order(
+
+            transaction,
+
+            records
+        )
+
+        if record is None:
+
+            return unit_12_update_transaction(
+
+                transaction_id,
+
+                status=(
+
+                    "ACK_UNKNOWN"
+
+                    if transaction["status"]
+                    == "SUBMITTING"
+
+                    else transaction["status"]
+                ),
+
+                last_error=(
+                    "ORDER_NOT_YET_VISIBLE_IN_HISTORY"
+                )
+            )
+
+        quantity = (
+            unit_12_history_quantity(record)
+        )
+
+        price = (
+            unit_12_history_fill_price(record)
+        )
+
+        status = unit_12_history_status(
+
+            record,
+
+            quantity
+        )
+
+        # Terminal history without complete
+        # execution accounting is not enough
+        # to release the transaction.
+
+        if status in UNIT_12_TERMINAL_STATES:
+
+            if quantity is None:
+
+                status = "ACK_UNKNOWN"
+
+            elif status == "FILLED" and quantity == 0:
+
+                status = "ACK_UNKNOWN"
+
+            elif quantity > 0 and price is None:
+
+                status = "PARTIALLY_FILLED"
+
+        return unit_12_update_transaction(
+
+            transaction_id,
+
+            status=status,
+
+            exchange_order_id=record.get(
+                "orderId"
+            ),
+
+            confirmed_quantity=quantity,
+
+            average_fill_price=price,
+
+            exchange_response=record,
+
+            last_error=None
+        )
+
+    except Exception as exc:
+
+        return unit_12_update_transaction(
+
+            transaction_id,
+
+            status=(
+
+                "ACK_UNKNOWN"
+
+                if transaction["status"]
+                == "SUBMITTING"
+
+                else transaction["status"]
+            ),
+
+            last_error=(
+
+                "RECONCILIATION_ERROR: "
+
+                + str(exc)[:200]
+            )
+        )
+
+
+# ============================================================
+# 12.22 ACCOUNT-WIDE PENDING RECONCILIATION
+#
+# ONE HISTORY REQUEST PER PENDING SYMBOL
+# DURING EACH RECONCILIATION PASS.
+# ============================================================
+
+def unit_12_reconcile_pending(
+    context
+):
+
+    pending = unit_12_pending_transactions(
+
+        context["account_id"]
+    )
+
+    histories = {}
+
+    errors = {}
+
+    results = []
+
+    for transaction in pending:
+
+        symbol = transaction[
+            "order_symbol"
+        ]
+
+        if (
+
+            symbol not in histories
+
+            and symbol not in errors
+        ):
+
+            try:
+
+                histories[symbol] = (
+                    unit_12_order_history(
+
+                        context,
+
+                        symbol
+                    )
+                )
+
+            except Exception as exc:
+
+                errors[symbol] = str(exc)
+
+        if symbol in errors:
+
+            result = (
+                unit_12_update_transaction(
+
+                    transaction[
+                        "transaction_id"
+                    ],
+
+                    status=(
+
+                        "ACK_UNKNOWN"
+
+                        if transaction["status"]
+                        == "SUBMITTING"
+
+                        else transaction["status"]
+                    ),
+
+                    last_error=errors[symbol]
+                )
+            )
+
+        else:
+
+            result = (
+                unit_12_reconcile_transaction(
+
+                    context,
+
+                    transaction,
+
+                    histories[symbol]
+                )
+            )
+
+        results.append(result)
+
+    return {
+
+        "transactions":
+            results,
+
+        "history_errors":
+            errors,
+
+        "reconciled_count":
+            len(results),
+
+        "pending_entry_count":
+
+            unit_12_pending_entry_count(
+
+                context["account_id"]
+            ),
+    }
+
+
+# ============================================================
+# 12.23 ACTUAL E0 FILL HANDOVER
+#
+# EACH E0 HAS AN INDEPENDENT LOT ID.
+#
+# USE CUMULATIVE CONFIRMED FILL.
+#
+# UNIT 13 MUST UPSERT BY LOT ID,
+# NOT CREATE A NEW LOT EVERY SCAN.
+# ============================================================
+
+def unit_12_fill_handover(
+    transaction
+):
+
+    if not transaction:
+
+        return None
+
+    quantity = unit_12_decimal(
+
+        transaction["confirmed_quantity"],
+
+        allow_zero=True
+    )
+
+    price = transaction[
+        "average_fill_price"
+    ]
+
+    if quantity <= 0 or price is None:
+
+        return None
+
+    handover = json.loads(
+
+        transaction[
+            "submission_handover"
+        ]
+    )
+
+    lot_id = (
+
+        "E0-"
+
+        + transaction[
+            "transaction_id"
+        ]
+    )
+
+    return {
+
+        "lot_id":
+            lot_id,
+
+        "cycle_id":
+            lot_id,
+
+        "transaction_id":
+
+            transaction[
+                "transaction_id"
+            ],
+
+        "account_id":
+
+            transaction[
+                "account_id"
+            ],
+
+        "execution_environment":
+
+            transaction[
+                "execution_environment"
+            ],
+
+        "market_symbol":
+
+            transaction[
+                "market_symbol"
+            ],
+
+        "order_symbol":
+
+            transaction[
+                "order_symbol"
+            ],
+
+        "symbol":
+
+            transaction[
+                "order_symbol"
+            ],
+
+        "direction":
+
+            transaction[
+                "direction"
+            ],
+
+        "side":
+
+            transaction[
+                "direction"
+            ],
+
+        "active_mode":
+
+            transaction[
+                "active_mode"
+            ],
+
+        "entry_type":
+            "E0",
+
+        "position_type":
+            "E0",
+
+        "client_order_id":
+
+            transaction[
+                "client_order_id"
+            ],
+
+        "exchange_order_id":
+
+            transaction[
+                "exchange_order_id"
+            ],
+
+        "requested_quantity":
+
+            transaction[
+                "requested_quantity"
+            ],
+
+        "confirmed_quantity":
+            unit_12_exact(quantity),
+
+        "cumulative_filled_quantity":
+            unit_12_exact(quantity),
+
+        "original_quantity":
+            unit_12_exact(quantity),
+
+        "entry_price":
+            str(price),
+
+        "average_fill_price":
+            str(price),
+
+        "selected_leverage":
+
+            transaction[
+                "selected_leverage"
+            ],
+
+        "requested_entry_margin_usdt":
+
+            transaction[
+                "requested_margin"
+            ],
+
+        "position_sizing":
+
+            handover.get(
+                "position_sizing"
+            ),
+
+        "backup_policy":
+
+            handover.get(
+                "backup_policy"
+            ),
+
+        "fill_status":
+
+            transaction[
+                "status"
+            ],
+
+        "entry_order_terminal":
+
+            transaction["status"]
+            in UNIT_12_TERMINAL_STATES,
+
+        "fill_confirmed":
+            True,
+
+        "independent_position":
+            True,
+
+        "independent_tp1_tp2_tp3":
+            True,
+
+        "management_registration_mode":
+            "IDEMPOTENT_CUMULATIVE_UPSERT",
+
+        "confirmed_at":
+
+            transaction[
+                "confirmed_at"
+            ],
+
+        "updated_at":
+
+            transaction[
+                "updated_at"
+            ],
+
+        "source":
+            "UNIT_12_ACTUAL_EXCHANGE_FILL",
+    }
+
+
+# ============================================================
+# 12.24 PERSISTENT CONFIRMED FILL ACCESS
+#
+# AVAILABLE AFTER RESTART.
+#
+# NO ONE-TIME IN-MEMORY HANDOVER.
+#
+# HISTORICAL FILLS ARE ACCOUNTING RECORDS,
+# NOT PROOF OF CURRENT OPEN POSITIONS.
+# ============================================================
+
+def unit_12_confirmed_fill_handovers(
+    account_id
+):
+
+    db = unit_12_db()
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT *
+
+            FROM unit12_transactions
+
+            WHERE account_id = ?
+
+            AND average_fill_price IS NOT NULL
+
+            ORDER BY created_at
+            """,
+
+            (account_id,)
+        ).fetchall()
+
+    finally:
+
+        db.close()
+
+    handovers = []
+
+    for row in rows:
+
+        handover = unit_12_fill_handover(
+            dict(row)
+        )
+
+        if handover is not None:
+
+            handovers.append(handover)
+
+    return handovers
+
+
+# ============================================================
+# 12.25 UNIT 12 BASE RESULT
+#
+# MANAGEMENT HANDOVER REMAINS AVAILABLE
+# REGARDLESS OF NEW ENTRY STATUS.
+# ============================================================
+
+def unit_12_base_result(
+    unit_11_result=None
+):
+
+    upstream = unit_11_result or {}
+
+    return {
+
+        "unit_12_version":
+            UNIT_12_VERSION,
+
+        "status":
+            "IDLE",
+
+        "reason":
+            "NONE",
+
+        "skip_reason":
+            "NONE",
+
+        "bot_mode":
+            None,
+
+        "active_mode":
+
+            upstream.get(
+                "active_mode"
+            ),
+
+        "direction":
+
+            upstream.get(
+                "direction"
+            ),
+
+        "market_symbol":
+
+            upstream.get(
+                "market_symbol"
+            ),
+
+        "order_symbol":
+
+            upstream.get(
+                "order_symbol"
+            ),
+
+        "execution_environment":
+
+            upstream.get(
+                "execution_environment"
+            ),
+
+        "account_id":
+
+            upstream.get(
+                "account_id"
+            ),
+
+        "entry_eligible":
+            False,
+
+        "payload_ready":
+
+            upstream.get(
+                "payload_ready",
+                False
+            ),
+
+        "submission_attempted":
+            False,
+
+        "demo_submission_attempted":
+            False,
+
+        "real_submission_attempted":
+            False,
+
+        "demo_submission_completed":
+            False,
+
+        "real_submission_completed":
+            False,
+
+        "order_acknowledged":
+            False,
+
+        "order_fill_confirmed":
+            False,
+
+        "exchange_write":
+            False,
+
+        "order_id":
+            None,
+
+        "client_order_id":
+            None,
+
+        "transaction_id":
+            None,
+
+        "transaction":
+            None,
+
+        "requested_quantity":
+            None,
+
+        "confirmed_quantity":
+            "0",
+
+        "average_fill_price":
+            None,
+
+        "request_payload":
+            None,
+
+        "request_path":
+            None,
+
+        "weex_response":
+            None,
+
+        "pending_entry_count":
+            None,
+
+        "reconciliation":
+            None,
+
+        "confirmed_fill_handovers":
+            [],
+
+        "entry_fill_handover":
+            None,
+
+        "management_handover":
+
+            upstream.get(
+                "management_handover"
+            ),
+
+        "position_management_allowed":
+            True,
+
+        "leverage_mutation":
+            False,
+    }
+
+
+# ============================================================
+# 12.26 APPLY ACTUAL TRANSACTION RESULT
+# ============================================================
+
+def unit_12_apply_transaction(
+    result,
+    transaction
+):
+
+    if not transaction:
+
+        return result
+
+    environment = transaction[
+        "execution_environment"
+    ]
+
+    order_id = transaction[
+        "exchange_order_id"
+    ]
+
+    fill = unit_12_fill_handover(
+        transaction
+    )
+
+    result.update({
+
+        "status":
+
+            transaction["status"],
+
+        "reason":
+
+            transaction.get("last_error")
+
+            or transaction["status"],
+
+        "transaction":
+            transaction,
+
+        "transaction_id":
+
+            transaction[
+                "transaction_id"
+            ],
+
+        "client_order_id":
+
+            transaction[
+                "client_order_id"
+            ],
+
+        "order_id":
+            order_id,
+
+        "order_acknowledged":
+            bool(order_id),
+
+        "requested_quantity":
+
+            transaction[
+                "requested_quantity"
+            ],
+
+        "confirmed_quantity":
+
+            transaction[
+                "confirmed_quantity"
+            ],
+
+        "average_fill_price":
+
+            transaction[
+                "average_fill_price"
+            ],
+
+        "order_fill_confirmed":
+            fill is not None,
+
+        "entry_fill_handover":
+            fill,
+
+        "demo_submission_completed": (
+
+            environment == "DEMO"
+
+            and bool(order_id)
+        ),
+
+        "real_submission_completed": (
+
+            environment == "CASH"
+
+            and bool(order_id)
+        ),
+
+        "request_payload":
+
+            json.loads(
+
+                transaction[
+                    "request_payload"
+                ]
+            ),
+
+        "weex_response": (
+
+            json.loads(
+
+                transaction[
+                    "exchange_response"
+                ]
+            )
+
+            if transaction[
+                "exchange_response"
+            ]
+
+            else None
+        ),
+    })
+
+    return result
+
+
+# ============================================================
+# 12.27 FINAL NEW-ENTRY POSITION CHECK
+#
+# NO REPEATED BALANCE CHECK.
+# NO REPEATED SIZING CHECK.
+#
+# ONLY PREVENT ANOTHER E0 WHEN THE
+# ACCOUNT ALREADY HAS AN OPEN POSITION.
+#
+# THIS DOES NOT APPLY TO UNIT 13 OR 14.
+# ============================================================
+
+def unit_12_current_positions(
+    context
+):
+
+    snapshot = unit_8_account_positions(
+        context
+    )
+
+    if snapshot.get(
+        "positions_received"
+    ) is not True:
+
+        raise RuntimeError(
+            "CURRENT POSITION STATE UNAVAILABLE"
+        )
+
+    return snapshot
+
+
+# ============================================================
+# 12.28 MAIN UNIT 12 EXECUTION CONTROLLER
+#
+# FIRST: RECONCILE EXISTING ORDERS.
+#
+# SECOND: HANDLE NEW AUTOMATED E0.
+#
+# THIRD: RETURN ACTUAL FILL HANDOVER.
+#
+# BOT_MODE NEVER STOPS RECONCILIATION.
+# ============================================================
+
+def fresh_reconstruction_unit_12(
+    config,
+    unit_11_result=None
+):
+
+    result = unit_12_base_result(
+        unit_11_result
+    )
+
+    with UNIT_12_LOCK:
+
+        try:
+
+            context = (
+                unit_12_account_context(
+                    config
+                )
+            )
+
+            account_id = context[
+                "account_id"
+            ]
+
+            environment = context[
+                "execution_environment"
+            ]
+
+            result["account_id"] = (
+                account_id
+            )
+
+            result[
+                "execution_environment"
+            ] = environment
+
+            # ------------------------------------------------
+            # RECONCILE EXISTING ORDERS FIRST.
+            # INDEPENDENT OF BOT_MODE.
+            # ------------------------------------------------
+
+            reconciliation = (
+                unit_12_reconcile_pending(
+                    context
+                )
+            )
+
+            result["reconciliation"] = (
+                reconciliation
+            )
+
+            result["pending_entry_count"] = (
+                reconciliation[
+                    "pending_entry_count"
+                ]
+            )
+
+            result[
+                "confirmed_fill_handovers"
+            ] = (
+
+                unit_12_confirmed_fill_handovers(
+                    account_id
+                )
+            )
+
+            # ------------------------------------------------
+            # BOT_MODE APPLIES TO NEW E0 ONLY.
+            # ------------------------------------------------
+
+            mode = unit_12_bot_mode(
+                config
+            )
+
+            result["bot_mode"] = mode
+
+            if mode != "RUN":
+
+                result["reason"] = (
+
+                    "NEW_ENTRIES_PAUSED"
+
+                    if mode == "PAUSE"
+
+                    else "BOT_MODE_INVALID"
+                )
+
+                result["skip_reason"] = (
+                    result["reason"]
+                )
+
+                return result
+
+            # ------------------------------------------------
+            # ORDINARY NO-SIGNAL CONDITION.
+            # ------------------------------------------------
+
+            if not isinstance(
+                unit_11_result,
+                dict
+            ):
+
+                result["reason"] = (
+                    "NO_NEW_ENTRY_PAYLOAD"
+                )
+
+                return result
+
+            if unit_11_result.get(
+                "payload_ready"
+            ) is not True:
+
+                result["reason"] = (
+
+                    unit_11_result.get(
+                        "reason"
+                    )
+
+                    or "NO_NEW_ENTRY_PAYLOAD"
+                )
+
+                result["skip_reason"] = (
+                    result["reason"]
+                )
+
+                return result
+
+            # ------------------------------------------------
+            # CASH ENDPOINTS REQUIRE CONFIRMATION
+            # BEFORE REAL FUNDS ARE EXPOSED.
+            #
+            # DEMO EXECUTION IS UNAFFECTED.
+            # ------------------------------------------------
+
+            if environment == "CASH":
+
+                result["reason"] = (
+                    "CASH_ENDPOINT_COMPATIBILITY_UNCONFIRMED"
+                )
+
+                result["skip_reason"] = (
+                    result["reason"]
+                )
+
+                return result
+
+            # ------------------------------------------------
+            # EXISTING UNCERTAIN E0.
+            #
+            # DO NOT CREATE ANOTHER E0.
+            # EXISTING POSITION MANAGEMENT CONTINUES.
+            # ------------------------------------------------
+
+            if result["pending_entry_count"] > 0:
+
+                result["reason"] = (
+                    "EXISTING_PENDING_E0"
+                )
+
+                result["skip_reason"] = (
+                    result["reason"]
+                )
+
+                return result
+
+            # ------------------------------------------------
+            # RECEIVE EXACT UNIT 11 PAYLOAD.
+            # ------------------------------------------------
+
+            submission = (
+                unit_12_extract_submission(
+
+                    unit_11_result,
+
+                    context
+                )
+            )
+
+            handover = submission[
+                "handover"
+            ]
+
+            if unit_12_signal_expired(
+                handover
+            ):
+
+                result["reason"] = (
+                    "ENTRY_SIGNAL_EXPIRED"
+                )
+
+                result["skip_reason"] = (
+                    result["reason"]
+                )
+
+                return result
+
+            # ------------------------------------------------
+            # CURRENT ACCOUNT POSITION STATE.
+            #
+            # NO NEW E0 WHILE AN EXISTING
+            # POSITION IS PRESENT.
+            # ------------------------------------------------
+
+            positions = (
+                unit_12_current_positions(
+                    context
+                )
+            )
+
+            if positions.get(
+                "open_position_count",
+                0
+            ) > 0:
+
+                result["reason"] = (
+                    "EXISTING_ACCOUNT_POSITION"
+                )
+
+                result["skip_reason"] = (
+                    result["reason"]
+                )
+
+                return result
+
+            # ------------------------------------------------
+            # FINAL BOT_MODE CHECK.
+            # ------------------------------------------------
+
+            if unit_12_bot_mode(config) != "RUN":
+
+                result["reason"] = (
+                    "NEW_ENTRIES_PAUSED"
+                )
+
+                return result
+
+            # ------------------------------------------------
+            # PERSIST E0 TRANSACTION BEFORE POST.
+            # ------------------------------------------------
+
+            reservation = (
+                unit_12_reserve_transaction(
+
+                    context,
+
+                    submission
+                )
+            )
+
+            transaction = reservation[
+                "transaction"
+            ]
+
+            if not reservation["reserved"]:
+
+                result["reason"] = (
+                    reservation["reason"]
+                )
+
+                result["skip_reason"] = (
+                    reservation["reason"]
+                )
+
+                result["transaction"] = (
+                    transaction
+                )
+
+                return result
+
+            # ------------------------------------------------
+            # ACTUAL WEEX ORDER SUBMISSION.
+            # ------------------------------------------------
+
+            result["entry_eligible"] = True
+
+            result["submission_attempted"] = True
+
+            result[
+                "demo_submission_attempted"
+            ] = environment == "DEMO"
+
+            result[
+                "real_submission_attempted"
+            ] = environment == "CASH"
+
+            result["request_path"] = (
+                unit_12_endpoint(
+
+                    context,
+
+                    "order"
+                )
+            )
+
+            transaction = (
+                unit_12_submit_reserved(
+
+                    context,
+
+                    transaction
+                )
+            )
+
+            # ------------------------------------------------
+            # IMMEDIATE HISTORY RECONCILIATION.
+            #
+            # NO WAITING LOOP.
+            # NO SLEEP BLOCKING MANAGEMENT.
+            #
+            # SUBSEQUENT SCANS CONTINUE RECONCILIATION.
+            # ------------------------------------------------
+
+            if transaction["status"] in (
+                UNIT_12_PENDING_STATES
+            ):
+
+                transaction = (
+                    unit_12_reconcile_transaction(
+
+                        context,
+
+                        transaction
+                    )
+                )
+
+            result = unit_12_apply_transaction(
+
+                result,
+
+                transaction
+            )
+
+            result["exchange_write"] = bool(
+
+                transaction[
+                    "exchange_order_id"
+                ]
+
+                or result[
+                    "order_fill_confirmed"
+                ]
+            )
+
+            result["pending_entry_count"] = (
+                unit_12_pending_entry_count(
+                    account_id
+                )
+            )
+
+            result[
+                "confirmed_fill_handovers"
+            ] = (
+
+                unit_12_confirmed_fill_handovers(
+                    account_id
+                )
+            )
+
+            return result
+
+        except Exception as exc:
+
+            result["status"] = "ERROR"
+
+            result["reason"] = (
+
+                type(exc).__name__
+
+                + ": "
+
+                + str(exc)[:250]
+            )
+
+            result["skip_reason"] = (
+                result["reason"]
+            )
+
+            return result
+
+
+# ============================================================
+# 12.29 OPTIONAL UNIT 12 REPORT
+#
+# NO CREDENTIAL EXPOSURE.
+# NO REPEATED TELEGRAM MESSAGES.
+# ============================================================
+
+def unit_12_report(result):
+
+    log("=" * 72)
+
+    log(
+        "UNIT 12 V6 EXECUTION ACCOUNTING"
+    )
+
+    fields = (
+
+        ("BOT MODE", "bot_mode"),
+
+        ("ENVIRONMENT", "execution_environment"),
+
+        ("MARKET SYMBOL", "market_symbol"),
+
+        ("ORDER SYMBOL", "order_symbol"),
+
+        ("DIRECTION", "direction"),
+
+        ("ACTIVE MODE", "active_mode"),
+
+        ("STATUS", "status"),
+
+        ("REASON", "reason"),
+
+        ("CLIENT ORDER ID", "client_order_id"),
+
+        ("EXCHANGE ORDER ID", "order_id"),
+
+        ("TRANSACTION ID", "transaction_id"),
+
+        ("REQUESTED QUANTITY", "requested_quantity"),
+
+        ("CONFIRMED QUANTITY", "confirmed_quantity"),
+
+        ("AVERAGE FILL PRICE", "average_fill_price"),
+
+        ("ORDER ACKNOWLEDGED", "order_acknowledged"),
+
+        ("FILL CONFIRMED", "order_fill_confirmed"),
+
+        ("PENDING ENTRIES", "pending_entry_count"),
+
+        ("SUBMISSION ATTEMPTED", "submission_attempted"),
+
+        ("EXCHANGE WRITE", "exchange_write"),
+
+        (
+
+            "POSITION MANAGEMENT ALLOWED",
+
+            "position_management_allowed"
+        ),
+    )
+
+    for label, key in fields:
+
+        log(
+
+            "UNIT 12 "
+
+            + label
+
+            + " = "
+
+            + str(result.get(key))
+        )
+
+    log(
+        "UNIT 12 QUANTITY RECALCULATED = FALSE"
+    )
+
+    log(
+        "UNIT 12 LEVERAGE MUTATION = NONE"
+    )
+
+    log("=" * 72)
+
+
+# ============================================================
+# 12.30 CONTINUOUS SCAN ADAPTER
+#
+# CALL EVERY SCAN.
+#
+# CALL EVEN WITHOUT A UNIT 11 PAYLOAD.
+#
+# CALL EVEN WHEN BOT_MODE = PAUSE.
+# ============================================================
+
+def fresh_unit_12_hybrid_adapter(
+    execution_config,
+    unit_11_result=None,
+    report=False
+):
+
+    global UNIT_12_LAST_RESULT
+
+    result = fresh_reconstruction_unit_12(
+
+        execution_config,
+
+        unit_11_result
+    )
+
+    UNIT_12_LAST_RESULT = result
+
+    if report:
+
+        unit_12_report(result)
+
+    return result
+
+
+# ============================================================
+# 12.31 INDEPENDENT MANAGEMENT ACCESSOR
+#
+# UNIT 13 AND UNIT 14 MAY ACCESS
+# CONFIRMED ENTRY ACCOUNTING WITHOUT
+# REQUIRING A NEW ENTRY SIGNAL.
+# ============================================================
+
+def unit_12_management_handover(
+    config
+):
+
+    context = unit_12_account_context(
+        config
+    )
+
+    return {
+
+        "account_id":
+
+            context[
+                "account_id"
+            ],
+
+        "execution_environment":
+
+            context[
+                "execution_environment"
+            ],
+
+        "confirmed_fill_handovers":
+
+            unit_12_confirmed_fill_handovers(
+
+                context["account_id"]
+            ),
+
+        "pending_entry_count":
+
+            unit_12_pending_entry_count(
+
+                context["account_id"]
+            ),
+
+        "position_management_allowed":
+            True,
+    }
+
+
+# ============================================================
+# 12.32 OPTIONAL PURE FUNCTION TESTS
+#
+# NO API CONNECTION.
+# NO ORDER SUBMISSION.
+# NO DATABASE MUTATION.
+# NO MANDATORY STARTUP TEST.
+# ============================================================
+
+def unit_12_local_test():
+
+    tests = {}
+
+    acknowledged = (
+        unit_12_classify_submission({
+
+            "http_status": 200,
+
+            "response": {
+
+                "success": True,
+
+                "orderId": "TEST123",
+            }
+        })
+    )
+
+    tests["ACKNOWLEDGEMENT"] = (
+
+        acknowledged["status"]
+        == "ACKNOWLEDGED"
+    )
+
+    uncertain = (
+        unit_12_classify_submission({
+
+            "http_status": 503,
+
+            "response": {},
+        })
+    )
+
+    tests["UNCERTAIN_SERVER_RESPONSE"] = (
+
+        uncertain["status"]
+        == "ACK_UNKNOWN"
+    )
+
+    record = {
+
+        "symbol": "NEARSUSDT",
+
+        "orderId": "TEST123",
+
+        "clientOrderId": "TESTCLIENT123",
+
+        "status": "FILLED",
+
+        "executedQty": "6.5",
+
+        "avgPrice": "3.245",
+    }
+
+    quantity = unit_12_history_quantity(
+        record
+    )
+
+    price = unit_12_history_fill_price(
+        record
+    )
+
+    tests["FRACTIONAL_FILL"] = (
+
+        quantity == Decimal("6.5")
+    )
+
+    tests["ACTUAL_AVERAGE_PRICE"] = (
+
+        price == Decimal("3.245")
+    )
+
+    tests["FILLED_STATUS"] = (
+
+        unit_12_history_status(
+
+            record,
+
+            quantity
+
+        ) == "FILLED"
+    )
+
+    tests["REQUESTED_NOT_ACTUAL_FILL"] = (
+
+        unit_12_history_quantity({
+
+            "quantity": "12"
+
+        }) is None
+    )
+
+    tests["MARK_NOT_ACTUAL_FILL_PRICE"] = (
+
+        unit_12_history_fill_price({
+
+            "markPrice": "3.250"
+
+        }) is None
+    )
+
+    transaction = {
+
+        "client_order_id":
+            "TESTCLIENT123",
+
+        "exchange_order_id":
+            "TEST123",
+
+        "order_symbol":
+            "NEARSUSDT",
+    }
+
+    matched = unit_12_find_history_order(
+
+        transaction,
+
+        [record]
+    )
+
+    tests["EXACT_ORDER_MATCH"] = (
+
+        matched == record
+    )
+
+    unrelated = {
+
+        **record,
+
+        "clientOrderId":
+            "UNRELATED",
+
+        "orderId":
+            "UNRELATED",
+    }
+
+    tests["UNRELATED_ORDER_IGNORED"] = (
+
+        unit_12_find_history_order(
+
+            transaction,
+
+            [unrelated]
+
+        ) is None
+    )
+
+    tests["EMPTY_HISTORY"] = (
+
+        unit_12_history_records({
+
+            "data": []
+
+        }) == []
+    )
+
+    return {
+
+        "tests":
+            tests,
+
+        "passed":
+
+            sum(
+
+                bool(value)
+
+                for value in tests.values()
+            ),
+
+        "total":
+            len(tests),
+
+        "all_pass":
+            all(tests.values()),
+
+        "network_used":
+            False,
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# END COMPLETE UNIT 12 V6 REPLACEMENT
+#
+# DYNAMIC WEEX EXECUTION ENVIRONMENT.
+# DYNAMIC MARKET AND ORDER SYMBOL.
+#
+# ORIGINAL WEEX SIGNED COMMUNICATION.
+# ORIGINAL SIX-FIELD ORDER PAYLOAD.
+#
+# PERSISTENT E0 TRANSACTION ACCOUNTING.
+# CLIENT ID PERSISTENCE BEFORE POST.
+# SIGNAL IDENTITY PERSISTENCE.
+# ACK_UNKNOWN RECONCILIATION.
+# PARTIAL FILL ACCOUNTING.
+# ACTUAL AVERAGE ENTRY PRICE.
+#
+# INDEPENDENT E0 LOT ID.
+# PERSISTENT UNIT 13 / UNIT 14 HANDOVER.
+#
+# NO HARDCODED PRODUCTION SYMBOL.
+# NO REPEATED SIZING.
+# NO REPEATED MARGIN ACCEPTANCE.
+# NO LEVERAGE MUTATION.
+# NO MANDATORY VERSION CHECK.
+# NO MANDATORY STARTUP VALIDATION.
+# NO AUTOMATIC POST RETRY.
+#
+# UNIT 13 STARTS AT ZERO INDENTATION.
+# ============================================================
+
+
