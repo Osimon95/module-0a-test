@@ -45929,6 +45929,58 @@ def unit_13_inherited_position_identity(
         raw.get("separatedOpenOrderId"),
         flush=True
     )
+        if opened_at:
+
+        try:
+
+            import time
+
+            start_ms = max(
+                0,
+                int(opened_at) - 600000
+            )
+
+            end_ms = min(
+                int(time.time() * 1000),
+                int(opened_at) + 600000
+            )
+
+            history = unit_13_v4_history(
+                symbol,
+                context,
+                page=0,
+                start_ms=start_ms,
+                end_ms=end_ms,
+                limit=100
+            )
+
+            print(
+                "UNIT 13 HISTORY POSITION ID =",
+                position_id,
+                flush=True
+            )
+
+            print(
+                "UNIT 13 HISTORY RECORD COUNT =",
+                len(history),
+                flush=True
+            )
+
+            for record in history:
+
+            print(
+                    "UNIT 13 HISTORY ORDER DETAILS =",
+                    record,
+                    flush=True
+                )
+
+        except Exception as exc:
+
+            print(
+                "UNIT 13 HISTORY DISCOVERY ERROR =",
+                str(exc),
+                flush=True
+            )
     if not position_id and not opened_at:
 
         raise ValueError(
