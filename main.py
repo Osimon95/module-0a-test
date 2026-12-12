@@ -77836,3 +77836,4014 @@ def dpc_part1_local_test():
 #
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# COMPLETE WEEX MANUAL DEMO CONTROLLER V4
+# PART 2 OF 3
+#
+# DIRECT DEMO ORDER EXECUTION
+# PERSISTENT ORDER SUBMISSION
+# INDEPENDENT LONG / SHORT EXECUTION
+# PARTIAL FILL ACCOUNTING
+# ACK_UNKNOWN RECONCILIATION
+# CONFIRMED POSITION HANDOVERS
+#
+# ZERO INDENTATION
+# ============================================================
+
+import uuid
+import hmac
+import base64
+import urllib.request
+import urllib.parse
+import urllib.error
+
+
+DPC_ORDER_ENDPOINT = "/capi/v3/sim/order"
+
+DPC_HISTORY_ENDPOINT = "/capi/v3/sim/order/history"
+
+DPC_REQUEST_TIMEOUT = 15
+
+DPC_HISTORY_PAGE_SIZE = 100
+
+DPC_HISTORY_MAX_PAGES = 10
+
+
+# ============================================================
+# DPC 23
+# DIRECT SIGNED DEMO REQUEST
+#
+# NO LIVE ORDER ENDPOINT.
+# NO AUTOMATED ENTRY QUALIFICATION.
+# ============================================================
+
+def dpc_signed_request(
+    context,
+    method,
+    endpoint,
+    payload=None,
+    params=None
+):
+
+    if context.get(
+        "execution_environment"
+    ) != "DEMO":
+
+        raise RuntimeError(
+            "MANUAL_CONTROLLER_REQUIRES_DEMO"
+        )
+
+    method = method.upper()
+
+    base_url = context[
+        "base_url"
+    ].rstrip("/")
+
+    path = endpoint
+
+    if params:
+
+        path += (
+            "?"
+            + urllib.parse.urlencode(params)
+        )
+
+    body = (
+        dpc_json(payload)
+        if payload is not None
+        else ""
+    )
+
+    timestamp = str(
+        dpc_now_ms()
+    )
+
+    prehash = (
+        timestamp
+        + method
+        + path
+        + body
+    )
+
+    signature = base64.b64encode(
+        hmac.new(
+            context["api_secret"].encode(),
+            prehash.encode(),
+            hashlib.sha256
+        ).digest()
+    ).decode()
+
+    headers = {
+
+        "ACCESS-KEY":
+            context["api_key"],
+
+        "ACCESS-SIGN":
+            signature,
+
+        "ACCESS-TIMESTAMP":
+            timestamp,
+
+        "ACCESS-PASSPHRASE":
+            context["api_passphrase"],
+
+        "Content-Type":
+            "application/json",
+
+        "Accept":
+            "application/json",
+    }
+
+    request = urllib.request.Request(
+        base_url + path,
+        data=(
+            body.encode()
+            if payload is not None
+            else None
+        ),
+        headers=headers,
+        method=method
+    )
+
+    try:
+
+        with urllib.request.urlopen(
+            request,
+            timeout=DPC_REQUEST_TIMEOUT
+        ) as response:
+
+            raw = response.read().decode()
+
+            return {
+
+                "http_status":
+                    response.status,
+
+                "response":
+                    json.loads(raw),
+
+                "transport_error":
+                    False,
+            }
+
+    except urllib.error.HTTPError as exc:
+
+        raw = exc.read().decode(
+            errors="replace"
+        )
+
+        try:
+
+            parsed = json.loads(raw)
+
+        except Exception:
+
+            parsed = {
+                "message": raw
+            }
+
+        return {
+
+            "http_status":
+                exc.code,
+
+            "response":
+                parsed,
+
+            "transport_error":
+                False,
+        }
+
+    except Exception as exc:
+
+        return {
+
+            "http_status":
+                None,
+
+            "response":
+                None,
+
+            "transport_error":
+                True,
+
+            "error":
+                type(exc).__name__,
+        }
+
+
+# ============================================================
+# DPC 24
+# UNIQUE MANUAL CLIENT ORDER ID
+#
+# DISTINCT FROM UNIT 12, 13 AND 14.
+# ============================================================
+
+def dpc_client_order_id(
+    direction,
+    action
+):
+
+    side = (
+        "L"
+        if direction == "LONG"
+        else "S"
+    )
+
+    operation = (
+        "O"
+        if action == "OPEN"
+        else "C"
+    )
+
+    return (
+        "DPC"
+        + side
+        + operation
+        + uuid.uuid4().hex[:22]
+    )
+
+
+# ============================================================
+# DPC 25
+# DIRECT DEMO ORDER PAYLOAD
+#
+# USE THE SAME ORDER FIELD BUILDER
+# AS THE RECONSTRUCTED UNIT 14.
+#
+# NO DUPLICATE EXCHANGE SIDE MAPPING.
+# ============================================================
+
+def dpc_order_payload(
+    order_symbol,
+    direction,
+    action,
+    quantity,
+    client_order_id
+):
+
+    return unit_14_order_payload(
+        order_symbol,
+        direction,
+        action,
+        quantity,
+        client_order_id
+    )
+
+
+# ============================================================
+# DPC 26
+# PERSISTENT ORDER RETRIEVAL
+# ============================================================
+
+def dpc_get_order(client_order_id):
+
+    db = dpc_db()
+
+    try:
+
+        row = db.execute(
+            """
+            SELECT *
+
+            FROM dpc_orders
+
+            WHERE client_order_id = ?
+            """,
+            (client_order_id,)
+        ).fetchone()
+
+        return (
+            dict(row)
+            if row is not None
+            else None
+        )
+
+    finally:
+
+        db.close()
+
+
+def dpc_command_orders(command_key):
+
+    db = dpc_db()
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT *
+
+            FROM dpc_orders
+
+            WHERE command_key = ?
+
+            ORDER BY created_at
+            """,
+            (command_key,)
+        ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# DPC 27
+# PENDING ORDER OUTSTANDING QUANTITY
+# ============================================================
+
+def dpc_order_outstanding(order):
+
+    requested = dpc_decimal(
+        order["requested_quantity"]
+    )
+
+    confirmed = dpc_decimal(
+        order["confirmed_quantity"]
+    )
+
+    return max(
+        Decimal("0"),
+        requested - confirmed
+    )
+
+
+# ============================================================
+# DPC 28
+# PERSISTENT ORDER RESERVATION
+#
+# RECORD CLIENT ORDER ID BEFORE POST.
+#
+# NEVER GENERATE ANOTHER ORDER
+# WHILE THE SAME COMMAND HAS AN
+# UNRESOLVED SUBMISSION.
+# ============================================================
+
+def dpc_reserve_order(
+    command,
+    quantity
+):
+
+    quantity = dpc_decimal(
+        quantity
+    )
+
+    if quantity <= 0:
+
+        return None
+
+    db = dpc_db()
+
+    try:
+
+        db.execute(
+            "BEGIN IMMEDIATE"
+        )
+
+        current = db.execute(
+            """
+            SELECT *
+
+            FROM dpc_commands
+
+            WHERE command_key = ?
+            """,
+            (
+                command["command_key"],
+            )
+        ).fetchone()
+
+        if current is None:
+
+            db.rollback()
+
+            return None
+
+        current = dict(current)
+
+        if current["completed_at"] is not None:
+
+            db.rollback()
+
+            return None
+
+        outstanding = (
+            dpc_outstanding_quantity(
+                current
+            )
+        )
+
+        quantity = min(
+            quantity,
+            outstanding
+        )
+
+        if quantity <= 0:
+
+            db.rollback()
+
+            return None
+
+        pending = db.execute(
+            """
+            SELECT client_order_id
+
+            FROM dpc_orders
+
+            WHERE command_key = ?
+
+            AND status IN (
+
+                'SUBMITTING',
+
+                'ACK_UNKNOWN',
+
+                'ACKNOWLEDGED',
+
+                'PARTIALLY_FILLED'
+
+            )
+
+            LIMIT 1
+            """,
+            (
+                command["command_key"],
+            )
+        ).fetchone()
+
+        if pending is not None:
+
+            db.rollback()
+
+            return None
+
+        client_id = (
+            dpc_client_order_id(
+                current["direction"],
+                current["action"]
+            )
+        )
+
+        payload = dpc_order_payload(
+            current["order_symbol"],
+            current["direction"],
+            current["action"],
+            quantity,
+            client_id
+        )
+
+        now = dpc_now()
+
+        db.execute(
+            """
+            INSERT INTO dpc_orders (
+
+                client_order_id,
+
+                command_key,
+
+                account_id,
+
+                order_symbol,
+
+                direction,
+
+                action,
+
+                requested_quantity,
+
+                request_payload,
+
+                status,
+
+                created_at,
+
+                updated_at
+
+            )
+
+            VALUES (
+
+                ?, ?, ?, ?, ?,
+
+                ?, ?, ?, ?, ?,
+
+                ?
+
+            )
+            """,
+            (
+                client_id,
+
+                current["command_key"],
+
+                current["account_id"],
+
+                current["order_symbol"],
+
+                current["direction"],
+
+                current["action"],
+
+                dpc_amount(quantity),
+
+                dpc_json(payload),
+
+                "SUBMITTING",
+
+                now,
+
+                now
+            )
+        )
+
+        db.execute(
+            """
+            UPDATE dpc_commands
+
+            SET status = 'SUBMITTING',
+
+                updated_at = ?
+
+            WHERE command_key = ?
+            """,
+            (
+                now,
+                current["command_key"]
+            )
+        )
+
+        dpc_event(
+            db,
+            current["command_key"],
+            "ORDER_RESERVED",
+            {
+                "client_order_id":
+                    client_id,
+
+                "quantity":
+                    dpc_amount(quantity),
+            }
+        )
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+    return dpc_get_order(
+        client_id
+    )
+
+
+# ============================================================
+# DPC 29
+# EXCHANGE RESPONSE FIELD EXTRACTION
+# ============================================================
+
+def dpc_first_value(
+    record,
+    *names
+):
+
+    for name in names:
+
+        value = record.get(name)
+
+        if value is not None and value != "":
+
+            return value
+
+    return None
+
+
+def dpc_optional_decimal(value):
+
+    if value is None or value == "":
+
+        return None
+
+    try:
+
+        return dpc_decimal(value)
+
+    except Exception:
+
+        return None
+
+
+def dpc_response_record(response):
+
+    if not isinstance(response, dict):
+
+        return {}
+
+    current = response
+
+    if isinstance(
+        current.get("response"),
+        dict
+    ):
+
+        current = current["response"]
+
+    for name in (
+        "data",
+        "result",
+        "order"
+    ):
+
+        nested = current.get(name)
+
+        if isinstance(nested, dict):
+
+            current = nested
+
+    return current
+
+
+# ============================================================
+# DPC 30
+# NORMALIZE EXCHANGE ORDER STATUS
+# ============================================================
+
+def dpc_normalize_status(value):
+
+    status = str(
+        value or ""
+    ).strip().upper()
+
+    status = status.replace(
+        "-",
+        "_"
+    ).replace(
+        " ",
+        "_"
+    )
+
+    mapping = {
+
+        "NEW":
+            "ACKNOWLEDGED",
+
+        "OPEN":
+            "ACKNOWLEDGED",
+
+        "PENDING":
+            "ACKNOWLEDGED",
+
+        "NOT_FILLED":
+            "ACKNOWLEDGED",
+
+        "PARTIAL":
+            "PARTIALLY_FILLED",
+
+        "PARTIALLYFILLED":
+            "PARTIALLY_FILLED",
+
+        "FULLY_FILLED":
+            "FILLED",
+
+        "FULL_FILL":
+            "FILLED",
+
+        "CANCELLED":
+            "CANCELED",
+
+        "FAILED":
+            "REJECTED",
+    }
+
+    status = mapping.get(
+        status,
+        status
+    )
+
+    if status in (
+        DPC_PENDING_STATES
+        + DPC_TERMINAL_STATES
+    ):
+
+        return status
+
+    return "ACK_UNKNOWN"
+
+
+# ============================================================
+# DPC 31
+# NORMALIZED EXCHANGE EXECUTION DETAILS
+#
+# REQUESTED QUANTITY IS NOT
+# CONFIRMED FILLED QUANTITY.
+# ============================================================
+
+def dpc_response_details(response):
+
+    record = dpc_response_record(
+        response
+    )
+
+    status = dpc_normalize_status(
+        dpc_first_value(
+            record,
+            "status",
+            "orderStatus",
+            "state"
+        )
+    )
+
+    quantity = dpc_optional_decimal(
+        dpc_first_value(
+            record,
+            "executedQty",
+            "filledQty",
+            "cumExecQty",
+            "filledQuantity",
+            "dealSize"
+        )
+    )
+
+    average_price = dpc_optional_decimal(
+        dpc_first_value(
+            record,
+            "avgPrice",
+            "averagePrice",
+            "averageFillPrice",
+            "avgFillPrice",
+            "dealPrice"
+        )
+    )
+
+    cumulative_quote = dpc_optional_decimal(
+        dpc_first_value(
+            record,
+            "cumQuote",
+            "cumExecValue",
+            "executedValue"
+        )
+    )
+
+    if (
+
+        average_price is None
+
+        and cumulative_quote is not None
+
+        and quantity is not None
+
+        and quantity > 0
+    ):
+
+        average_price = (
+            cumulative_quote / quantity
+        )
+
+    return {
+
+        "client_order_id":
+            dpc_first_value(
+                record,
+                "clientOrderId",
+                "clientOid",
+                "client_order_id"
+            ),
+
+        "exchange_order_id":
+            dpc_first_value(
+                record,
+                "orderId",
+                "order_id",
+                "id"
+            ),
+
+        "symbol":
+            dpc_first_value(
+                record,
+                "symbol",
+                "contractCode"
+            ),
+
+        "status":
+            status,
+
+        "confirmed_quantity":
+            quantity,
+
+        "average_fill_price":
+            average_price,
+
+        "actual_leverage":
+            dpc_optional_decimal(
+                record.get("leverage")
+            ),
+
+        "realized_pnl":
+            dpc_optional_decimal(
+                dpc_first_value(
+                    record,
+                    "realizedPnl",
+                    "realizedProfit"
+                )
+            ),
+
+        "fee":
+            dpc_optional_decimal(
+                dpc_first_value(
+                    record,
+                    "fee",
+                    "commission",
+                    "cumExecFee"
+                )
+            ),
+
+        "raw":
+            record,
+    }
+
+
+# ============================================================
+# DPC 32
+# INDEPENDENT ORDER IDENTITY
+#
+# NEVER MATCH AN ORDER MERELY
+# BECAUSE ITS SYMBOL OR SIZE MATCHES.
+# ============================================================
+
+def dpc_order_identity_matches(
+    order,
+    details
+):
+
+    client_id = details.get(
+        "client_order_id"
+    )
+
+    exchange_id = details.get(
+        "exchange_order_id"
+    )
+
+    known_exchange_id = order.get(
+        "exchange_order_id"
+    )
+
+    if client_id is not None:
+
+        if str(client_id) != str(
+            order["client_order_id"]
+        ):
+
+            return False
+
+    if (
+
+        exchange_id is not None
+
+        and known_exchange_id is not None
+
+        and str(exchange_id)
+            != str(known_exchange_id)
+    ):
+
+        return False
+
+    symbol = details.get(
+        "symbol"
+    )
+
+    if symbol is not None:
+
+        if str(symbol).upper() != str(
+            order["order_symbol"]
+        ).upper():
+
+            return False
+
+    return bool(
+
+        (
+            client_id is not None
+
+            and str(client_id)
+                == str(
+                    order["client_order_id"]
+                )
+        )
+
+        or (
+
+            exchange_id is not None
+
+            and known_exchange_id is not None
+
+            and str(exchange_id)
+                == str(known_exchange_id)
+        )
+    )
+
+
+# ============================================================
+# DPC 33
+# ACK_UNKNOWN PERSISTENCE
+#
+# UNKNOWN ACKNOWLEDGMENT DOES NOT
+# MEAN THE ORDER WAS REJECTED.
+# ============================================================
+
+def dpc_mark_ack_unknown(
+    client_order_id,
+    response=None,
+    error=None
+):
+
+    db = dpc_db()
+
+    try:
+
+        db.execute(
+            "BEGIN IMMEDIATE"
+        )
+
+        order = db.execute(
+            """
+            SELECT *
+
+            FROM dpc_orders
+
+            WHERE client_order_id = ?
+            """,
+            (client_order_id,)
+        ).fetchone()
+
+        if order is None:
+
+            db.rollback()
+
+            return None
+
+        order = dict(order)
+
+        if order["status"] in DPC_TERMINAL_STATES:
+
+            db.rollback()
+
+            return order
+
+        now = dpc_now()
+
+        db.execute(
+            """
+            UPDATE dpc_orders
+
+            SET status = 'ACK_UNKNOWN',
+
+                exchange_response = ?,
+
+                last_error = ?,
+
+                updated_at = ?
+
+            WHERE client_order_id = ?
+            """,
+            (
+                dpc_json(response),
+
+                error,
+
+                now,
+
+                client_order_id
+            )
+        )
+
+        db.execute(
+            """
+            UPDATE dpc_commands
+
+            SET status = 'ACK_UNKNOWN',
+
+                last_error = ?,
+
+                updated_at = ?
+
+            WHERE command_key = ?
+            """,
+            (
+                error,
+
+                now,
+
+                order["command_key"]
+            )
+        )
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+    return dpc_get_order(
+        client_order_id
+    )
+
+
+# ============================================================
+# DPC 34
+# INCREMENTAL EXECUTION PRICE
+#
+# EXTRACT THE PRICE OF THE NEW
+# PARTIAL FILL FROM CUMULATIVE
+# QUANTITY AND AVERAGE PRICE.
+# ============================================================
+
+def dpc_incremental_fill_price(
+    previous_quantity,
+    previous_average,
+    cumulative_quantity,
+    cumulative_average
+):
+
+    previous_quantity = dpc_decimal(
+        previous_quantity
+    )
+
+    cumulative_quantity = dpc_decimal(
+        cumulative_quantity
+    )
+
+    delta = (
+        cumulative_quantity
+        - previous_quantity
+    )
+
+    if delta <= 0:
+
+        return None
+
+    if cumulative_average is None:
+
+        return None
+
+    cumulative_average = dpc_decimal(
+        cumulative_average
+    )
+
+    if previous_quantity == 0:
+
+        return cumulative_average
+
+    if previous_average is None:
+
+        return None
+
+    previous_average = dpc_decimal(
+        previous_average
+    )
+
+    previous_value = (
+        previous_quantity
+        * previous_average
+    )
+
+    current_value = (
+        cumulative_quantity
+        * cumulative_average
+    )
+
+    price = (
+        current_value
+        - previous_value
+    ) / delta
+
+    return (
+        price
+        if price > 0
+        else None
+    )
+
+
+# ============================================================
+# DPC 35
+# DETERMINISTIC MANUAL POSITION IDENTITY
+#
+# ONE MANUAL OPEN COMMAND CREATES
+# ONE INDEPENDENT ORIGINAL LOT.
+# ============================================================
+
+def dpc_manual_lot_id(command_key):
+
+    return (
+        "E0-MANUAL-"
+        + hashlib.sha256(
+            command_key.encode()
+        ).hexdigest()[:24]
+    )
+
+
+# ============================================================
+# DPC 36
+# PERSISTENT CONFIRMED FILL IDENTITY
+# ============================================================
+
+def dpc_fill_id(
+    client_order_id,
+    cumulative_quantity
+):
+
+    identity = (
+        client_order_id
+        + ":"
+        + dpc_amount(
+            cumulative_quantity
+        )
+    )
+
+    return (
+        "DPCF-"
+        + hashlib.sha256(
+            identity.encode()
+        ).hexdigest()[:32]
+    )
+
+
+# ============================================================
+# DPC 37
+# MANUAL OPEN HANDOVER CREATION
+#
+# PERSIST THE CONFIRMED FILL.
+#
+# UNIT 13 RECEIVES CUMULATIVE
+# LOT QUANTITY IN PART 3.
+# ============================================================
+
+def dpc_create_open_handover(
+    db,
+    command,
+    order,
+    fill_id,
+    quantity,
+    execution_price,
+    cumulative_quantity,
+    actual_leverage
+):
+
+    lot_id = dpc_manual_lot_id(
+        command["command_key"]
+    )
+
+    payload = {
+
+        "handover_id":
+            fill_id,
+
+        "lot_id":
+            lot_id,
+
+        "cycle_id":
+            lot_id,
+
+        "transaction_id":
+            command["command_key"],
+
+        "source_transaction_id":
+            fill_id,
+
+        "source_order_id":
+            order["client_order_id"],
+
+        "client_order_id":
+            order["client_order_id"],
+
+        "exchange_order_id":
+            order.get(
+                "exchange_order_id"
+            ),
+
+        "account_id":
+            command["account_id"],
+
+        "execution_environment":
+            command[
+                "execution_environment"
+            ],
+
+        "market_symbol":
+            command["market_symbol"],
+
+        "order_symbol":
+            command["order_symbol"],
+
+        "direction":
+            command["direction"],
+
+        "position_type":
+            "E0",
+
+        "entry_type":
+            "E0",
+
+        "confirmed_quantity":
+            dpc_amount(quantity),
+
+        "order_cumulative_quantity":
+            dpc_amount(
+                cumulative_quantity
+            ),
+
+        "execution_price": (
+            dpc_amount(
+                execution_price
+            )
+            if execution_price is not None
+            else None
+        ),
+
+        "actual_leverage": (
+            dpc_amount(
+                actual_leverage
+            )
+            if actual_leverage is not None
+            else None
+        ),
+
+        "fill_confirmed":
+            True,
+
+        "independent_position":
+            True,
+
+        "independent_tp1_tp2_tp3":
+            True,
+
+        "source":
+            "MANUAL_DEMO_V4",
+    }
+
+    db.execute(
+        """
+        INSERT OR IGNORE INTO dpc_handovers (
+
+            handover_id,
+
+            command_key,
+
+            account_id,
+
+            handover_type,
+
+            lot_id,
+
+            payload,
+
+            created_at
+
+        )
+
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            fill_id,
+
+            command["command_key"],
+
+            command["account_id"],
+
+            "MANUAL_OPEN_FILL",
+
+            lot_id,
+
+            dpc_json(payload),
+
+            dpc_now()
+        )
+    )
+
+    return payload
+
+
+# ============================================================
+# DPC 38
+# MANUAL CLOSE HANDOVER CREATION
+#
+# DO NOT ASSIGN A PHYSICAL CLOSE
+# TO AN ARBITRARY E0 OR BACKUP LOT.
+#
+# LOT ATTRIBUTION IS COMPLETED
+# BY THE PART 3 COORDINATOR.
+# ============================================================
+
+def dpc_create_close_handover(
+    db,
+    command,
+    order,
+    fill_id,
+    quantity,
+    execution_price
+):
+
+    payload = {
+
+        "handover_id":
+            fill_id,
+
+        "movement_id":
+            fill_id,
+
+        "source_transaction_id":
+            fill_id,
+
+        "account_id":
+            command["account_id"],
+
+        "execution_environment":
+            command[
+                "execution_environment"
+            ],
+
+        "market_symbol":
+            command["market_symbol"],
+
+        "order_symbol":
+            command["order_symbol"],
+
+        "direction":
+            command["direction"],
+
+        "movement_type":
+            "MANUAL_CLOSE",
+
+        "client_order_id":
+            order["client_order_id"],
+
+        "exchange_order_id":
+            order.get(
+                "exchange_order_id"
+            ),
+
+        "quantity":
+            dpc_amount(quantity),
+
+        "execution_price": (
+            dpc_amount(
+                execution_price
+            )
+            if execution_price is not None
+            else None
+        ),
+
+        "fill_confirmed":
+            True,
+
+        "source":
+            "MANUAL_DEMO_V4",
+    }
+
+    db.execute(
+        """
+        INSERT OR IGNORE INTO dpc_handovers (
+
+            handover_id,
+
+            command_key,
+
+            account_id,
+
+            handover_type,
+
+            lot_id,
+
+            payload,
+
+            created_at
+
+        )
+
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            fill_id,
+
+            command["command_key"],
+
+            command["account_id"],
+
+            "MANUAL_CLOSE_FILL",
+
+            None,
+
+            dpc_json(payload),
+
+            dpc_now()
+        )
+    )
+
+    return payload
+
+
+# ============================================================
+# DPC 39
+# CONFIRMED COMMAND QUANTITY
+#
+# SUM ACTUAL PERSISTED FILL DELTAS.
+#
+# NEVER SUM CUMULATIVE EXCHANGE
+# QUANTITIES FROM REPEATED RESPONSES.
+# ============================================================
+
+def dpc_command_confirmed_quantity(
+    db,
+    command_key
+):
+
+    rows = db.execute(
+        """
+        SELECT quantity
+
+        FROM dpc_fills
+
+        WHERE command_key = ?
+        """,
+        (command_key,)
+    ).fetchall()
+
+    total = Decimal("0")
+
+    for row in rows:
+
+        total += dpc_decimal(
+            row["quantity"]
+        )
+
+    return total
+
+
+# ============================================================
+# DPC 40
+# CONFIRMED FILL ACCOUNTING
+#
+# ATOMIC TRANSACTION:
+#
+# 1. UPDATE ORDER
+# 2. RECORD NEW FILL DELTA
+# 3. UPDATE COMMAND
+# 4. CREATE PERSISTENT HANDOVER
+#
+# NO DUPLICATE FILL ACCOUNTING.
+# ============================================================
+
+def dpc_account_order_response(
+    client_order_id,
+    response,
+    actual_leverage=None,
+    direct_response=False
+):
+
+    details = dpc_response_details(
+        response
+    )
+
+    db = dpc_db()
+
+    try:
+
+        db.execute(
+            "BEGIN IMMEDIATE"
+        )
+
+        raw_order = db.execute(
+            """
+            SELECT *
+
+            FROM dpc_orders
+
+            WHERE client_order_id = ?
+            """,
+            (client_order_id,)
+        ).fetchone()
+
+        if raw_order is None:
+
+            db.rollback()
+
+            return None
+
+        order = dict(raw_order)
+
+        raw_command = db.execute(
+            """
+            SELECT *
+
+            FROM dpc_commands
+
+            WHERE command_key = ?
+            """,
+            (
+                order["command_key"],
+            )
+        ).fetchone()
+
+        if raw_command is None:
+
+            db.rollback()
+
+            raise RuntimeError(
+                "MANUAL_COMMAND_RECORD_MISSING"
+            )
+
+        command = dict(raw_command)
+
+        # ------------------------------------
+        # TERMINAL ORDER ALREADY ACCOUNTED
+        # ------------------------------------
+
+        if order["status"] in DPC_TERMINAL_STATES:
+
+            db.rollback()
+
+            return {
+
+                "status":
+                    order["status"],
+
+                "new_fill":
+                    False,
+
+                "already_accounted":
+                    True,
+
+                "order":
+                    order,
+            }
+
+        # ------------------------------------
+        # ORDER IDENTITY
+        # ------------------------------------
+
+        identity_matches = (
+            dpc_order_identity_matches(
+                order,
+                details
+            )
+        )
+
+        if not identity_matches:
+
+            returned_client = details.get(
+                "client_order_id"
+            )
+
+            returned_exchange = details.get(
+                "exchange_order_id"
+            )
+
+            returned_symbol = details.get(
+                "symbol"
+            )
+
+            direct_identity = (
+
+                direct_response
+
+                and returned_client is None
+
+                and returned_exchange is not None
+
+                and (
+
+                    order.get(
+                        "exchange_order_id"
+                    ) is None
+
+                    or str(
+                        order["exchange_order_id"]
+                    ) == str(
+                        returned_exchange
+                    )
+                )
+
+                and (
+
+                    returned_symbol is None
+
+                    or str(
+                        returned_symbol
+                    ).upper() == str(
+                        order["order_symbol"]
+                    ).upper()
+                )
+            )
+
+            if not direct_identity:
+
+                db.rollback()
+
+                return {
+
+                    "status":
+                        "IDENTITY_UNRESOLVED",
+
+                    "new_fill":
+                        False,
+                }
+
+        # ------------------------------------
+        # CONFIRMED QUANTITY
+        # ------------------------------------
+
+        previous = dpc_decimal(
+            order["accounted_quantity"]
+        )
+
+        requested = dpc_decimal(
+            order["requested_quantity"]
+        )
+
+        reported = details.get(
+            "confirmed_quantity"
+        )
+
+        if reported is None:
+
+            cumulative = previous
+
+        else:
+
+            cumulative = dpc_decimal(
+                reported
+            )
+
+        if cumulative < previous:
+
+            db.rollback()
+
+            return {
+
+                "status":
+                    "STALE_RESPONSE",
+
+                "new_fill":
+                    False,
+            }
+
+        if cumulative > requested:
+
+            db.rollback()
+
+            return {
+
+                "status":
+                    "QUANTITY_CONFLICT",
+
+                "new_fill":
+                    False,
+            }
+
+        delta = (
+            cumulative
+            - previous
+        )
+
+        status = details["status"]
+
+        if (
+
+            status == "FILLED"
+
+            and cumulative < requested
+        ):
+
+            status = "ACK_UNKNOWN"
+
+        if (
+
+            delta > 0
+
+            and cumulative < requested
+
+            and status not in DPC_TERMINAL_STATES
+        ):
+
+            status = "PARTIALLY_FILLED"
+
+        # ------------------------------------
+        # ACTUAL EXECUTION PRICE
+        # ------------------------------------
+
+        previous_average = (
+            dpc_optional_decimal(
+                order.get(
+                    "average_fill_price"
+                )
+            )
+        )
+
+        cumulative_average = details.get(
+            "average_fill_price"
+        )
+
+        incremental_price = (
+            dpc_incremental_fill_price(
+                previous,
+                previous_average,
+                cumulative,
+                cumulative_average
+            )
+        )
+
+        # ------------------------------------
+        # ACTUAL LEVERAGE
+        #
+        # DO NOT TREAT REQUESTED RENDER
+        # LEVERAGE AS CONFIRMED LEVERAGE.
+        # ------------------------------------
+
+        leverage = details.get(
+            "actual_leverage"
+        )
+
+        if leverage is None:
+
+            leverage = (
+                dpc_optional_decimal(
+                    actual_leverage
+                )
+            )
+
+        exchange_id = (
+
+            details.get(
+                "exchange_order_id"
+            )
+
+            or order.get(
+                "exchange_order_id"
+            )
+        )
+
+        order["exchange_order_id"] = (
+            exchange_id
+        )
+
+        now = dpc_now()
+
+        fill_id = None
+
+        handover = None
+
+        # ------------------------------------
+        # RECORD ONLY NEW CONFIRMED FILL
+        # ------------------------------------
+
+        if delta > 0:
+
+            fill_id = dpc_fill_id(
+                client_order_id,
+                cumulative
+            )
+
+            db.execute(
+                """
+                INSERT INTO dpc_fills (
+
+                    fill_id,
+
+                    command_key,
+
+                    client_order_id,
+
+                    account_id,
+
+                    direction,
+
+                    action,
+
+                    quantity,
+
+                    cumulative_quantity,
+
+                    execution_price,
+
+                    confirmed_realized_pnl,
+
+                    confirmed_fee,
+
+                    created_at
+
+                )
+
+                VALUES (
+
+                    ?, ?, ?, ?, ?, ?,
+
+                    ?, ?, ?, ?, ?, ?
+
+                )
+                """,
+                (
+                    fill_id,
+
+                    command["command_key"],
+
+                    client_order_id,
+
+                    command["account_id"],
+
+                    order["direction"],
+
+                    order["action"],
+
+                    dpc_amount(delta),
+
+                    dpc_amount(cumulative),
+
+                    (
+                        dpc_amount(
+                            incremental_price
+                        )
+                        if incremental_price
+                        is not None
+                        else None
+                    ),
+
+                    None,
+
+                    None,
+
+                    now
+                )
+            )
+
+            if order["action"] == "OPEN":
+
+                handover = (
+                    dpc_create_open_handover(
+                        db,
+                        command,
+                        order,
+                        fill_id,
+                        delta,
+                        incremental_price,
+                        cumulative,
+                        leverage
+                    )
+                )
+
+            else:
+
+                handover = (
+                    dpc_create_close_handover(
+                        db,
+                        command,
+                        order,
+                        fill_id,
+                        delta,
+                        incremental_price
+                    )
+                )
+
+        # ------------------------------------
+        # UPDATE ORDER ACCOUNTING
+        # ------------------------------------
+
+        db.execute(
+            """
+            UPDATE dpc_orders
+
+            SET confirmed_quantity = ?,
+
+                accounted_quantity = ?,
+
+                average_fill_price = ?,
+
+                exchange_order_id = ?,
+
+                exchange_response = ?,
+
+                status = ?,
+
+                last_error = NULL,
+
+                updated_at = ?
+
+            WHERE client_order_id = ?
+            """,
+            (
+                dpc_amount(cumulative),
+
+                dpc_amount(cumulative),
+
+                (
+                    dpc_amount(
+                        cumulative_average
+                    )
+                    if cumulative_average
+                    is not None
+                    else order.get(
+                        "average_fill_price"
+                    )
+                ),
+
+                (
+                    str(exchange_id)
+                    if exchange_id is not None
+                    else None
+                ),
+
+                dpc_json(response),
+
+                status,
+
+                now,
+
+                client_order_id
+            )
+        )
+
+        # ------------------------------------
+        # UPDATE COMMAND ACCOUNTING
+        # ------------------------------------
+
+        total = (
+            dpc_command_confirmed_quantity(
+                db,
+                command["command_key"]
+            )
+        )
+
+        target = dpc_decimal(
+            command["target_quantity"]
+        )
+
+        completed = False
+
+        if status in DPC_TERMINAL_STATES:
+
+            if total >= target:
+
+                command_status = "FILLED"
+
+                completed = True
+
+            elif status == "REJECTED":
+
+                command_status = (
+
+                    "PARTIAL_REJECTED"
+
+                    if total > 0
+
+                    else "REJECTED"
+                )
+
+                completed = True
+
+            elif status in (
+                "CANCELED",
+                "EXPIRED"
+            ):
+
+                command_status = (
+
+                    "PARTIAL_" + status
+
+                    if total > 0
+
+                    else status
+                )
+
+                completed = True
+
+            else:
+
+                command_status = (
+                    "PARTIALLY_FILLED"
+                )
+
+        else:
+
+            command_status = status
+
+        db.execute(
+            """
+            UPDATE dpc_commands
+
+            SET confirmed_quantity = ?,
+
+                actual_leverage = COALESCE(
+                    ?,
+                    actual_leverage
+                ),
+
+                status = ?,
+
+                last_error = NULL,
+
+                updated_at = ?,
+
+                completed_at = ?
+
+            WHERE command_key = ?
+            """,
+            (
+                dpc_amount(total),
+
+                (
+                    dpc_amount(leverage)
+                    if leverage is not None
+                    else None
+                ),
+
+                command_status,
+
+                now,
+
+                now if completed else None,
+
+                command["command_key"]
+            )
+        )
+
+        if delta > 0:
+
+            dpc_event(
+                db,
+                command["command_key"],
+                "CONFIRMED_FILL",
+                {
+
+                    "fill_id":
+                        fill_id,
+
+                    "client_order_id":
+                        client_order_id,
+
+                    "quantity":
+                        dpc_amount(delta),
+
+                    "cumulative_quantity":
+                        dpc_amount(cumulative),
+
+                    "command_confirmed_quantity":
+                        dpc_amount(total),
+                }
+            )
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+    return {
+
+        "status":
+            status,
+
+        "new_fill":
+            delta > 0,
+
+        "fill_id":
+            fill_id,
+
+        "confirmed_delta":
+            delta,
+
+        "confirmed_quantity":
+            cumulative,
+
+        "command_confirmed_quantity":
+            total,
+
+        "command_completed":
+            completed,
+
+        "handover":
+            handover,
+
+        "order":
+            dpc_get_order(
+                client_order_id
+            ),
+    }
+
+
+# ============================================================
+# DPC 41
+# DIRECT ORDER SUBMISSION
+#
+# EXACTLY ONE POST PER RESERVED
+# CLIENT ORDER ID.
+#
+# NO BLIND POST RETRY.
+# ============================================================
+
+def dpc_submit_order(
+    context,
+    order
+):
+
+    if order is None:
+
+        return {
+
+            "status":
+                "NO_ORDER",
+
+            "submission_attempted":
+                False,
+        }
+
+    client_id = order[
+        "client_order_id"
+    ]
+
+    current = dpc_get_order(
+        client_id
+    )
+
+    if current is None:
+
+        raise RuntimeError(
+            "RESERVED_ORDER_MISSING"
+        )
+
+    if current["status"] != "SUBMITTING":
+
+        return {
+
+            "status":
+                current["status"],
+
+            "submission_attempted":
+                False,
+
+            "order":
+                current,
+        }
+
+    payload = json.loads(
+        current["request_payload"]
+    )
+
+    # Persist uncertainty before the POST.
+    # A process restart must reconcile,
+    # not blindly resubmit.
+
+    dpc_mark_ack_unknown(
+        client_id,
+        error="SUBMISSION_STARTED"
+    )
+
+    response = dpc_signed_request(
+        context,
+        "POST",
+        DPC_ORDER_ENDPOINT,
+        payload=payload
+    )
+
+    if response.get(
+        "transport_error"
+    ):
+
+        dpc_mark_ack_unknown(
+            client_id,
+            response=response,
+            error=response.get(
+                "error",
+                "TRANSPORT_ERROR"
+            )
+        )
+
+        return {
+
+            "status":
+                "ACK_UNKNOWN",
+
+            "submission_attempted":
+                True,
+
+            "exchange_write":
+                True,
+
+            "client_order_id":
+                client_id,
+        }
+
+    accounted = (
+        dpc_account_order_response(
+            client_id,
+            response,
+            direct_response=True
+        )
+    )
+
+    if (
+
+        accounted is None
+
+        or accounted.get("status") in (
+
+            "IDENTITY_UNRESOLVED",
+
+            "QUANTITY_CONFLICT",
+
+            "STALE_RESPONSE"
+        )
+    ):
+
+        dpc_mark_ack_unknown(
+            client_id,
+            response=response,
+            error="RESPONSE_REQUIRES_RECONCILIATION"
+        )
+
+        return {
+
+            "status":
+                "ACK_UNKNOWN",
+
+            "submission_attempted":
+                True,
+
+            "exchange_write":
+                True,
+
+            "client_order_id":
+                client_id,
+        }
+
+    return {
+
+        **accounted,
+
+        "submission_attempted":
+            True,
+
+        "exchange_write":
+            True,
+
+        "client_order_id":
+            client_id,
+    }
+
+
+# ============================================================
+# DPC 42
+# EXCHANGE HISTORY RECORD EXTRACTION
+# ============================================================
+
+def dpc_history_records(response):
+
+    if isinstance(response, list):
+
+        return [
+
+            record
+
+            for record in response
+
+            if isinstance(record, dict)
+        ]
+
+    if not isinstance(response, dict):
+
+        return []
+
+    for key in (
+
+        "response",
+
+        "data",
+
+        "result",
+
+        "orders",
+
+        "list",
+
+        "rows",
+
+        "records",
+
+        "orderList"
+    ):
+
+        nested = response.get(key)
+
+        if isinstance(
+            nested,
+            (list, dict)
+        ):
+
+            records = (
+                dpc_history_records(
+                    nested
+                )
+            )
+
+            if records:
+
+                return records
+
+    if (
+
+        response.get("orderId") is not None
+
+        or response.get(
+            "clientOrderId"
+        ) is not None
+    ):
+
+        return [response]
+
+    return []
+
+
+# ============================================================
+# DPC 43
+# DIRECT DEMO ORDER HISTORY
+#
+# SYMBOL IS DYNAMIC.
+# NO BTC / NEAR HARDCODING.
+# ============================================================
+
+def dpc_order_history(
+    context,
+    order_symbol,
+    page=0,
+    limit=DPC_HISTORY_PAGE_SIZE
+):
+
+    response = dpc_signed_request(
+        context,
+        "GET",
+        DPC_HISTORY_ENDPOINT,
+        params={
+
+            "symbol":
+                order_symbol,
+
+            "page":
+                page,
+
+            "limit":
+                limit,
+        }
+    )
+
+    if response.get(
+        "transport_error"
+    ):
+
+        return {
+
+            "status":
+                "HISTORY_UNAVAILABLE",
+
+            "records":
+                [],
+        }
+
+    http_status = response.get(
+        "http_status"
+    )
+
+    if (
+
+        http_status is None
+
+        or http_status < 200
+
+        or http_status >= 300
+    ):
+
+        return {
+
+            "status":
+                "HISTORY_ERROR",
+
+            "records":
+                [],
+
+            "http_status":
+                http_status,
+        }
+
+    return {
+
+        "status":
+            "RECEIVED",
+
+        "records":
+            dpc_history_records(
+                response
+            ),
+    }
+
+
+# ============================================================
+# DPC 44
+# EXACT HISTORY ORDER MATCH
+# ============================================================
+
+def dpc_find_history_order(
+    order,
+    records
+):
+
+    for record in records:
+
+        details = (
+            dpc_response_details(
+                record
+            )
+        )
+
+        if dpc_order_identity_matches(
+            order,
+            details
+        ):
+
+            return record
+
+    return None
+
+
+# ============================================================
+# DPC 45
+# CURRENT ACTUAL POSITION LEVERAGE
+# ============================================================
+
+def dpc_actual_leverage(
+    context,
+    order_symbol,
+    direction
+):
+
+    snapshot = (
+        unit_8_account_positions(
+            context
+        )
+    )
+
+    position = (
+        dpc_select_active_position(
+            context,
+            snapshot,
+            order_symbol,
+            direction
+        )
+    )
+
+    if position is None:
+
+        return None
+
+    leverage = dpc_optional_decimal(
+        position.get(
+            "leverage"
+        )
+    )
+
+    if leverage is None or leverage <= 0:
+
+        return None
+
+    return leverage
+
+
+# ============================================================
+# DPC 46
+# RECONCILE ONE PENDING ORDER
+#
+# NO ORDER SUBMISSION FROM
+# THE RECONCILIATION FUNCTION.
+# ============================================================
+
+def dpc_reconcile_order(
+    context,
+    order,
+    max_pages=DPC_HISTORY_MAX_PAGES
+):
+
+    if order["status"] in DPC_TERMINAL_STATES:
+
+        return {
+
+            "status":
+                order["status"],
+
+            "reconciled":
+                True,
+
+            "exchange_write":
+                False,
+        }
+
+    seen_pages = set()
+
+    for page in range(max_pages):
+
+        history = dpc_order_history(
+            context,
+            order["order_symbol"],
+            page=page
+        )
+
+        if history["status"] != "RECEIVED":
+
+            return {
+
+                "status":
+                    history["status"],
+
+                "reconciled":
+                    False,
+
+                "exchange_write":
+                    False,
+            }
+
+        records = history[
+            "records"
+        ]
+
+        if not records:
+
+            break
+
+        matched = (
+            dpc_find_history_order(
+                order,
+                records
+            )
+        )
+
+        if matched is not None:
+
+            leverage = None
+
+            if order["action"] == "OPEN":
+
+                try:
+
+                    leverage = (
+                        dpc_actual_leverage(
+                            context,
+                            order["order_symbol"],
+                            order["direction"]
+                        )
+                    )
+
+                except Exception:
+
+                    leverage = None
+
+            accounted = (
+                dpc_account_order_response(
+                    order["client_order_id"],
+                    matched,
+                    actual_leverage=leverage
+                )
+            )
+
+            if accounted is None:
+
+                return {
+
+                    "status":
+                        "ACCOUNTING_UNAVAILABLE",
+
+                    "reconciled":
+                        False,
+
+                    "exchange_write":
+                        False,
+                }
+
+            return {
+
+                **accounted,
+
+                "reconciled": (
+                    accounted.get("status")
+                    not in (
+
+                        "IDENTITY_UNRESOLVED",
+
+                        "QUANTITY_CONFLICT",
+
+                        "STALE_RESPONSE"
+                    )
+                ),
+
+                "exchange_write":
+                    False,
+            }
+
+        fingerprint = hashlib.sha256(
+            dpc_json(records).encode()
+        ).hexdigest()
+
+        if fingerprint in seen_pages:
+
+            break
+
+        seen_pages.add(
+            fingerprint
+        )
+
+        if len(records) < DPC_HISTORY_PAGE_SIZE:
+
+            break
+
+    # No history match is not proof
+    # that the original POST failed.
+
+    return {
+
+        "status":
+            "ACK_UNKNOWN",
+
+        "reconciled":
+            False,
+
+        "client_order_id":
+            order["client_order_id"],
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# DPC 47
+# RECONCILE ALL PENDING MANUAL ORDERS
+#
+# CONTINUES EVEN WHEN:
+#
+# BOT_MODE = PAUSE
+# DEMO_POSITION_CONTROL = OFF
+# DEMO_CONTROL_ARM = NO
+# ============================================================
+
+def dpc_reconcile_pending_orders(
+    context
+):
+
+    pending = dpc_pending_orders(
+        context["account_id"]
+    )
+
+    results = []
+
+    errors = []
+
+    for order in pending:
+
+        try:
+
+            result = dpc_reconcile_order(
+                context,
+                order
+            )
+
+            results.append(result)
+
+        except Exception as exc:
+
+            errors.append({
+
+                "client_order_id":
+                    order["client_order_id"],
+
+                "error":
+                    type(exc).__name__,
+            })
+
+    return {
+
+        "status": (
+
+            "COMPLETED_WITH_ERRORS"
+
+            if errors
+
+            else "COMPLETED"
+        ),
+
+        "pending_before":
+            len(pending),
+
+        "pending_after":
+            len(
+                dpc_pending_orders(
+                    context["account_id"]
+                )
+            ),
+
+        "results":
+            results,
+
+        "errors":
+            errors,
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# DPC 48
+# CURRENT MANUAL CLOSE CAPACITY
+#
+# ACCOUNT FOR PENDING UNIT 13,
+# UNIT 14 AND MANUAL CLOSE ORDERS.
+#
+# NO CUMULATIVE LONG / SHORT MIXING.
+# ============================================================
+
+def dpc_pending_close_quantity(
+    context,
+    order_symbol,
+    direction
+):
+
+    account_id = context[
+        "account_id"
+    ]
+
+    total = Decimal("0")
+
+    sources = (
+
+        unit_13_pending_orders(
+            account_id
+        ),
+
+        unit_14_pending_orders(
+            account_id
+        ),
+
+        dpc_pending_orders(
+            account_id
+        ),
+    )
+
+    for orders in sources:
+
+        for order in orders or []:
+
+            if order.get(
+                "order_symbol"
+            ) != order_symbol:
+
+                continue
+
+            if order.get(
+                "direction"
+            ) != direction:
+
+                continue
+
+            if str(
+                order.get(
+                    "action",
+                    "CLOSE"
+                )
+            ).upper() != "CLOSE":
+
+                continue
+
+            requested = dpc_decimal(
+                order.get(
+                    "requested_quantity",
+                    0
+                )
+            )
+
+            confirmed = dpc_decimal(
+                order.get(
+                    "confirmed_quantity",
+                    0
+                )
+            )
+
+            total += max(
+                Decimal("0"),
+                requested - confirmed
+            )
+
+    return total
+
+
+# ============================================================
+# DPC 49
+# PROGRESSIVE MANUAL CLOSE QUANTITY
+# ============================================================
+
+def dpc_close_capacity(
+    context,
+    command,
+    position_snapshot
+):
+
+    position = (
+        dpc_select_active_position(
+            context,
+            position_snapshot,
+            command["order_symbol"],
+            command["direction"]
+        )
+    )
+
+    if position is None:
+
+        return {
+
+            "physical_quantity":
+                Decimal("0"),
+
+            "pending_close_quantity":
+                Decimal("0"),
+
+            "available_close_quantity":
+                Decimal("0"),
+        }
+
+    physical = dpc_decimal(
+        position["size"]
+    )
+
+    pending = (
+        dpc_pending_close_quantity(
+            context,
+            command["order_symbol"],
+            command["direction"]
+        )
+    )
+
+    available = max(
+        Decimal("0"),
+        physical - pending
+    )
+
+    return {
+
+        "physical_quantity":
+            physical,
+
+        "pending_close_quantity":
+            pending,
+
+        "available_close_quantity":
+            available,
+    }
+
+
+# ============================================================
+# DPC 50
+# EXECUTE ONE CLAIMED COMMAND
+#
+# NO AUTOMATED STRATEGY CHECK.
+# NO AVAILABLE BALANCE PRECHECK.
+#
+# EXCHANGE RETAINS ORDER ACCEPTANCE.
+# ============================================================
+
+def dpc_execute_claimed_command(
+    context,
+    command,
+    position_snapshot,
+    contracts
+):
+
+    command_key = command[
+        "command_key"
+    ]
+
+    command = dpc_get_command(
+        command_key
+    )
+
+    if command is None:
+
+        raise RuntimeError(
+            "CLAIMED_COMMAND_MISSING"
+        )
+
+    if command["completed_at"] is not None:
+
+        return {
+
+            "status":
+                command["status"],
+
+            "command_key":
+                command_key,
+
+            "submission_attempted":
+                False,
+
+            "exchange_write":
+                False,
+        }
+
+    pending = dpc_pending_orders(
+        context["account_id"],
+        command_key
+    )
+
+    if pending:
+
+        return {
+
+            "status":
+                "PENDING_RECONCILIATION",
+
+            "command_key":
+                command_key,
+
+            "pending_orders":
+                pending,
+
+            "submission_attempted":
+                False,
+
+            "exchange_write":
+                False,
+        }
+
+    quantity = (
+        dpc_outstanding_quantity(
+            command
+        )
+    )
+
+    if quantity <= 0:
+
+        dpc_update_command(
+            command_key,
+            "FILLED",
+            completed=True
+        )
+
+        return {
+
+            "status":
+                "FILLED",
+
+            "submission_attempted":
+                False,
+
+            "exchange_write":
+                False,
+        }
+
+    contract = dpc_contract(
+        command["market_symbol"],
+        contracts
+    )
+
+    # ----------------------------------------
+    # CLOSE ACTUAL CURRENT QUANTITY
+    # ----------------------------------------
+
+    if command["action"] == "CLOSE":
+
+        capacity = dpc_close_capacity(
+            context,
+            command,
+            position_snapshot
+        )
+
+        physical = capacity[
+            "physical_quantity"
+        ]
+
+        if physical <= 0:
+
+            dpc_update_command(
+                command_key,
+                "POSITION_ALREADY_FLAT",
+                completed=True
+            )
+
+            return {
+
+                "status":
+                    "POSITION_ALREADY_FLAT",
+
+                "submission_attempted":
+                    False,
+
+                "exchange_write":
+                    False,
+            }
+
+        quantity = min(
+
+            quantity,
+
+            capacity[
+                "available_close_quantity"
+            ]
+        )
+
+        if quantity <= 0:
+
+            return {
+
+                "status":
+                    "CLOSE_QUANTITY_RESERVED",
+
+                "submission_attempted":
+                    False,
+
+                "exchange_write":
+                    False,
+            }
+
+    # ----------------------------------------
+    # EXCHANGE MAXIMUM ORDER QUANTITY
+    #
+    # LARGER TARGETS EXECUTE PROGRESSIVELY.
+    # ----------------------------------------
+
+    maximum = contract.get(
+        "maximum_quantity"
+    )
+
+    if maximum is not None and maximum > 0:
+
+        quantity = min(
+            quantity,
+            maximum
+        )
+
+    quantity = dpc_floor(
+        quantity,
+        contract["quantity_step"]
+    )
+
+    if quantity <= 0:
+
+        return {
+
+            "status":
+                "NO_EXECUTABLE_QUANTITY",
+
+            "submission_attempted":
+                False,
+
+            "exchange_write":
+                False,
+        }
+
+    # ----------------------------------------
+    # PERSISTENT RESERVATION AND DIRECT POST
+    # ----------------------------------------
+
+    order = dpc_reserve_order(
+        command,
+        quantity
+    )
+
+    if order is None:
+
+        return {
+
+            "status":
+                "ORDER_ALREADY_RESERVED",
+
+            "submission_attempted":
+                False,
+
+            "exchange_write":
+                False,
+        }
+
+    return dpc_submit_order(
+        context,
+        order
+    )
+
+
+# ============================================================
+# DPC 51
+# PERSISTENT UNDELIVERED HANDOVERS
+#
+# RECOVER CONFIRMED FILLS AFTER
+# RENDER RESTART.
+# ============================================================
+
+def dpc_pending_handovers(
+    account_id,
+    handover_type=None
+):
+
+    db = dpc_db()
+
+    try:
+
+        query = """
+            SELECT *
+
+            FROM dpc_handovers
+
+            WHERE account_id = ?
+
+            AND delivered = 0
+        """
+
+        params = [
+            account_id
+        ]
+
+        if handover_type is not None:
+
+            query += (
+                " AND handover_type = ?"
+            )
+
+            params.append(
+                handover_type
+            )
+
+        query += (
+            " ORDER BY created_at, handover_id"
+        )
+
+        rows = db.execute(
+            query,
+            params
+        ).fetchall()
+
+        results = []
+
+        for row in rows:
+
+            item = dict(row)
+
+            item["payload"] = json.loads(
+                item["payload"]
+            )
+
+            results.append(item)
+
+        return results
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# DPC 52
+# ACKNOWLEDGE PERSISTED HANDOVER
+#
+# CALLED ONLY AFTER RECEIVING UNIT
+# CONFIRMS PERSISTENCE.
+#
+# NO HANDOVER HISTORY DELETION.
+# ============================================================
+
+def dpc_mark_handover_delivered(
+    handover_id
+):
+
+    db = dpc_db()
+
+    try:
+
+        db.execute(
+            """
+            UPDATE dpc_handovers
+
+            SET delivered = 1,
+
+                delivered_at = ?
+
+            WHERE handover_id = ?
+
+            AND delivered = 0
+            """,
+            (
+                dpc_now(),
+
+                handover_id
+            )
+        )
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# DPC 53
+# AGGREGATE MANUAL OPEN FILLS
+#
+# ONE COMMAND = ONE INDEPENDENT LOT.
+#
+# WEIGHTED ENTRY PRICE USES
+# ACTUAL CONFIRMED EXECUTION PRICES.
+# ============================================================
+
+def dpc_open_fill_summary(
+    command_key
+):
+
+    db = dpc_db()
+
+    try:
+
+        command = db.execute(
+            """
+            SELECT *
+
+            FROM dpc_commands
+
+            WHERE command_key = ?
+
+            AND action = 'OPEN'
+            """,
+            (command_key,)
+        ).fetchone()
+
+        if command is None:
+
+            return None
+
+        command = dict(command)
+
+        fills = db.execute(
+            """
+            SELECT *
+
+            FROM dpc_fills
+
+            WHERE command_key = ?
+
+            AND action = 'OPEN'
+
+            ORDER BY created_at
+            """,
+            (command_key,)
+        ).fetchall()
+
+        total = Decimal("0")
+
+        priced_quantity = Decimal("0")
+
+        weighted_value = Decimal("0")
+
+        for raw in fills:
+
+            fill = dict(raw)
+
+            quantity = dpc_decimal(
+                fill["quantity"]
+            )
+
+            total += quantity
+
+            price = dpc_optional_decimal(
+                fill["execution_price"]
+            )
+
+            if price is not None:
+
+                priced_quantity += quantity
+
+                weighted_value += (
+                    quantity * price
+                )
+
+        average = None
+
+        if (
+
+            total > 0
+
+            and priced_quantity == total
+        ):
+
+            average = (
+                weighted_value / total
+            )
+
+        return {
+
+            "command":
+                command,
+
+            "lot_id":
+                dpc_manual_lot_id(
+                    command_key
+                ),
+
+            "confirmed_quantity":
+                total,
+
+            "priced_quantity":
+                priced_quantity,
+
+            "average_fill_price":
+                average,
+
+            "fill_count":
+                len(fills),
+
+            "entry_order_terminal":
+                command["completed_at"]
+                is not None,
+        }
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# DPC 54
+# PREPARE INDEPENDENT UNIT 13
+# MANUAL ENTRY HANDOVER
+#
+# DO NOT USE THE AGGREGATED
+# EXCHANGE POSITION ENTRY PRICE.
+# ============================================================
+
+def dpc_prepare_open_handover(
+    context,
+    command_key
+):
+
+    summary = dpc_open_fill_summary(
+        command_key
+    )
+
+    if summary is None:
+
+        return None
+
+    command = summary[
+        "command"
+    ]
+
+    quantity = summary[
+        "confirmed_quantity"
+    ]
+
+    price = summary[
+        "average_fill_price"
+    ]
+
+    if quantity <= 0 or price is None:
+
+        return None
+
+    leverage = dpc_actual_leverage(
+        context,
+        command["order_symbol"],
+        command["direction"]
+    )
+
+    if leverage is None:
+
+        return None
+
+    orders = dpc_command_orders(
+        command_key
+    )
+
+    first_order = (
+        orders[0]
+        if orders
+        else {}
+    )
+
+    lot_id = summary[
+        "lot_id"
+    ]
+
+    return {
+
+        "lot_id":
+            lot_id,
+
+        "cycle_id":
+            lot_id,
+
+        "transaction_id":
+            command_key,
+
+        "source_transaction_id":
+            command_key,
+
+        "source_order_id":
+            first_order.get(
+                "client_order_id"
+            ),
+
+        "client_order_id":
+            first_order.get(
+                "client_order_id"
+            ),
+
+        "exchange_order_id":
+            first_order.get(
+                "exchange_order_id"
+            ),
+
+        "account_id":
+            command["account_id"],
+
+        "execution_environment":
+            command[
+                "execution_environment"
+            ],
+
+        "market_symbol":
+            command["market_symbol"],
+
+        "order_symbol":
+            command["order_symbol"],
+
+        "direction":
+            command["direction"],
+
+        "side":
+            command["direction"],
+
+        "position_type":
+            "E0",
+
+        "entry_type":
+            "E0",
+
+        "confirmed_quantity":
+            quantity,
+
+        "cumulative_filled_quantity":
+            quantity,
+
+        "original_quantity":
+            quantity,
+
+        "entry_price":
+            price,
+
+        "average_fill_price":
+            price,
+
+        "actual_leverage":
+            leverage,
+
+        "selected_leverage":
+            leverage,
+
+        "entry_order_terminal":
+            summary[
+                "entry_order_terminal"
+            ],
+
+        "fill_confirmed":
+            True,
+
+        "active_ownership_confirmed":
+            True,
+
+        "independent_position":
+            True,
+
+        "independent_tp1_tp2_tp3":
+            True,
+
+        "source":
+            "MANUAL_DEMO_V4",
+    }
+
+
+# ============================================================
+# DPC 55
+# MANUAL EXECUTION TRANSACTION SUMMARY
+#
+# DO NOT REPORT UNKNOWN PNL AS ZERO.
+# ============================================================
+
+def dpc_transaction_summary(
+    account_id,
+    start_time=None,
+    end_time=None
+):
+
+    db = dpc_db()
+
+    try:
+
+        query = """
+            SELECT *
+
+            FROM dpc_fills
+
+            WHERE account_id = ?
+        """
+
+        params = [
+            account_id
+        ]
+
+        if start_time is not None:
+
+            query += (
+                " AND created_at > ?"
+            )
+
+            params.append(
+                start_time
+            )
+
+        if end_time is not None:
+
+            query += (
+                " AND created_at <= ?"
+            )
+
+            params.append(
+                end_time
+            )
+
+        rows = db.execute(
+            query,
+            params
+        ).fetchall()
+
+        totals = {
+
+            "LONG_OPEN":
+                Decimal("0"),
+
+            "LONG_CLOSE":
+                Decimal("0"),
+
+            "SHORT_OPEN":
+                Decimal("0"),
+
+            "SHORT_CLOSE":
+                Decimal("0"),
+        }
+
+        pnl = Decimal("0")
+
+        fees = Decimal("0")
+
+        missing_pnl = 0
+
+        missing_fees = 0
+
+        missing_prices = 0
+
+        for raw in rows:
+
+            fill = dict(raw)
+
+            key = (
+
+                fill["direction"]
+
+                + "_"
+
+                + fill["action"]
+            )
+
+            totals[key] = (
+
+                totals.get(
+                    key,
+                    Decimal("0")
+                )
+
+                + dpc_decimal(
+                    fill["quantity"]
+                )
+            )
+
+            realized = (
+                dpc_optional_decimal(
+                    fill.get(
+                        "confirmed_realized_pnl"
+                    )
+                )
+            )
+
+            fee = (
+                dpc_optional_decimal(
+                    fill.get(
+                        "confirmed_fee"
+                    )
+                )
+            )
+
+            if fill["action"] == "CLOSE":
+
+                if realized is None:
+
+                    missing_pnl += 1
+
+                else:
+
+                    pnl += realized
+
+            if fee is None:
+
+                missing_fees += 1
+
+            else:
+
+                fees += fee
+
+            if fill["execution_price"] is None:
+
+                missing_prices += 1
+
+        return {
+
+            "account_id":
+                account_id,
+
+            "fill_count":
+                len(rows),
+
+            "quantities":
+                totals,
+
+            "confirmed_realized_pnl": (
+
+                pnl
+
+                if missing_pnl == 0
+
+                else None
+            ),
+
+            "confirmed_fees": (
+
+                fees
+
+                if missing_fees == 0
+
+                else None
+            ),
+
+            "missing_pnl_count":
+                missing_pnl,
+
+            "missing_fee_count":
+                missing_fees,
+
+            "missing_price_count":
+                missing_prices,
+
+            "pnl_complete": (
+
+                missing_pnl == 0
+
+                and missing_fees == 0
+            ),
+
+            "exchange_write":
+                False,
+        }
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# DPC 56
+# MANUAL ORDER EXECUTION DIAGNOSTICS
+# ============================================================
+
+def dpc_execution_report(result):
+
+    dpc_log(
+        "VERSION",
+        DPC_VERSION
+    )
+
+    dpc_log(
+        "STATUS",
+        result.get("status")
+    )
+
+    dpc_log(
+        "CLIENT ORDER ID",
+        result.get(
+            "client_order_id"
+        )
+    )
+
+    dpc_log(
+        "SUBMISSION ATTEMPTED",
+        result.get(
+            "submission_attempted",
+            False
+        )
+    )
+
+    dpc_log(
+        "CONFIRMED QUANTITY",
+        result.get(
+            "confirmed_quantity"
+        )
+    )
+
+    dpc_log(
+        "NEW CONFIRMED FILL",
+        result.get(
+            "new_fill",
+            False
+        )
+    )
+
+    dpc_log(
+        "COMMAND COMPLETED",
+        result.get(
+            "command_completed",
+            False
+        )
+    )
+
+    dpc_log(
+        "EXCHANGE WRITE ATTEMPTED",
+        result.get(
+            "exchange_write",
+            False
+        )
+    )
+
+
+# ============================================================
+# DPC 57
+# OPTIONAL PART 2 LOCAL TEST
+#
+# NO NETWORK REQUEST.
+# NO EXCHANGE ORDER SUBMISSION.
+# NO PRODUCTION DATABASE MUTATION.
+# ============================================================
+
+def dpc_part2_local_test():
+
+    order = {
+
+        "client_order_id":
+            "DPC-TEST-001",
+
+        "exchange_order_id":
+            "EXCHANGE-001",
+
+        "order_symbol":
+            "TESTSUSDT",
+
+        "requested_quantity":
+            "13",
+
+        "confirmed_quantity":
+            "6.5",
+    }
+
+    matching = {
+
+        "client_order_id":
+            "DPC-TEST-001",
+
+        "exchange_order_id":
+            "EXCHANGE-001",
+
+        "symbol":
+            "TESTSUSDT",
+    }
+
+    different = {
+
+        **matching,
+
+        "client_order_id":
+            "DPC-OTHER",
+    }
+
+    partial_price = (
+        dpc_incremental_fill_price(
+            Decimal("5"),
+            Decimal("2"),
+            Decimal("10"),
+            Decimal("2.5")
+        )
+    )
+
+    response = {
+
+        "data": {
+
+            "clientOrderId":
+                "DPC-TEST-001",
+
+            "orderId":
+                "EXCHANGE-001",
+
+            "symbol":
+                "TESTSUSDT",
+
+            "status":
+                "PARTIALLY_FILLED",
+
+            "executedQty":
+                "6.5",
+
+            "avgPrice":
+                "2.5",
+        }
+    }
+
+    normalized = (
+        dpc_response_details(
+            response
+        )
+    )
+
+    history = (
+        dpc_history_records({
+            "data": {
+                "orders": [
+                    response["data"]
+                ]
+            }
+        })
+    )
+
+    fill1 = dpc_fill_id(
+        "DPC-TEST-001",
+        "6.5"
+    )
+
+    fill2 = dpc_fill_id(
+        "DPC-TEST-001",
+        "6.50"
+    )
+
+    fill3 = dpc_fill_id(
+        "DPC-TEST-001",
+        "13"
+    )
+
+    tests = {
+
+        "OUTSTANDING_PARTIAL_FILL":
+
+            dpc_order_outstanding(
+                order
+            ) == Decimal("6.5"),
+
+        "EXACT_ORDER_IDENTITY":
+
+            dpc_order_identity_matches(
+                order,
+                matching
+            ),
+
+        "DIFFERENT_ORDER_REJECTED":
+
+            not dpc_order_identity_matches(
+                order,
+                different
+            ),
+
+        "INCREMENTAL_FILL_PRICE":
+
+            partial_price
+            == Decimal("3"),
+
+        "PARTIAL_STATUS_NORMALIZED":
+
+            normalized["status"]
+            == "PARTIALLY_FILLED",
+
+        "ACTUAL_FILLED_QUANTITY":
+
+            normalized[
+                "confirmed_quantity"
+            ] == Decimal("6.5"),
+
+        "ACTUAL_AVERAGE_PRICE":
+
+            normalized[
+                "average_fill_price"
+            ] == Decimal("2.5"),
+
+        "HISTORY_RECORD_EXTRACTION":
+
+            len(history) == 1,
+
+        "EXACT_HISTORY_MATCH":
+
+            dpc_find_history_order(
+                order,
+                history
+            ) is not None,
+
+        "FILL_ID_DEDUPLICATION":
+
+            fill1 == fill2,
+
+        "NEXT_FILL_INDEPENDENT":
+
+            fill1 != fill3,
+
+        "MANUAL_LOT_ID_PERSISTENT":
+
+            dpc_manual_lot_id(
+                "TEST-COMMAND"
+            ) == dpc_manual_lot_id(
+                "TEST-COMMAND"
+            ),
+
+        "UNKNOWN_NOT_REJECTED":
+
+            dpc_normalize_status(
+                "UNKNOWN"
+            ) == "ACK_UNKNOWN",
+
+        "CANCELLED_NORMALIZED":
+
+            dpc_normalize_status(
+                "CANCELLED"
+            ) == "CANCELED",
+    }
+
+    return {
+
+        "version":
+            DPC_VERSION,
+
+        "tests":
+            tests,
+
+        "passed":
+            sum(
+                bool(value)
+                for value in tests.values()
+            ),
+
+        "total":
+            len(tests),
+
+        "all_pass":
+            all(tests.values()),
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# END COMPLETE MANUAL DEMO CONTROLLER V4
+# PART 2 OF 3
+#
+# DIRECT DEMO EXECUTION
+# PERSISTENT ORDER ACCOUNTING
+# PARTIAL FILL RECONCILIATION
+# CONFIRMED POSITION HANDOVERS
+#
+# ZERO INDENTATION
+# ============================================================
+
+
