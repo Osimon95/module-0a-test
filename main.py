@@ -36247,7 +36247,7 @@ def scan_one_cycle():
                 "ok": False,
                 "status": "ACCOUNT_MANAGEMENT_UNRESOLVED",
             }
-                final_status, execution_errors = (
+            final_status, execution_errors = (
             scan_completion_status(result)
         )
 
