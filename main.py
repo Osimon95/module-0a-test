@@ -4367,3 +4367,556 @@ def fresh_reconstruction_unit_5(
     # END COMPLETE UNIT 5 V9 - PART 2
     # PART 3 CONTINUES INSIDE THIS FUNCTION
     # ========================================================
+
+
+        # ========================================================
+    # 5.16 FINAL CLASSIFICATION OUTPUT
+    #
+    # PRESERVE USEFUL ORIGINAL MARKET EVIDENCE.
+    # NO MANDATORY FIELD COUNT.
+    # NO VERSION MATCHING REQUIREMENT.
+    # ========================================================
+
+    candidate = {
+
+        "symbol": analysis["symbol"],
+
+        "qualified": qualified,
+
+        "active_mode": active_mode,
+
+        "direction": direction,
+
+        "qualification_reason": reason,
+
+        "candidate_mode": candidate_mode,
+
+        "candidate_stage": candidate_stage,
+
+        "candidate_direction": candidate_direction,
+
+        # ----------------------------------------------------
+        # MARKET PRICE EVIDENCE
+        # ----------------------------------------------------
+
+        "live_mark_price": live_price,
+
+        "previous_close": previous_close,
+
+        "latest_close": latest_close,
+
+        "exchange_time_ms": int(exchange_ms),
+
+        "latest_close_time_ms": int(close_ms),
+
+        "candidate_age_seconds": candle_age,
+
+        "atr14": atr14,
+
+        "atr_percent": (
+            atr14 / latest_close * 100.0
+        ),
+
+        # ----------------------------------------------------
+        # EMA EVIDENCE
+        # ----------------------------------------------------
+
+        "ema19": ema19,
+
+        "ema50": ema50,
+
+        "ema100": analysis.get("ema100"),
+
+        "ema200": ema200,
+
+        "ema19_50_separation_pct": separation,
+
+        "ema_structure": ema_structure,
+
+        "ema_direction": ema_direction,
+
+        "price_above_ema19": (
+            live_price > ema19
+        ),
+
+        "price_above_ema50": (
+            live_price > ema50
+        ),
+
+        "price_above_ema200": (
+            live_price > ema200
+        ),
+
+        "latest_close_above_previous": (
+            latest_close > previous_close
+        ),
+
+        # ----------------------------------------------------
+        # MOMENTUM EVIDENCE
+        # ----------------------------------------------------
+
+        "momentum_direction": directions[1],
+
+        "direction_agreement": (
+            structure_direction != "NONE"
+        ),
+
+        "short_term_move_pct": short_move,
+
+        "absolute_short_term_move_pct": (
+            abs(short_move)
+        ),
+
+        "move_1m_pct": moves[1],
+
+        "move_5m_pct": moves[5],
+
+        "move_15m_pct": moves[15],
+
+        "move_30m_pct": moves[30],
+
+        "move_60m_pct": moves[60],
+
+        "move_120m_pct": moves[120],
+
+        "momentum_1m_direction": directions[1],
+
+        "momentum_5m_direction": directions[5],
+
+        "momentum_15m_direction": directions[15],
+
+        "momentum_30m_direction": directions[30],
+
+        "momentum_60m_direction": directions[60],
+
+        "momentum_120m_direction": directions[120],
+
+        # ----------------------------------------------------
+        # DIRECTIONAL EVIDENCE
+        # ----------------------------------------------------
+
+        "direction_evidence": direction_evidence,
+
+        "direction_long_votes": long_votes,
+
+        "direction_short_votes": short_votes,
+
+        # ----------------------------------------------------
+        # ORIGINAL HYBRID CLASSIFIER EVIDENCE
+        # ----------------------------------------------------
+
+        "scalp_direction": scalp_direction,
+
+        "scalp_move_pct": scalp_move,
+
+        "scalp_1m_support": scalp_1m_support,
+
+        "structure_direction": structure_direction,
+
+        "structure_move_pct": structure_move,
+
+        "breakout_direction": breakout_direction,
+
+        "breakout_move_pct": breakout_move,
+
+        "breakout_fast_support": breakout_fast_support,
+
+        # ----------------------------------------------------
+        # BREAKOUT QUALIFICATION
+        # ----------------------------------------------------
+
+        "breakout_enabled": breakout_enabled,
+
+        "breakout_candidate": bool(
+
+            breakout_qualified
+
+            or breakout_developing
+        ),
+
+        "breakout_ready": breakout_ready,
+
+        "breakout_qualified": breakout_qualified,
+
+        "hybrid_breakout_qualified": (
+            breakout_qualified
+        ),
+
+        "breakout_developing": (
+            breakout_developing
+        ),
+
+        "breakout_qualified_direction": (
+            breakout_side
+            if breakout_qualified
+            else "NONE"
+        ),
+
+        "developing_breakout_direction": (
+            developing_breakout_direction
+        ),
+
+        "breakout_votes_pass": (
+            breakout_votes_ok
+        ),
+
+        "breakout_momentum_pass": (
+            breakout_momentum_ok
+        ),
+
+        "breakout_confirmation_votes": (
+
+            long_votes
+
+            if breakout_side == "LONG"
+
+            else short_votes
+
+            if breakout_side == "SHORT"
+
+            else 0
+        ),
+
+        "breakout_rejection_reason": (
+            breakout_rejection_reason
+        ),
+
+        # ----------------------------------------------------
+        # STRUCTURE QUALIFICATION
+        # ----------------------------------------------------
+
+        "structure_enabled": structure_enabled,
+
+        "structure_candidate": bool(
+
+            structure_qualified
+
+            or structure_developing
+        ),
+
+        "structure_ready": structure_ready,
+
+        "structure_qualified": (
+            structure_qualified
+        ),
+
+        "hybrid_structure_qualified": (
+            structure_qualified
+        ),
+
+        "structure_developing": (
+            structure_developing
+        ),
+
+        "structure_qualified_direction": (
+
+            structure_side
+
+            if structure_qualified
+
+            else "NONE"
+        ),
+
+        "developing_structure_direction": (
+            developing_structure_direction
+        ),
+
+        "structure_ema_alignment_mode": (
+            structure_ema_mode
+        ),
+
+        "structure_trend_direction": (
+            structure_trend
+        ),
+
+        "structure_direction_votes": (
+
+            long_votes
+
+            if structure_side == "LONG"
+
+            else short_votes
+
+            if structure_side == "SHORT"
+
+            else 0
+        ),
+
+        "structure_extension_atr": extension_atr,
+
+        "structure_extension_pass": (
+            structure_extension_ok
+        ),
+
+        "structure_momentum_agreement": (
+            structure_momentum_ok
+        ),
+
+        "structure_votes_pass": (
+            structure_votes_ok
+        ),
+
+        "structure_momentum_pass": (
+            structure_momentum_ok
+        ),
+
+        "structure_rejection_reason": (
+            structure_rejection_reason
+        ),
+
+        # ----------------------------------------------------
+        # SCALP PRELIMINARY QUALIFICATION
+        # ----------------------------------------------------
+
+        "scalp_enabled": scalp_enabled,
+
+        "scalp_candidate": scalp_preliminary,
+
+        "scalp_ready": scalp_ready,
+
+        "scalp_preliminary": scalp_preliminary,
+
+        "scalp_direction_candidate": (
+            scalp_direction_candidate
+        ),
+
+        "scalp_original_signal": (
+            original_scalp_signal
+        ),
+
+        "scalp_price_first_signal": (
+            price_first_scalp_signal
+        ),
+
+        "scalp_preliminary_ema_min_pct": (
+            scalp_ema_min
+        ),
+
+        "scalp_preliminary_move_min_pct": (
+            scalp_move_min
+        ),
+
+        "scalp_sideways_required": (
+            scalp_require_sideways
+        ),
+
+        "scalp_sideways_pass": (
+            scalp_sideways_ok
+        ),
+
+        "sideways_context": sideways_evidence,
+
+        "scalp_quality_pending_unit6": (
+            scalp_ready
+        ),
+
+        "scalp_rejection_reason": (
+            scalp_rejection_reason
+        ),
+
+        # ----------------------------------------------------
+        # UNIT 6 QUALITY ASSESSMENT INPUTS
+        # ----------------------------------------------------
+
+        "scalp_quality_minimum": (
+            scalp_quality_minimum
+        ),
+
+        "scalp_price_weight_percent": (
+            setting_number(
+                p,
+                "price_action_weight_percent",
+                50.0
+            )
+        ),
+
+        "ema_compression_atr": (
+            analysis.get("ema_compression_atr")
+        ),
+
+        "scalp_range_atr": (
+            analysis.get("scalp_range_atr")
+        ),
+
+        "scalp_momentum_atr": (
+            analysis.get("scalp_momentum_atr")
+        ),
+
+        "price_overextended": overextended,
+
+        # ----------------------------------------------------
+        # TRANSACTION COST ESTIMATION
+        # ----------------------------------------------------
+
+        "estimated_taker_fee_pct": (
+            estimated_taker_fee
+        ),
+
+        "estimated_slippage_pct": (
+            estimated_slippage
+        ),
+
+        "estimated_round_trip_fee_pct": (
+            round_trip_fee
+        ),
+
+        "scalp_minimum_fee_coverage": (
+            fee_multiplier
+        ),
+
+        "estimated_fee_coverage_move_pct": (
+
+            round_trip_fee
+
+            * fee_multiplier
+        ),
+
+        # ----------------------------------------------------
+        # EXCLUSIVE STRATEGY ARBITRATION
+        # ----------------------------------------------------
+
+        "higher_mode_developing": (
+            higher_mode_developing
+        ),
+
+        "candidate_protected": (
+            candidate_stage == "DEVELOPING"
+        ),
+
+        "strategy_priority": (
+
+            "BREAKOUT",
+
+            "STRUCTURE",
+
+            "SCALP"
+        ),
+
+        # ----------------------------------------------------
+        # INFORMATIONAL SOURCE IDENTIFICATION
+        #
+        # NOT A VERSION VALIDATION REQUIREMENT.
+        # ----------------------------------------------------
+
+        "classification_source": (
+            "UNIT5_V9"
+        ),
+
+        "classification_scope": (
+            "NEW_ENTRY_STRATEGY"
+        ),
+    }
+
+    # ========================================================
+    # 5.17 CONSOLIDATED DIAGNOSTICS
+    #
+    # NO REPETITIVE PRINTING OF EVERY INDICATOR.
+    # NO STARTUP TEST REQUIREMENT.
+    # NO EXECUTION AUTHORIZATION ASSERTIONS.
+    # ========================================================
+
+    candidate["diagnostics"] = {
+
+        "breakout": {
+
+            "enabled": breakout_enabled,
+
+            "qualified": breakout_qualified,
+
+            "developing": breakout_developing,
+
+            "direction": breakout_side,
+
+            "votes_pass": breakout_votes_ok,
+
+            "momentum_pass": breakout_momentum_ok,
+
+            "reason": breakout_rejection_reason,
+        },
+
+        "structure": {
+
+            "enabled": structure_enabled,
+
+            "qualified": structure_qualified,
+
+            "developing": structure_developing,
+
+            "direction": structure_side,
+
+            "alignment": structure_ema_mode,
+
+            "votes_pass": structure_votes_ok,
+
+            "momentum_pass": structure_momentum_ok,
+
+            "extension_pass": structure_extension_ok,
+
+            "reason": structure_rejection_reason,
+        },
+
+        "scalp": {
+
+            "enabled": scalp_enabled,
+
+            "preliminary": scalp_preliminary,
+
+            "selected": scalp_ready,
+
+            "direction": scalp_direction_candidate,
+
+            "sideways_pass": scalp_sideways_ok,
+
+            "quality_pending": scalp_ready,
+
+            "reason": scalp_rejection_reason,
+        },
+    }
+
+    return candidate
+
+
+# ============================================================
+# 5.18 CONSOLIDATED CLASSIFICATION REPORTING
+#
+# ZERO INDENTATION.
+#
+# REPORTING IS OPTIONAL AND INDEPENDENT OF CLASSIFICATION.
+# NO REPORTING RESULT IS REQUIRED FOR EXECUTION.
+# ============================================================
+
+def unit_5_report(candidate):
+
+    message = (
+
+        f"UNIT 5 {candidate['symbol']}"
+
+        f" | MODE = {candidate['active_mode']}"
+
+        f" | CANDIDATE = {candidate['candidate_mode']}"
+
+        f" | STAGE = {candidate['candidate_stage']}"
+
+        f" | DIRECTION = {candidate['candidate_direction']}"
+
+        f" | QUALIFIED = {candidate['qualified']}"
+
+        f" | REASON = {candidate['qualification_reason']}"
+    )
+
+    log(message)
+
+
+# ============================================================
+# END COMPLETE UNIT 5 V9
+#
+# NO MANDATORY STARTUP EXECUTION.
+# NO GLOBAL CLASSIFICATION SNAPSHOT REQUIREMENT.
+# NO UNIT 5 READY FLAG.
+# NO DETERMINISTIC STARTUP TEST.
+#
+# CONTINUOUS SCAN CALLS UNIT 5 WITH FRESH MARKET EVIDENCE.
+#
+# UNIT 6 FOLLOWS.
+# ZERO INDENTATION.
+# ============================================================
