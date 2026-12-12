@@ -4920,3 +4920,673 @@ def unit_5_report(candidate):
 # UNIT 6 FOLLOWS.
 # ZERO INDENTATION.
 # ============================================================
+
+
+# ============================================================
+# START COMPLETE UNIT 6 V10
+# FINAL ADJUSTABLE SIGNAL QUALIFICATION
+# BASELINE: ORIGINAL 37278-LINE WORKING MODEL
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 6.1 NUMERIC HELPERS
+# ============================================================
+
+def unit_6_number(value, label):
+
+    if isinstance(value, bool):
+
+        raise ValueError(
+            "UNIT 6 INVALID " + label
+        )
+
+    try:
+
+        number = float(value)
+
+    except (
+        TypeError,
+        ValueError,
+        OverflowError
+    ) as exc:
+
+        raise ValueError(
+            "UNIT 6 INVALID " + label
+        ) from exc
+
+    if not math.isfinite(number):
+
+        raise ValueError(
+            "UNIT 6 NONFINITE " + label
+        )
+
+    return number
+
+
+def unit_6_direction(value):
+
+    if value > 0:
+
+        return "LONG"
+
+    if value < 0:
+
+        return "SHORT"
+
+    return "NONE"
+
+
+def unit_6_clamp(value, minimum, maximum):
+
+    return max(
+        minimum,
+        min(maximum, value)
+    )
+
+
+# ============================================================
+# 6.2 INDEPENDENT SCALP MOMENTUM PERSISTENCE
+#
+# ORIGINAL WORKING MODEL:
+#
+# MOMENTUM WINDOWS: 1M, 5M, 15M
+# REQUIRED AGREEMENT: 2 OF 3
+#
+# NO GLOBAL STATE.
+# NO DATABASE DEPENDENCY.
+# NO UNIT READINESS REQUIREMENT.
+# ============================================================
+
+def unit_6_momentum_persistence(
+    side,
+    move_1m,
+    move_5m,
+    move_15m
+):
+
+    move_1m = unit_6_number(
+        move_1m,
+        "1M MOMENTUM"
+    )
+
+    move_5m = unit_6_number(
+        move_5m,
+        "5M MOMENTUM"
+    )
+
+    move_15m = unit_6_number(
+        move_15m,
+        "15M MOMENTUM"
+    )
+
+    side = str(side).upper()
+
+    direction_1m = unit_6_direction(
+        move_1m
+    )
+
+    direction_5m = unit_6_direction(
+        move_5m
+    )
+
+    direction_15m = unit_6_direction(
+        move_15m
+    )
+
+    directions = (
+
+        direction_1m,
+
+        direction_5m,
+
+        direction_15m
+    )
+
+    window = len(directions)
+
+    required = 2
+
+    valid_side = side in (
+        "LONG",
+        "SHORT"
+    )
+
+    confirmations = (
+
+        sum(
+            direction == side
+            for direction in directions
+        )
+
+        if valid_side
+
+        else 0
+    )
+
+    momentum_conflict = bool(
+
+        valid_side
+
+        and direction_5m not in (
+            side,
+            "NONE"
+        )
+    )
+
+    return {
+
+        "direction": side,
+
+        "direction_1m": direction_1m,
+
+        "direction_5m": direction_5m,
+
+        "direction_15m": direction_15m,
+
+        "persistence_window": window,
+
+        "persistence_required": required,
+
+        "persistence_confirmations":
+            confirmations,
+
+        "persistence_directions":
+            directions,
+
+        "persistence_pass": bool(
+
+            valid_side
+
+            and confirmations >= required
+        ),
+
+        "fifteen_minute_support_pass": bool(
+
+            valid_side
+
+            and direction_15m == side
+        ),
+
+        "momentum_conflict":
+            momentum_conflict,
+    }
+
+
+# ============================================================
+# 6.3 INDEPENDENT SCALP QUALITY SCORING
+#
+# ORIGINAL SCORING DISTRIBUTION:
+#
+# PRICE ACTION              30 POINTS
+# MOMENTUM PERSISTENCE       20 POINTS
+# EMA LOCATION              15 POINTS
+# EMA QUALITY               15 POINTS
+# VOLATILITY / EXHAUSTION    20 POINTS
+#
+# TOTAL                    100 POINTS
+#
+# CAN BE CALLED DIRECTLY WITHOUT RUNNING
+# THE COMPLETE UNIT 6 ADMISSION FUNCTION.
+# ============================================================
+
+def unit_6_scalp_quality(
+    analysis,
+    side,
+    settings=None
+):
+
+    if settings is None:
+
+        settings = {}
+
+    side = str(side).upper()
+
+    def number(key):
+
+        return unit_6_number(
+            analysis[key],
+            key
+        )
+
+    def setting(key, default):
+
+        return unit_6_number(
+
+            settings.get(
+                key,
+                default
+            ),
+
+            key
+        )
+
+    # ========================================================
+    # MARKET INDICATORS
+    # ========================================================
+
+    price = number(
+        "latest_close"
+    )
+
+    ema19 = number("ema19")
+
+    ema50 = number("ema50")
+
+    ema100 = number("ema100")
+
+    atr = number("atr14")
+
+    move_1m = number(
+        "move_1m_pct"
+    )
+
+    move_5m = number(
+        "move_5m_pct"
+    )
+
+    move_15m = number(
+        "move_15m_pct"
+    )
+
+    compression_atr = number(
+        "ema_compression_atr"
+    )
+
+    if min(
+
+        price,
+
+        ema19,
+
+        ema50,
+
+        ema100,
+
+        atr
+
+    ) <= 0:
+
+        raise ValueError(
+            "UNIT 6 INVALID SCALP INDICATORS"
+        )
+
+    # ========================================================
+    # ADJUSTABLE QUALITY SETTINGS
+    # ========================================================
+
+    quality_minimum = setting(
+
+        "quality_threshold",
+
+        70.0
+    )
+
+    compression_limit = setting(
+
+        "ema_compression_atr_max",
+
+        0.7
+    )
+
+    minimum_move = setting(
+
+        "preliminary_move_5m_percent",
+
+        0.015
+    )
+
+    if not 0 <= quality_minimum <= 100:
+
+        raise ValueError(
+            "UNIT 6 INVALID QUALITY MINIMUM"
+        )
+
+    if min(
+
+        compression_limit,
+
+        minimum_move
+
+    ) < 0:
+
+        raise ValueError(
+            "UNIT 6 INVALID SCALP SETTINGS"
+        )
+
+    # ========================================================
+    # MOMENTUM PERSISTENCE
+    # ========================================================
+
+    persistence = unit_6_momentum_persistence(
+
+        side,
+
+        move_1m,
+
+        move_5m,
+
+        move_15m
+    )
+
+    direction_1m = persistence[
+        "direction_1m"
+    ]
+
+    direction_5m = persistence[
+        "direction_5m"
+    ]
+
+    confirmations = persistence[
+        "persistence_confirmations"
+    ]
+
+    window = persistence[
+        "persistence_window"
+    ]
+
+    # ========================================================
+    # EMA COMPRESSION AND PRICE EXTENSION
+    # ========================================================
+
+    ema_separation_pct = (
+
+        abs(ema19 - ema50)
+
+        / ema50
+
+        * 100.0
+    )
+
+    ema_compressed = (
+
+        compression_atr
+
+        <= compression_limit
+    )
+
+    extension_atr = (
+
+        abs(price - ema19)
+
+        / atr
+    )
+
+    # ========================================================
+    # ORIGINAL EARLY-ENTRY PROTECTION
+    #
+    # EXTREME EXTENSION: GREATER THAN 1.5 ATR
+    # EXTREME SPIKE: GREATER THAN 2 TIMES
+    #                AVERAGE 5M MOVEMENT
+    #
+    # BOTH CONDITIONS INDICATE A LATE IMPULSE.
+    # ========================================================
+
+    extreme_extension = (
+
+        extension_atr > 1.5
+    )
+
+    spike_ratio = (
+
+        abs(move_1m)
+
+        / max(
+
+            abs(move_5m) / 5.0,
+
+            0.000001
+        )
+    )
+
+    extreme_spike = (
+
+        spike_ratio > 2.0
+    )
+
+    late_impulse = bool(
+
+        extreme_extension
+
+        and extreme_spike
+    )
+
+    # ========================================================
+    # INITIALIZE QUALITY COMPONENTS
+    # ========================================================
+
+    price_action_score = 0.0
+
+    persistence_score = 0.0
+
+    location_score = 0.0
+
+    ema_score = 0.0
+
+    volatility_score = 0.0
+
+    valid_side = side in (
+
+        "LONG",
+
+        "SHORT"
+    )
+
+    if valid_side:
+
+        # ====================================================
+        # PRICE ACTION: MAXIMUM 30 POINTS
+        # ====================================================
+
+        if direction_5m == side:
+
+            price_action_score += 15
+
+        if direction_1m == side:
+
+            price_action_score += 10
+
+        if abs(move_5m) >= minimum_move:
+
+            price_action_score += 5
+
+        # ====================================================
+        # PERSISTENCE: MAXIMUM 20 POINTS
+        # ====================================================
+
+        persistence_score = (
+
+            20.0
+
+            * confirmations
+
+            / window
+        )
+
+        # ====================================================
+        # EMA LOCATION: MAXIMUM 15 POINTS
+        # ====================================================
+
+        ema19_location_pass = (
+
+            price >= ema19
+
+            if side == "LONG"
+
+            else price <= ema19
+        )
+
+        if ema19_location_pass:
+
+            location_score += 10
+
+        ema100_location_pass = (
+
+            price >= ema100
+
+            if side == "LONG"
+
+            else price <= ema100
+        )
+
+        if ema100_location_pass:
+
+            location_score += 5
+
+        # ====================================================
+        # EMA QUALITY: MAXIMUM 15 POINTS
+        # ====================================================
+
+        if ema_compressed:
+
+            ema_score += 10
+
+        ema_alignment_pass = (
+
+            ema19 >= ema50
+
+            if side == "LONG"
+
+            else ema19 <= ema50
+        )
+
+        if ema_alignment_pass:
+
+            ema_score += 5
+
+        # ====================================================
+        # VOLATILITY AND EXHAUSTION: MAXIMUM 20 POINTS
+        # ====================================================
+
+        if not extreme_extension:
+
+            volatility_score += 10
+
+        if not extreme_spike:
+
+            volatility_score += 5
+
+        if not late_impulse:
+
+            volatility_score += 5
+
+    # ========================================================
+    # FINAL QUALITY SCORE
+    # ========================================================
+
+    quality_score = round(
+
+        unit_6_clamp(
+
+            price_action_score
+
+            + persistence_score
+
+            + location_score
+
+            + ema_score
+
+            + volatility_score,
+
+            0.0,
+
+            100.0
+        ),
+
+        2
+    )
+
+    quality_pass = bool(
+
+        valid_side
+
+        and quality_score >= quality_minimum
+    )
+
+    # ========================================================
+    # INDEPENDENT QUALITY RESULT
+    # ========================================================
+
+    result = {
+
+        "direction": side,
+
+        "scalp_quality_score":
+            quality_score,
+
+        "scalp_quality_minimum":
+            quality_minimum,
+
+        "scalp_quality_pass":
+            quality_pass,
+
+        "ema_compressed":
+            ema_compressed,
+
+        "compression_threshold_atr":
+            compression_limit,
+
+        "ema_compression_atr":
+            compression_atr,
+
+        "ema_separation_pct":
+            ema_separation_pct,
+
+        "extension_atr":
+            extension_atr,
+
+        "spike_ratio":
+            spike_ratio,
+
+        "extreme_extension":
+            extreme_extension,
+
+        "extreme_spike":
+            extreme_spike,
+
+        "late_impulse":
+            late_impulse,
+
+        "scalp_quality_details": {
+
+            "price_action_score":
+                price_action_score,
+
+            "persistence_score":
+                round(persistence_score, 2),
+
+            "ema_location_score":
+                location_score,
+
+            "ema_quality_score":
+                ema_score,
+
+            "volatility_score":
+                volatility_score,
+
+            "extreme_extension":
+                extreme_extension,
+
+            "extreme_spike":
+                extreme_spike,
+
+            "late_impulse":
+                late_impulse,
+        },
+    }
+
+    result.update(
+        persistence
+    )
+
+    return result
+
+
+# ============================================================
+# END COMPLETE UNIT 6 V10 - PART 1
+#
+# ALL FUNCTIONS ABOVE ARE COMPLETE.
+#
+# PART 2 STARTS AT ZERO INDENTATION.
+# ============================================================
