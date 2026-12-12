@@ -8706,3 +8706,1768 @@ def unit_7_symmetrical_quantities(
 #
 # PART 2 STARTS AT ZERO INDENTATION.
 # ============================================================
+
+
+# ============================================================
+# START COMPLETE UNIT 7 V11 - PART 2
+#
+# INDEPENDENT DYNAMIC ATR PROTECTION
+# ADJUSTABLE HEDGE AND RECOVERY THRESHOLDS
+# PROGRESSIVE BACKUP CALCULATIONS
+#
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 7.9 ADJUSTABLE HEDGE ATR THRESHOLDS
+#
+# EXISTING RENDER VARIABLE:
+#
+# HEDGE_ATR_THRESHOLDS
+#
+# DEFAULT:
+#
+# 1,2,-1,-2
+#
+# H1 = ADVERSE ATR INDEX 1
+# H2 = ADVERSE ATR INDEX 2
+# R1 = RECOVERY ATR INDEX -1
+# R2 = RECOVERY ATR INDEX -2
+#
+# NEGATIVE RECOVERY VALUES REPRESENT MOVEMENT
+# IN THE OPPOSITE DIRECTION TO ADVERSE MOVEMENT.
+#
+# INTERNAL DISTANCE CALCULATIONS USE POSITIVE
+# MAGNITUDES.
+# ============================================================
+
+def unit_7_parse_hedge_thresholds(raw):
+
+    if isinstance(raw, str):
+
+        values = [
+
+            item.strip()
+
+            for item in raw.split(",")
+        ]
+
+    elif isinstance(raw, (list, tuple)):
+
+        values = list(raw)
+
+    else:
+
+        raise ValueError(
+            "UNIT 7 INVALID HEDGE THRESHOLDS"
+        )
+
+    if len(values) != 4:
+
+        raise ValueError(
+
+            "UNIT 7 EXPECTED FOUR "
+
+            "HEDGE ATR THRESHOLDS"
+        )
+
+    try:
+
+        h1, h2, r1, r2 = [
+
+            Decimal(str(value))
+
+            for value in values
+        ]
+
+    except (
+
+        InvalidOperation,
+
+        ValueError,
+
+        TypeError
+
+    ) as exc:
+
+        raise ValueError(
+
+            "UNIT 7 INVALID HEDGE ATR VALUES"
+
+        ) from exc
+
+    if not all(
+
+        value.is_finite()
+
+        for value in (h1, h2, r1, r2)
+    ):
+
+        raise ValueError(
+            "UNIT 7 NONFINITE HEDGE THRESHOLDS"
+        )
+
+    if not (
+
+        Decimal("0") < h1 < h2
+
+        and r2 < r1 < Decimal("0")
+    ):
+
+        raise ValueError(
+
+            "UNIT 7 EXPECTED "
+
+            "0 < H1 < H2 AND R2 < R1 < 0"
+        )
+
+    return {
+
+        "h1_atr": h1,
+
+        "h2_atr": h2,
+
+        "r1_atr": r1,
+
+        "r2_atr": r2,
+
+        "h1_multiplier": h1,
+
+        "h2_multiplier": h2,
+
+        "r1_multiplier": abs(r1),
+
+        "r2_multiplier": abs(r2),
+
+        "render_value": ",".join(
+
+            format(value, "f")
+
+            for value in (h1, h2, r1, r2)
+        ),
+    }
+
+
+# ============================================================
+# 7.10 HEDGE THRESHOLD ACCEPTANCE CALCULATION
+#
+# RECEIVE REQUESTED VALUES.
+# CHECK NUMERIC VALIDITY.
+# ACCEPT OR REJECT.
+#
+# REJECTED REQUEST RETAINS PREVIOUS VALID VALUES.
+#
+# PERSISTENCE AND TELEGRAM NOTIFICATION
+# REMAIN THE RESPONSIBILITY OF THE
+# CONFIGURATION CONTROLLER.
+# ============================================================
+
+def unit_7_hedge_threshold_decision(
+    requested=None,
+    previous_accepted=None
+):
+
+    default_values = (
+        "1,2,-1,-2"
+    )
+
+    if previous_accepted is None:
+
+        previous_accepted = default_values
+
+    previous = unit_7_parse_hedge_thresholds(
+
+        previous_accepted
+    )
+
+    if requested is None:
+
+        requested = os.getenv(
+
+            "HEDGE_ATR_THRESHOLDS"
+        )
+
+    if requested is None:
+
+        return {
+
+            "accepted": True,
+
+            "changed": False,
+
+            "status": "UNCHANGED",
+
+            "requested": None,
+
+            "active": previous,
+
+            "active_render_value":
+                previous["render_value"],
+
+            "reason":
+                "PREVIOUS_CONFIGURATION_RETAINED",
+        }
+
+    try:
+
+        proposed = unit_7_parse_hedge_thresholds(
+
+            requested
+        )
+
+    except (
+
+        ValueError,
+
+        InvalidOperation,
+
+        TypeError
+
+    ) as exc:
+
+        return {
+
+            "accepted": False,
+
+            "changed": False,
+
+            "status": "REJECTED",
+
+            "requested": str(requested),
+
+            "active": previous,
+
+            "active_render_value":
+                previous["render_value"],
+
+            "reason": str(exc),
+        }
+
+    changed = any(
+
+        proposed[key] != previous[key]
+
+        for key in (
+
+            "h1_atr",
+
+            "h2_atr",
+
+            "r1_atr",
+
+            "r2_atr"
+        )
+    )
+
+    return {
+
+        "accepted": True,
+
+        "changed": changed,
+
+        "status": (
+
+            "ACCEPTED"
+
+            if changed
+
+            else "UNCHANGED"
+        ),
+
+        "requested": str(requested),
+
+        "active": proposed,
+
+        "active_render_value":
+            proposed["render_value"],
+
+        "reason":
+            "VALID_HEDGE_ATR_CONFIGURATION",
+    }
+
+
+# ============================================================
+# 7.11 INDEPENDENT ADVERSE PEAK TRACKING
+#
+# LONG:
+# LOWEST ADVERSE PRICE OBSERVED.
+#
+# SHORT:
+# HIGHEST ADVERSE PRICE OBSERVED.
+#
+# RECOVERY REFERENCE MUST NOT FOLLOW PRICE
+# IN THE FAVOURABLE DIRECTION.
+# ============================================================
+
+def unit_7_update_adverse_peak(
+    direction,
+    original_entry,
+    current_mark,
+    previous_peak=None
+):
+
+    side = str(direction).upper()
+
+    entry = unit_7_decimal(
+
+        original_entry,
+
+        "ORIGINAL ENTRY"
+    )
+
+    mark = unit_7_decimal(
+
+        current_mark,
+
+        "CURRENT MARK"
+    )
+
+    if previous_peak is None:
+
+        previous_peak = entry
+
+    peak = unit_7_decimal(
+
+        previous_peak,
+
+        "PREVIOUS ADVERSE PEAK"
+    )
+
+    if side == "LONG":
+
+        updated_peak = min(
+
+            entry,
+
+            peak,
+
+            mark
+        )
+
+    elif side == "SHORT":
+
+        updated_peak = max(
+
+            entry,
+
+            peak,
+
+            mark
+        )
+
+    else:
+
+        raise ValueError(
+            "UNIT 7 INVALID POSITION DIRECTION"
+        )
+
+    return updated_peak
+
+
+# ============================================================
+# 7.12 INDEPENDENT DYNAMIC ATR PRICE REFERENCES
+#
+# H1 AND H2:
+# ORIGINAL CONFIRMED ENTRY PRICE.
+#
+# R1 AND R2:
+# TRACKED ADVERSE PEAK PRICE.
+#
+# ATR:
+# LATEST VALID DYNAMIC ATR.
+#
+# NO FIXED ATR FROM ENTRY TIME.
+# NO FIXED STOP LOSS.
+# ============================================================
+
+def unit_7_hedge_price_references(
+    direction,
+    original_entry,
+    adverse_peak,
+    dynamic_atr,
+    thresholds=None
+):
+
+    side = str(direction).upper()
+
+    entry = unit_7_decimal(
+
+        original_entry,
+
+        "ORIGINAL ENTRY"
+    )
+
+    peak = unit_7_decimal(
+
+        adverse_peak,
+
+        "ADVERSE PEAK"
+    )
+
+    atr = unit_7_decimal(
+
+        dynamic_atr,
+
+        "DYNAMIC ATR"
+    )
+
+    if thresholds is None:
+
+        thresholds = unit_7_parse_hedge_thresholds(
+
+            "1,2,-1,-2"
+        )
+
+    elif not isinstance(thresholds, dict):
+
+        thresholds = unit_7_parse_hedge_thresholds(
+
+            thresholds
+        )
+
+    h1_multiplier = unit_7_decimal(
+
+        thresholds["h1_multiplier"],
+
+        "H1 ATR MULTIPLIER"
+    )
+
+    h2_multiplier = unit_7_decimal(
+
+        thresholds["h2_multiplier"],
+
+        "H2 ATR MULTIPLIER"
+    )
+
+    r1_multiplier = unit_7_decimal(
+
+        thresholds["r1_multiplier"],
+
+        "R1 ATR MULTIPLIER"
+    )
+
+    r2_multiplier = unit_7_decimal(
+
+        thresholds["r2_multiplier"],
+
+        "R2 ATR MULTIPLIER"
+    )
+
+    if not (
+
+        h1_multiplier < h2_multiplier
+
+        and r1_multiplier < r2_multiplier
+    ):
+
+        raise ValueError(
+
+            "UNIT 7 INVALID ATR THRESHOLD ORDER"
+        )
+
+    # ========================================================
+    # LONG POSITION
+    # ========================================================
+
+    if side == "LONG":
+
+        h1_price = (
+
+            entry - atr * h1_multiplier
+        )
+
+        h2_price = (
+
+            entry - atr * h2_multiplier
+        )
+
+        r1_price = (
+
+            peak + atr * r1_multiplier
+        )
+
+        r2_price = (
+
+            peak + atr * r2_multiplier
+        )
+
+    # ========================================================
+    # SHORT POSITION
+    # ========================================================
+
+    elif side == "SHORT":
+
+        h1_price = (
+
+            entry + atr * h1_multiplier
+        )
+
+        h2_price = (
+
+            entry + atr * h2_multiplier
+        )
+
+        r1_price = (
+
+            peak - atr * r1_multiplier
+        )
+
+        r2_price = (
+
+            peak - atr * r2_multiplier
+        )
+
+    else:
+
+        raise ValueError(
+            "UNIT 7 INVALID HEDGE DIRECTION"
+        )
+
+    return {
+
+        "direction": side,
+
+        "original_entry": entry,
+
+        "adverse_peak": peak,
+
+        "dynamic_atr": atr,
+
+        "h1_price": h1_price,
+
+        "h2_price": h2_price,
+
+        "r1_price": r1_price,
+
+        "r2_price": r2_price,
+
+        "h1_multiplier": h1_multiplier,
+
+        "h2_multiplier": h2_multiplier,
+
+        "r1_multiplier": r1_multiplier,
+
+        "r2_multiplier": r2_multiplier,
+
+        "hedge_reference":
+            "ORIGINAL_ENTRY",
+
+        "recovery_reference":
+            "ADVERSE_PEAK",
+    }
+
+
+# ============================================================
+# 7.13 INDEPENDENT DYNAMIC ATR INDICES
+#
+# ADVERSE INDEX:
+# POSITIVE DISTANCE FROM ORIGINAL ENTRY.
+#
+# RECOVERY INDEX:
+# POSITIVE DISTANCE FROM ADVERSE PEAK.
+#
+# SIGNED RECOVERY INDEX:
+# NEGATIVE RECOVERY DISTANCE.
+#
+# BOTH REPRESENTATIONS ARE PROVIDED TO AVOID
+# CONFUSION BETWEEN DIRECTION AND MAGNITUDE.
+# ============================================================
+
+def unit_7_atr_indices(
+    direction,
+    original_entry,
+    adverse_peak,
+    current_mark,
+    dynamic_atr
+):
+
+    side = str(direction).upper()
+
+    entry = unit_7_decimal(
+
+        original_entry,
+
+        "ORIGINAL ENTRY"
+    )
+
+    peak = unit_7_decimal(
+
+        adverse_peak,
+
+        "ADVERSE PEAK"
+    )
+
+    mark = unit_7_decimal(
+
+        current_mark,
+
+        "CURRENT MARK"
+    )
+
+    atr = unit_7_decimal(
+
+        dynamic_atr,
+
+        "DYNAMIC ATR"
+    )
+
+    zero = Decimal("0")
+
+    if side == "LONG":
+
+        adverse_distance = max(
+
+            zero,
+
+            entry - mark
+        )
+
+        recovery_distance = max(
+
+            zero,
+
+            mark - peak
+        )
+
+    elif side == "SHORT":
+
+        adverse_distance = max(
+
+            zero,
+
+            mark - entry
+        )
+
+        recovery_distance = max(
+
+            zero,
+
+            peak - mark
+        )
+
+    else:
+
+        raise ValueError(
+            "UNIT 7 INVALID ATR DIRECTION"
+        )
+
+    adverse_index = (
+
+        adverse_distance / atr
+    )
+
+    recovery_index = (
+
+        recovery_distance / atr
+    )
+
+    return {
+
+        "adverse_distance":
+            adverse_distance,
+
+        "recovery_distance":
+            recovery_distance,
+
+        "adverse_atr_index":
+            adverse_index,
+
+        "recovery_atr_index":
+            recovery_index,
+
+        "signed_recovery_atr_index":
+            -recovery_index,
+    }
+
+
+# ============================================================
+# 7.14 INDEPENDENT INCLUSIVE ATR TRIGGERS
+#
+# H1 OR MORE.
+# H2 OR MORE.
+# R1 OR MORE.
+# R2 OR MORE.
+#
+# NO EXACT PRICE EQUALITY REQUIREMENT.
+# NO CROSSING EVENT REQUIREMENT.
+# NO PROCESSED-ON-CROSS RESTRICTION.
+# ============================================================
+
+def unit_7_hedge_triggers(
+    direction,
+    original_entry,
+    adverse_peak,
+    current_mark,
+    dynamic_atr,
+    thresholds=None
+):
+
+    peak = unit_7_update_adverse_peak(
+
+        direction=direction,
+
+        original_entry=original_entry,
+
+        current_mark=current_mark,
+
+        previous_peak=adverse_peak
+    )
+
+    references = unit_7_hedge_price_references(
+
+        direction=direction,
+
+        original_entry=original_entry,
+
+        adverse_peak=peak,
+
+        dynamic_atr=dynamic_atr,
+
+        thresholds=thresholds
+    )
+
+    indices = unit_7_atr_indices(
+
+        direction=direction,
+
+        original_entry=original_entry,
+
+        adverse_peak=peak,
+
+        current_mark=current_mark,
+
+        dynamic_atr=dynamic_atr
+    )
+
+    adverse_index = indices[
+        "adverse_atr_index"
+    ]
+
+    recovery_index = indices[
+        "recovery_atr_index"
+    ]
+
+    h1_reached = (
+
+        adverse_index
+
+        >= references["h1_multiplier"]
+    )
+
+    h2_reached = (
+
+        adverse_index
+
+        >= references["h2_multiplier"]
+    )
+
+    r1_reached = (
+
+        recovery_index
+
+        >= references["r1_multiplier"]
+    )
+
+    r2_reached = (
+
+        recovery_index
+
+        >= references["r2_multiplier"]
+    )
+
+    result = dict(references)
+
+    result.update(indices)
+
+    result.update({
+
+        "current_mark":
+
+            unit_7_decimal(
+
+                current_mark,
+
+                "CURRENT MARK"
+            ),
+
+        "h1_reached": h1_reached,
+
+        "h2_reached": h2_reached,
+
+        "r1_reached": r1_reached,
+
+        "r2_reached": r2_reached,
+
+        "combined_h1_h2_reached":
+
+            h1_reached and h2_reached,
+
+        "combined_r1_r2_reached":
+
+            r1_reached and r2_reached,
+    })
+
+    return result
+
+
+# ============================================================
+# 7.15 INDEPENDENT HEDGE / RECOVERY TARGET SELECTION
+#
+# USE ACTUAL CONFIRMED QUANTITIES.
+#
+# TARGETS ARE CUMULATIVE.
+#
+# UNIT 14 EXECUTES ONLY THE OUTSTANDING DIFFERENCE.
+#
+# H1 + H2 MAY BE COMBINED.
+# R1 + R2 MAY BE COMBINED.
+#
+# DIRECT R1 AFTER H1 BEFORE H2.
+#
+# RECOVERY TAKES PRIORITY WHEN AN EXISTING
+# HEDGE HAS REACHED A RECOVERY THRESHOLD.
+# ============================================================
+
+def unit_7_protection_target(
+    triggers,
+    quantities,
+    confirmed_hedge_quantity=0,
+    confirmed_recovery_quantity=0,
+    tp1_completed=False,
+    backup_started=False,
+    recovery_started=False
+):
+
+    zero = Decimal("0")
+
+    original = unit_7_decimal(
+
+        quantities["original_quantity"],
+
+        "ORIGINAL QUANTITY",
+
+        allow_zero=True
+    )
+
+    h1_quantity = unit_7_decimal(
+
+        quantities["h1_quantity"],
+
+        "H1 QUANTITY",
+
+        allow_zero=True
+    )
+
+    r1_quantity = unit_7_decimal(
+
+        quantities["r1_quantity"],
+
+        "R1 QUANTITY",
+
+        allow_zero=True
+    )
+
+    hedged = unit_7_decimal(
+
+        confirmed_hedge_quantity,
+
+        "CONFIRMED HEDGE QUANTITY",
+
+        allow_zero=True
+    )
+
+    recovered = unit_7_decimal(
+
+        confirmed_recovery_quantity,
+
+        "CONFIRMED RECOVERY QUANTITY",
+
+        allow_zero=True
+    )
+
+    if recovered > hedged or hedged > original:
+
+        raise ValueError(
+
+            "UNIT 7 INCONSISTENT "
+
+            "CONFIRMED PROTECTION QUANTITIES"
+        )
+
+    outstanding_hedge = (
+
+        hedged - recovered
+    )
+
+    action = "NONE"
+
+    stage = "NONE"
+
+    target = zero
+
+    remaining = zero
+
+    reason = "NO_PROTECTION_TRIGGER"
+
+    # ========================================================
+    # EXISTING HEDGE RECOVERY
+    #
+    # R2 OR MORE RECOVERS ALL CONFIRMED HEDGE.
+    #
+    # DIRECT R1 AFTER H1 RECOVERS ONLY
+    # THE ACTUALLY CONFIRMED HEDGE QUANTITY.
+    # ========================================================
+
+    if outstanding_hedge > zero:
+
+        if triggers.get(
+            "r2_reached",
+            False
+        ):
+
+            action = "RECOVER"
+
+            stage = (
+
+                "R1_R2"
+
+                if recovered == zero
+
+                else "R2"
+            )
+
+            target = hedged
+
+            remaining = (
+
+                target - recovered
+            )
+
+            reason = (
+                "RECOVERY_ATR_THRESHOLD_REACHED"
+            )
+
+        elif triggers.get(
+            "r1_reached",
+            False
+        ):
+
+            target = min(
+
+                hedged,
+
+                r1_quantity
+            )
+
+            if quantities.get(
+                "single_stage_required",
+                False
+            ):
+
+                target = hedged
+
+            if target > recovered:
+
+                action = "RECOVER"
+
+                stage = "R1"
+
+                remaining = (
+
+                    target - recovered
+                )
+
+                reason = (
+                    "DIRECT_OR_NORMAL_R1_RECOVERY"
+                )
+
+    # ========================================================
+    # HEDGE EXPANSION
+    #
+    # NO NEW HEDGE AFTER TP1.
+    # NO NEW HEDGE AFTER BACKUP ACTIVATION.
+    #
+    # ONCE RECOVERY HAS STARTED, DO NOT
+    # REOPEN THE SAME COMPLETED HEDGE STAGES.
+    # ========================================================
+
+    if action == "NONE":
+
+        if tp1_completed:
+
+            reason = (
+                "NEW_HEDGE_DISABLED_AFTER_TP1"
+            )
+
+        elif backup_started:
+
+            reason = (
+                "NEW_HEDGE_DISABLED_AFTER_BACKUP"
+            )
+
+        elif recovery_started or recovered > zero:
+
+            reason = (
+                "RECOVERY_SEQUENCE_ACTIVE"
+            )
+
+        elif triggers.get(
+            "h2_reached",
+            False
+        ):
+
+            target = original
+
+            if target > hedged:
+
+                action = "HEDGE"
+
+                stage = (
+
+                    "H1_H2"
+
+                    if hedged == zero
+
+                    else "H2"
+                )
+
+                remaining = (
+
+                    target - hedged
+                )
+
+                reason = (
+                    "H2_OR_COMBINED_THRESHOLD_REACHED"
+                )
+
+        elif triggers.get(
+            "h1_reached",
+            False
+        ):
+
+            target = h1_quantity
+
+            if quantities.get(
+                "single_stage_required",
+                False
+            ):
+
+                target = original
+
+            if target > hedged:
+
+                action = "HEDGE"
+
+                stage = "H1"
+
+                remaining = (
+
+                    target - hedged
+                )
+
+                reason = (
+                    "H1_THRESHOLD_REACHED"
+                )
+
+    return {
+
+        "action": action,
+
+        "stage": stage,
+
+        "target_quantity": target,
+
+        "remaining_quantity": remaining,
+
+        "confirmed_hedge_quantity":
+            hedged,
+
+        "confirmed_recovery_quantity":
+            recovered,
+
+        "outstanding_hedge_quantity":
+            outstanding_hedge,
+
+        "action_required":
+
+            action != "NONE"
+
+            and remaining > zero,
+
+        "reason": reason,
+    }
+
+
+# ============================================================
+# 7.16 INDEPENDENT PROGRESSIVE BACKUP MARGIN
+#
+# ORIGINAL DYNAMIC FORMULA:
+#
+# BACKUP MARGIN =
+# CURRENT AVAILABLE BALANCE * BACKUP PERCENT
+#
+# DEFAULT 0.5 PERCENT.
+#
+# CALCULATED AGAIN FOR EVERY BACKUP.
+# NO BACKUP MULTIPLIERS.
+# NO MARTINGALE.
+# NO FIVE-BACKUP ADVANCE RESERVATION.
+# ============================================================
+
+def unit_7_backup_margin(
+    available_balance,
+    backup_percent=0.5
+):
+
+    available = unit_7_decimal(
+
+        available_balance,
+
+        "AVAILABLE BALANCE",
+
+        allow_zero=True
+    )
+
+    percent = unit_7_decimal(
+
+        backup_percent,
+
+        "BACKUP MARGIN PERCENT",
+
+        allow_zero=True
+    )
+
+    if percent > Decimal("100"):
+
+        raise ValueError(
+
+            "UNIT 7 BACKUP PERCENT ABOVE 100"
+        )
+
+    return (
+
+        available
+
+        * percent
+
+        / Decimal("100")
+    )
+
+
+# ============================================================
+# 7.17 INDEPENDENT FRESH LIQUIDATION TRIGGER
+#
+# DEFAULT BUFFER: 0.3 PERCENT.
+#
+# LONG:
+# TRIGGER ABOVE LIQUIDATION PRICE.
+#
+# SHORT:
+# TRIGGER BELOW LIQUIDATION PRICE.
+#
+# INTENDED TO ACT BEFORE LIQUIDATION.
+#
+# NO STORED ORIGINAL LIQUIDATION PRICE.
+# ============================================================
+
+def unit_7_backup_trigger(
+    liquidation_price,
+    direction,
+    buffer_percent=0.3
+):
+
+    liquidation = unit_7_decimal(
+
+        liquidation_price,
+
+        "FRESH LIQUIDATION PRICE"
+    )
+
+    buffer = unit_7_decimal(
+
+        buffer_percent,
+
+        "LIQUIDATION BUFFER PERCENT",
+
+        allow_zero=True
+    )
+
+    if buffer >= Decimal("100"):
+
+        raise ValueError(
+
+            "UNIT 7 INVALID LIQUIDATION BUFFER"
+        )
+
+    ratio = (
+
+        buffer / Decimal("100")
+    )
+
+    side = str(direction).upper()
+
+    if side == "LONG":
+
+        return liquidation * (
+
+            Decimal("1") + ratio
+        )
+
+    if side == "SHORT":
+
+        return liquidation * (
+
+            Decimal("1") - ratio
+        )
+
+    raise ValueError(
+
+        "UNIT 7 INVALID BACKUP DIRECTION"
+    )
+
+
+# ============================================================
+# 7.18 INDEPENDENT INCLUSIVE BACKUP TRIGGER
+#
+# NO EXACT CROSSING REQUIREMENT.
+#
+# RECALCULATED USING CURRENT EXCHANGE
+# LIQUIDATION PRICE BEFORE EACH BACKUP.
+# ============================================================
+
+def unit_7_backup_trigger_status(
+    direction,
+    liquidation_price,
+    current_mark,
+    buffer_percent=0.3
+):
+
+    side = str(direction).upper()
+
+    mark = unit_7_decimal(
+
+        current_mark,
+
+        "CURRENT MARK"
+    )
+
+    liquidation = unit_7_decimal(
+
+        liquidation_price,
+
+        "FRESH LIQUIDATION PRICE"
+    )
+
+    trigger = unit_7_backup_trigger(
+
+        liquidation_price=liquidation,
+
+        direction=side,
+
+        buffer_percent=buffer_percent
+    )
+
+    if side == "LONG":
+
+        reached = mark <= trigger
+
+        liquidation_reached = (
+
+            mark <= liquidation
+        )
+
+    elif side == "SHORT":
+
+        reached = mark >= trigger
+
+        liquidation_reached = (
+
+            mark >= liquidation
+        )
+
+    else:
+
+        raise ValueError(
+
+            "UNIT 7 INVALID BACKUP DIRECTION"
+        )
+
+    return {
+
+        "direction": side,
+
+        "current_mark": mark,
+
+        "liquidation_price": liquidation,
+
+        "backup_trigger_price": trigger,
+
+        "backup_trigger_reached": reached,
+
+        "liquidation_price_reached":
+            liquidation_reached,
+
+        "buffer_percent":
+
+            unit_7_decimal(
+
+                buffer_percent,
+
+                "BUFFER PERCENT",
+
+                allow_zero=True
+            ),
+    }
+
+
+# ============================================================
+# 7.19 INDEPENDENT EXPOSURE CAP CALCULATION
+#
+# ORIGINAL EQUITY-BASED EXPOSURE POLICY.
+#
+# INCLUDES:
+#
+# CURRENT INITIAL POSITION MARGIN.
+# CURRENT BACKUP POSITION MARGIN.
+# CURRENT HEDGE POSITION MARGIN.
+# PENDING RESERVED ORDER MARGIN.
+#
+# NO DOUBLE COUNTING.
+#
+# DEFAULT CAP 35 PERCENT.
+# MAXIMUM CAP 100 PERCENT.
+# ============================================================
+
+def unit_7_exposure_capacity(
+    account_equity,
+    available_balance,
+    initial_margin=0,
+    filled_backup_margin=0,
+    hedge_margin=0,
+    pending_margin=0,
+    exposure_cap_percent=35
+):
+
+    zero = Decimal("0")
+
+    equity = unit_7_decimal(
+
+        account_equity,
+
+        "ACCOUNT EQUITY",
+
+        allow_zero=True
+    )
+
+    available = unit_7_decimal(
+
+        available_balance,
+
+        "AVAILABLE BALANCE",
+
+        allow_zero=True
+    )
+
+    initial = unit_7_decimal(
+
+        initial_margin,
+
+        "CURRENT INITIAL MARGIN",
+
+        allow_zero=True
+    )
+
+    backups = unit_7_decimal(
+
+        filled_backup_margin,
+
+        "CURRENT BACKUP MARGIN",
+
+        allow_zero=True
+    )
+
+    hedge = unit_7_decimal(
+
+        hedge_margin,
+
+        "CURRENT HEDGE MARGIN",
+
+        allow_zero=True
+    )
+
+    pending = unit_7_decimal(
+
+        pending_margin,
+
+        "PENDING RESERVED MARGIN",
+
+        allow_zero=True
+    )
+
+    cap_percent = unit_7_decimal(
+
+        exposure_cap_percent,
+
+        "EXPOSURE CAP PERCENT",
+
+        allow_zero=True
+    )
+
+    if cap_percent > Decimal("100"):
+
+        raise ValueError(
+
+            "UNIT 7 EXPOSURE CAP ABOVE 100"
+        )
+
+    exposure_limit = (
+
+        equity
+
+        * cap_percent
+
+        / Decimal("100")
+    )
+
+    current_exposure = (
+
+        initial
+
+        + backups
+
+        + hedge
+
+        + pending
+    )
+
+    remaining_capacity = max(
+
+        zero,
+
+        exposure_limit - current_exposure
+    )
+
+    executable_capacity = min(
+
+        available,
+
+        remaining_capacity
+    )
+
+    exposure_percent = (
+
+        current_exposure
+
+        / equity
+
+        * Decimal("100")
+
+        if equity > zero
+
+        else None
+    )
+
+    return {
+
+        "account_equity": equity,
+
+        "available_balance": available,
+
+        "initial_margin": initial,
+
+        "filled_backup_margin": backups,
+
+        "hedge_margin": hedge,
+
+        "pending_margin": pending,
+
+        "current_exposure": current_exposure,
+
+        "current_exposure_percent":
+            exposure_percent,
+
+        "exposure_cap_percent":
+            cap_percent,
+
+        "exposure_limit_usdt":
+            exposure_limit,
+
+        "remaining_exposure_capacity":
+            remaining_capacity,
+
+        "executable_margin_capacity":
+            executable_capacity,
+
+        "exposure_cap_reached":
+
+            remaining_capacity <= zero,
+    }
+
+
+# ============================================================
+# 7.20 INDEPENDENT PROGRESSIVE BACKUP SIZING
+#
+# CALCULATE ONE BACKUP AT A TIME.
+#
+# B1 -> B2 -> B3 -> B4 -> B5.
+#
+# NO REQUIREMENT TO FUND ALL FIVE BACKUPS.
+#
+# NO AUTOMATIC INCREASE TO REQUESTED MARGIN.
+#
+# PARTIAL FUNDING MAY PROCEED WHEN THE
+# AVAILABLE EXECUTABLE QUANTITY PERMITS.
+# ============================================================
+
+def unit_7_progressive_backup_size(
+    stage,
+    available_balance,
+    account_equity,
+    leverage,
+    mark_price,
+    quantity_step,
+    minimum_quantity,
+    contract_multiplier,
+    minimum_notional=0,
+    backup_percent=0.5,
+    exposure_cap_percent=35,
+    initial_margin=0,
+    filled_backup_margin=0,
+    hedge_margin=0,
+    pending_margin=0,
+    stage_margin_already_filled=0,
+    stage_target_margin=None
+):
+
+    stage = str(stage).upper()
+
+    if stage not in (
+
+        "B1",
+
+        "B2",
+
+        "B3",
+
+        "B4",
+
+        "B5"
+    ):
+
+        raise ValueError(
+
+            "UNIT 7 INVALID BACKUP STAGE"
+        )
+
+    zero = Decimal("0")
+
+    available = unit_7_decimal(
+
+        available_balance,
+
+        "AVAILABLE BALANCE",
+
+        allow_zero=True
+    )
+
+    filled_stage_margin = unit_7_decimal(
+
+        stage_margin_already_filled,
+
+        "STAGE FILLED MARGIN",
+
+        allow_zero=True
+    )
+
+    # ========================================================
+    # CALCULATE NEW STAGE TARGET
+    #
+    # ONCE A STAGE STARTS, UNIT 14 RETAINS ITS
+    # TARGET MARGIN TO PREVENT ENDLESS RESIZING.
+    # ========================================================
+
+    if stage_target_margin is None:
+
+        target_margin = unit_7_backup_margin(
+
+            available_balance=available,
+
+            backup_percent=backup_percent
+        )
+
+    else:
+
+        target_margin = unit_7_decimal(
+
+            stage_target_margin,
+
+            "EXISTING STAGE TARGET MARGIN",
+
+            allow_zero=True
+        )
+
+    remaining_stage_margin = max(
+
+        zero,
+
+        target_margin - filled_stage_margin
+    )
+
+    # ========================================================
+    # CURRENT EXPOSURE CAPACITY
+    # ========================================================
+
+    exposure = unit_7_exposure_capacity(
+
+        account_equity=account_equity,
+
+        available_balance=available,
+
+        initial_margin=initial_margin,
+
+        filled_backup_margin=filled_backup_margin,
+
+        hedge_margin=hedge_margin,
+
+        pending_margin=pending_margin,
+
+        exposure_cap_percent=exposure_cap_percent
+    )
+
+    executable_capacity = exposure[
+        "executable_margin_capacity"
+    ]
+
+    # ========================================================
+    # PROGRESSIVE EXECUTABLE MARGIN
+    #
+    # DO NOT REQUIRE THE COMPLETE TARGET
+    # WHEN A SMALLER VALID ORDER CAN EXECUTE.
+    # ========================================================
+
+    executable_margin = min(
+
+        remaining_stage_margin,
+
+        executable_capacity
+    )
+
+    sizing = unit_7_calculate_quantity(
+
+        margin_usdt=executable_margin,
+
+        leverage=leverage,
+
+        mark_price=mark_price,
+
+        quantity_step=quantity_step,
+
+        minimum_quantity=minimum_quantity,
+
+        contract_multiplier=contract_multiplier,
+
+        minimum_notional=minimum_notional,
+
+        symmetrical=False
+    )
+
+    stage_complete = (
+
+        remaining_stage_margin <= zero
+    )
+
+    quantity_eligible = sizing[
+        "quantity_eligible"
+    ]
+
+    # ========================================================
+    # CALCULATION RESULT
+    # ========================================================
+
+    if stage_complete:
+
+        reason = "STAGE_TARGET_FILLED"
+
+    elif executable_capacity <= zero:
+
+        reason = "NO_CURRENT_MARGIN_CAPACITY"
+
+    elif not quantity_eligible:
+
+        reason = "BELOW_EXECUTABLE_QUANTITY"
+
+    elif executable_margin < remaining_stage_margin:
+
+        reason = "PROGRESSIVE_PARTIAL_BACKUP"
+
+    else:
+
+        reason = "BACKUP_QUANTITY_CALCULATED"
+
+    return {
+
+        "stage": stage,
+
+        "stage_target_margin":
+            target_margin,
+
+        "stage_filled_margin":
+            filled_stage_margin,
+
+        "remaining_stage_margin":
+            remaining_stage_margin,
+
+        "executable_margin":
+            executable_margin,
+
+        "actual_margin_usdt":
+            sizing["actual_margin_usdt"],
+
+        "quantity":
+            sizing["quantity"],
+
+        "minimum_executable_quantity":
+            sizing["minimum_executable_quantity"],
+
+        "minimum_entry_margin_usdt":
+            sizing["minimum_entry_margin_usdt"],
+
+        "quantity_eligible":
+            quantity_eligible,
+
+        "stage_complete":
+            stage_complete,
+
+        "partial_funding":
+
+            executable_margin
+            < remaining_stage_margin,
+
+        "exposure":
+            exposure,
+
+        "sizing":
+            sizing,
+
+        "reason":
+            reason,
+    }
+
+
+# ============================================================
+# END COMPLETE UNIT 7 V11 - PART 2
+#
+# ALL FUNCTIONS ABOVE ARE COMPLETE.
+#
+# INDEPENDENT HEDGE CALCULATIONS.
+# INDEPENDENT RECOVERY CALCULATIONS.
+# INDEPENDENT BACKUP CALCULATIONS.
+#
+# NO MANDATORY NEW ENTRY SIGNAL.
+# NO GLOBAL READINESS REQUIREMENT.
+# NO STARTUP EXECUTION.
+# NO EXCHANGE ORDER SUBMISSION.
+#
+# PART 3 STARTS AT ZERO INDENTATION.
+# ============================================================
