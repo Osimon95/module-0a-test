@@ -47292,6 +47292,39 @@ def fresh_reconstruction_unit_13(
 
         adopted = []
 
+                discovered_positions = (
+            unit_13_discover_existing_positions(
+                context,
+                position_snapshot
+            )
+        )
+
+        for discovered in discovered_positions:
+
+            print(
+                "UNIT 13 INDEPENDENT POSITION =",
+                discovered["order_symbol"],
+                discovered["direction"],
+                flush=True
+            )
+
+            print(
+                "UNIT 13 EXCHANGE QUANTITY =",
+                discovered["exchange_quantity"],
+                flush=True
+            )
+
+            print(
+                "UNIT 13 ACCOUNTED QUANTITY =",
+                discovered["accounted_quantity"],
+                flush=True
+            )
+
+            print(
+                "UNIT 13 INHERITABLE QUANTITY =",
+                discovered["unassigned_quantity"],
+                flush=True
+            )
         for handover in (
 
             existing_position_handovers or []
