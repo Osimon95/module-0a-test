@@ -45843,7 +45843,7 @@ def unit_13_inherited_position_identity(
         or ""
     ).upper()
 
-    position_id = str(
+        position_id = str(
         position.get("position_id")
         or raw.get("positionId")
         or raw.get("id")
@@ -45854,6 +45854,54 @@ def unit_13_inherited_position_identity(
         raw.get("createdTime")
         or raw.get("openTime")
         or ""
+    )
+
+    print(
+        "UNIT 13 DISCOVERED SYMBOL =",
+        symbol,
+        flush=True
+    )
+
+    print(
+        "UNIT 13 DISCOVERED DIRECTION =",
+        direction,
+        flush=True
+    )
+
+    print(
+        "UNIT 13 EXCHANGE POSITION ID =",
+        position_id or "UNAVAILABLE",
+        flush=True
+    )
+
+    print(
+        "UNIT 13 POSITION OPEN TIME =",
+        opened_at or "UNAVAILABLE",
+        flush=True
+    )
+
+    print(
+        "UNIT 13 DISCOVERED QUANTITY =",
+        position.get("size"),
+        flush=True
+    )
+
+    print(
+        "UNIT 13 DISCOVERED ENTRY PRICE =",
+        position.get("entry_price"),
+        flush=True
+    )
+
+    print(
+        "UNIT 13 DISCOVERED LEVERAGE =",
+        position.get("leverage"),
+        flush=True
+    )
+
+    print(
+        "UNIT 13 RAW POSITION FIELDS =",
+        list(raw.keys()),
+        flush=True
     )
 
     if not position_id and not opened_at:
