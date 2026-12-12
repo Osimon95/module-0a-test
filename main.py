@@ -2287,3 +2287,426 @@ def unit_4_market_atr(symbol=None, period=14, market=None):
     if time.time()*1000 - closed[-1]["close_time_ms"] > 120000:
         raise ValueError("UNIT 4 ATR CANDLES STALE")
     return unit_4_dynamic_atr(closed, period)
+
+def fresh_reconstruction_unit_4(config=None, market=None):
+
+    if config is None:
+        config = FRESH_RECONSTRUCTION_CONFIG
+
+    exchange = config["exchange"]
+    qualification = config["qualification"]
+    tuning = UNIT_4_V5_TUNING
+
+    if market is None:
+        market = weex_mark_price(
+            symbol=exchange["market_symbol"]
+        )
+
+    if market["symbol"] != exchange["market_symbol"]:
+        raise ValueError(
+            "UNIT 4 MARKET SYMBOL MISMATCH"
+        )
+
+    b = tuning["breakout"]
+    s = tuning["structure"]
+    p = tuning["scalp"]
+    c = tuning["common"]
+
+    max_age = unit_4_v5_positive(
+        c["market_age_seconds_max"],
+        "MARKET AGE LIMIT",
+        False
+    )
+
+    max_candle_age = unit_4_v5_positive(
+        c["candle_age_seconds_max"],
+        "CANDLE AGE LIMIT",
+        False
+    )
+
+    market_time_ms = int(
+        unit_4_v5_positive(
+            market["exchange_time_ms"],
+            "MARKET TIMESTAMP",
+            False
+        )
+    )
+
+    live_mark = unit_4_v5_positive(
+        market["price"],
+        "MARK PRICE",
+        False
+    )
+
+    current_time_ms = int(
+        time.time() * 1000
+    )
+
+    if not (
+        -15000 <= current_time_ms - market_time_ms
+        <= max_age * 1000
+    ):
+        raise RuntimeError(
+            "UNIT 4 STALE UNIT 3 MARK PRICE"
+        )
+
+    started = time.monotonic()
+
+    rows = weex_mark_candles(
+        exchange["market_symbol"]
+    )
+
+    latency_ms = (
+        time.monotonic() - started
+    ) * 1000
+
+    candles, closed = unit_4_v5_normalize_candles(
+        rows,
+        market_time_ms
+    )
+
+    latest = closed[-1]
+    previous = closed[-2]
+
+    candle_age_seconds = (
+        market_time_ms - latest["close_time_ms"]
+    ) / 1000.0
+
+    if not (
+        0 <= candle_age_seconds <= max_candle_age
+    ):
+        raise RuntimeError(
+            "UNIT 4 CLOSED CANDLE STALE"
+        )
+
+    prices = [
+        item["close"]
+        for item in closed
+    ]
+
+    ema19 = unit_4_v5_ema(prices, 19)
+    ema50 = unit_4_v5_ema(prices, 50)
+    ema100 = unit_4_v5_ema(prices, 100)
+    ema200 = unit_4_v5_ema(prices, 200)
+
+    latest_close = latest["close"]
+    previous_close = previous["close"]
+
+    separation = abs(
+        ema19 - ema50
+    ) / ema50 * 100.0
+
+    if ema19 > ema50 > ema200:
+
+        ema_structure = "BULLISH"
+
+    elif ema19 < ema50 < ema200:
+
+        ema_structure = "BEARISH"
+
+    else:
+
+        ema_structure = "MIXED"
+
+    # ========================================================
+    # MOMENTUM
+    # ========================================================
+
+    moves = {}
+
+    for period in (1, 5, 15, 30, 60, 120):
+
+        reference = prices[-period - 1]
+
+        moves[period] = (
+            latest_close - reference
+        ) / reference * 100.0
+
+    # ========================================================
+    # DYNAMIC ATR14
+    # ========================================================
+
+    atr14 = unit_4_dynamic_atr(
+        closed,
+        14
+    )
+
+    atr_percent = (
+        atr14 / latest_close
+    ) * 100.0
+
+    # ========================================================
+    # DIRECTION VOTES
+    # ========================================================
+
+    ema_vote = (
+        "LONG" if ema19 > ema50
+        else "SHORT" if ema19 < ema50
+        else "NONE"
+    )
+
+    momentum_sum = (
+        moves[5] + moves[15]
+    )
+
+    momentum_vote = (
+        "LONG" if momentum_sum > 0
+        else "SHORT" if momentum_sum < 0
+        else "NONE"
+    )
+
+    price_vote = (
+        "LONG" if latest_close > ema19
+        else "SHORT" if latest_close < ema19
+        else "NONE"
+    )
+
+    votes = (
+        ema_vote,
+        momentum_vote,
+        price_vote
+    )
+
+    long_votes = votes.count("LONG")
+
+    short_votes = votes.count("SHORT")
+
+    common_votes_required = unit_4_v5_integer(
+        c["direction_votes_required"],
+        "COMMON DIRECTION VOTES",
+        1,
+        3
+    )
+
+    direction = "NONE"
+
+    if (
+        long_votes >= common_votes_required
+        and long_votes > short_votes
+    ):
+
+        direction = "LONG"
+
+    elif (
+        short_votes >= common_votes_required
+        and short_votes > long_votes
+    ):
+
+        direction = "SHORT"
+
+    def votes_sufficient(side, required):
+
+        count = (
+            long_votes if side == "LONG"
+            else short_votes
+        )
+
+        return count >= unit_4_v5_integer(
+            required,
+            "STRATEGY DIRECTION VOTES",
+            1,
+            3
+        )
+
+    def momentum_at(period):
+
+        period = unit_4_v5_integer(
+            period,
+            "MOMENTUM PERIOD",
+            1,
+            120
+        )
+
+        if period not in moves:
+
+            raise RuntimeError(
+                "UNIT 4 UNSUPPORTED MOMENTUM PERIOD"
+            )
+
+        return moves[period]
+
+    # ========================================================
+    # ADJUSTABLE BREAKOUT
+    # ========================================================
+
+    breakout_lookback = unit_4_v5_integer(
+        b["lookback_candles"],
+        "BREAKOUT LOOKBACK",
+        2,
+        45
+    )
+
+    reference_candles = closed[
+        -breakout_lookback - 1:-1
+    ]
+
+    support = min(
+        item["low"]
+        for item in reference_candles
+    )
+
+    resistance = max(
+        item["high"]
+        for item in reference_candles
+    )
+
+    proximity = unit_4_v5_positive(
+        b["proximity_atr"],
+        "BREAKOUT PROXIMITY"
+    )
+
+    confirmation = unit_4_v5_positive(
+        b["confirmation_atr"],
+        "BREAKOUT CONFIRMATION"
+    )
+
+    breakout_max_extension = unit_4_v5_positive(
+        b["maximum_extension_atr"],
+        "BREAKOUT EXTENSION",
+        False
+    )
+
+    breakout_atr_min = unit_4_v5_positive(
+        b["minimum_atr_percent"],
+        "BREAKOUT MIN ATR"
+    )
+
+    def breakout_eligible(side):
+
+        fast_ok = (
+            not b["require_fast_momentum"]
+            or unit_4_v5_same_direction(
+                momentum_at(
+                    b["fast_momentum_minutes"]
+                ),
+                side
+            )
+        )
+
+        slow_ok = (
+            not b["require_slow_momentum"]
+            or unit_4_v5_same_direction(
+                momentum_at(
+                    b["slow_momentum_minutes"]
+                ),
+                side
+            )
+        )
+
+        return bool(
+            b["enabled"]
+            and direction == side
+            and votes_sufficient(
+                side,
+                b["direction_votes_required"]
+            )
+            and fast_ok
+            and slow_ok
+            and atr_percent >= breakout_atr_min
+        )
+
+    breakout_long_eligible = (
+        breakout_eligible("LONG")
+    )
+
+    breakout_short_eligible = (
+        breakout_eligible("SHORT")
+    )
+
+    long_breakout_distance = (
+        latest_close - resistance
+    ) / atr14
+
+    short_breakout_distance = (
+        support - latest_close
+    ) / atr14
+
+    breakout_confirmed_long = bool(
+        breakout_long_eligible
+        and long_breakout_distance > confirmation
+        and long_breakout_distance
+        <= breakout_max_extension
+    )
+
+    breakout_confirmed_short = bool(
+        breakout_short_eligible
+        and short_breakout_distance > confirmation
+        and short_breakout_distance
+        <= breakout_max_extension
+    )
+
+    breakout_developing_long = bool(
+        b["developing_candidate_enabled"]
+        and breakout_long_eligible
+        and -proximity
+        <= long_breakout_distance
+        <= confirmation
+    )
+
+    breakout_developing_short = bool(
+        b["developing_candidate_enabled"]
+        and breakout_short_eligible
+        and -proximity
+        <= short_breakout_distance
+        <= confirmation
+    )
+
+    # ========================================================
+    # ADJUSTABLE STRUCTURE
+    # ========================================================
+
+    alignment = str(
+        s["ema_alignment_mode"]
+    ).upper()
+
+    if alignment not in ("STRICT", "EARLY"):
+
+        raise RuntimeError(
+            "UNIT 4 INVALID STRUCTURE ALIGNMENT MODE"
+        )
+
+    structure_side = "NONE"
+
+    if alignment == "STRICT":
+
+        if ema19 > ema50 > ema200:
+
+            structure_side = "LONG"
+
+        elif ema19 < ema50 < ema200:
+
+            structure_side = "SHORT"
+
+    else:
+
+        if ema19 > ema50:
+
+            structure_side = "LONG"
+
+        elif ema19 < ema50:
+
+            structure_side = "SHORT"
+
+    structure_min_separation = unit_4_v5_positive(
+        s["minimum_ema_separation_percent"],
+        "STRUCTURE MIN EMA SEPARATION"
+    )
+
+    structure_pullback = unit_4_v5_positive(
+        s["pullback_tolerance_atr"],
+        "STRUCTURE PULLBACK"
+    )
+
+    structure_max_extension = unit_4_v5_positive(
+        s["maximum_extension_atr"],
+        "STRUCTURE MAX EXTENSION",
+        False
+    )
+
+    fast_structure_move = momentum_at(
+        s["fast_momentum_minutes"]
+    )
+
+    slow_structure_move = momentum_at(
+        s["slow_momentum_minutes"]
+    )
