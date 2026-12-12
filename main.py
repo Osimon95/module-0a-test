@@ -67509,3 +67509,2524 @@ def unit15_local_test():
 # ============================================================
 
 
+# ============================================================
+# COMPLETE CONTINUOUS SCAN V10
+# PART 1 OF 3
+#
+# COMPLEMENTARY TO RECONSTRUCTED UNITS 1-15
+#
+# SCAN FOUNDATION
+# DYNAMIC ACCOUNT CONTEXT
+# UNIVERSAL SYMBOL SELECTION
+# ACCOUNT-WIDE POSITION DISCOVERY
+# INDEPENDENT MARKET DATA
+# DYNAMIC ATR PUBLICATION
+# COMPONENT ERROR ISOLATION
+#
+# ZERO INDENTATION
+# ============================================================
+
+import traceback
+
+
+SCAN_VERSION = "CONTINUOUS_SCAN_V10"
+
+SCAN_LOCK = threading.RLock()
+
+SCAN_STOP_EVENT = threading.Event()
+
+SCAN_NUMBER = 0
+
+SCAN_LAST_STATUS = "INITIALIZING"
+
+SCAN_LAST_RESULT = None
+
+SCAN_LAST_MANAGEMENT_SUCCESS = None
+
+SCAN_LAST_ENTRY_SUCCESS = None
+
+SCAN_LAST_REPORTING_SUCCESS = None
+
+SCAN_LAST_ACCOUNT_ID = None
+
+SCAN_CONFIRMATION_STATES = {}
+
+SCAN_CONTRACT_CACHE = {}
+
+SCAN_CONTRACT_CACHE_SECONDS = 300
+
+SCAN_LAST_MARKET_DATA = {}
+
+SCAN_LAST_COMPONENT_ERRORS = {}
+
+SCAN_WAT = timezone(
+    timedelta(hours=1)
+)
+
+
+# ============================================================
+# SCAN 01
+# SCAN TIME
+# ============================================================
+
+def scan_now():
+
+    return time.time()
+
+
+def scan_now_ms():
+
+    return int(
+        time.time() * 1000
+    )
+
+
+def scan_wat_time():
+
+    return datetime.now(
+        SCAN_WAT
+    ).isoformat()
+
+
+# ============================================================
+# SCAN 02
+# SCAN INTERVAL
+#
+# EXISTING RENDER VARIABLE.
+# NO NEW MANDATORY VARIABLE.
+# ============================================================
+
+def scan_interval(config=None):
+
+    config = config or {}
+
+    settings = config.get(
+        "scan",
+        {}
+    )
+
+    raw = os.getenv(
+        "SCAN_INTERVAL_SECONDS",
+        str(
+            settings.get(
+                "interval_seconds",
+                3
+            )
+        )
+    )
+
+    try:
+
+        interval = float(raw)
+
+        if (
+            math.isfinite(interval)
+            and interval > 0
+        ):
+
+            return interval
+
+    except (
+        ValueError,
+        TypeError
+    ):
+
+        pass
+
+    return 3.0
+
+
+# ============================================================
+# SCAN 03
+# SCAN NUMBER FORMATTING
+# ============================================================
+
+def scan_decimal(
+    value,
+    default=None
+):
+
+    try:
+
+        result = Decimal(
+            str(value)
+        )
+
+        if result.is_finite():
+
+            return result
+
+    except (
+        InvalidOperation,
+        ValueError,
+        TypeError
+    ):
+
+        pass
+
+    return default
+
+
+def scan_amount(value):
+
+    number = scan_decimal(
+        value
+    )
+
+    if number is None:
+
+        return None
+
+    return format(
+        number,
+        "f"
+    )
+
+
+# ============================================================
+# SCAN 04
+# SCAN LOGGING
+# ============================================================
+
+def scan_log(
+    name,
+    value
+):
+
+    log(
+        "SCAN "
+        + str(name)
+        + " = "
+        + str(value)
+    )
+
+
+# ============================================================
+# SCAN 05
+# COMPONENT ERROR REPORTING
+#
+# ERRORS ARE NOT CONCEALED.
+#
+# FAILURE OF ONE COMPONENT DOES NOT
+# AUTOMATICALLY TERMINATE THE SCAN.
+# ============================================================
+
+def scan_component_error(
+    component,
+    error
+):
+
+    message = str(error)
+
+    signature = (
+        type(error).__name__
+        + ":"
+        + message
+    )
+
+    previous = (
+        SCAN_LAST_COMPONENT_ERRORS.get(
+            component
+        )
+    )
+
+    SCAN_LAST_COMPONENT_ERRORS[
+        component
+    ] = signature
+
+    scan_log(
+        component + " ERROR",
+        signature
+    )
+
+    if previous != signature:
+
+        traceback.print_exc()
+
+    return {
+        "component": component,
+        "status": "ERROR",
+        "error": message,
+        "error_type":
+            type(error).__name__,
+        "completed_at":
+            scan_now_ms(),
+    }
+
+
+# ============================================================
+# SCAN 06
+# COMPONENT EXECUTION WRAPPER
+#
+# NO AUTOMATIC RETRY OF EXCHANGE
+# ORDER SUBMISSION FUNCTIONS.
+#
+# NO ALTERNATIVE SIGNATURE RETRIES.
+# ============================================================
+
+def scan_run_component(
+    component,
+    function,
+    *args,
+    **kwargs
+):
+
+    started = time.monotonic()
+
+    try:
+
+        result = function(
+            *args,
+            **kwargs
+        )
+
+        SCAN_LAST_COMPONENT_ERRORS.pop(
+            component,
+            None
+        )
+
+        return {
+            "component":
+                component,
+
+            "status":
+                "RETURNED",
+
+            "result":
+                result,
+
+            "elapsed_seconds":
+                round(
+                    time.monotonic()
+                    - started,
+                    4
+                ),
+
+            "completed_at":
+                scan_now_ms(),
+        }
+
+    except Exception as exc:
+
+        result = scan_component_error(
+            component,
+            exc
+        )
+
+        result["elapsed_seconds"] = (
+            round(
+                time.monotonic()
+                - started,
+                4
+            )
+        )
+
+        return result
+
+
+# ============================================================
+# SCAN 07
+# COMPONENT RESULT ACCESS
+# ============================================================
+
+def scan_component_result(
+    component,
+    default=None
+):
+
+    if not isinstance(
+        component,
+        dict
+    ):
+
+        return default
+
+    if component.get(
+        "status"
+    ) == "ERROR":
+
+        return default
+
+    return component.get(
+        "result",
+        default
+    )
+
+
+# ============================================================
+# SCAN 08
+# COMPONENT RESULT ERROR DETECTION
+#
+# IDLE AND MONITORING ARE NOT ERRORS.
+# NO SIGNAL IS NOT AN ERROR.
+# ============================================================
+
+def scan_result_has_error(result):
+
+    if result is None:
+
+        return True
+
+    if not isinstance(
+        result,
+        dict
+    ):
+
+        return False
+
+    status = str(
+        result.get(
+            "status",
+            ""
+        )
+    ).upper()
+
+    if status in (
+        "ERROR",
+        "FAILED",
+        "STAGE_ERROR",
+        "WORKER_ERROR",
+        "SCAN_EXECUTION_ERROR"
+    ):
+
+        return True
+
+    if status.endswith(
+        "_ERROR"
+    ):
+
+        return True
+
+    if result.get(
+        "error"
+    ):
+
+        return True
+
+    if result.get(
+        "errors"
+    ):
+
+        return True
+
+    return False
+
+
+# ============================================================
+# SCAN 09
+# CURRENT CONFIGURATION
+#
+# UNIT 2 RETAINS CONFIGURATION
+# OWNERSHIP.
+#
+# NO DUPLICATE ENVIRONMENT PARSER.
+# ============================================================
+
+def scan_refresh_configuration():
+
+    config = (
+        fresh_reconstruction_unit_2()
+    )
+
+    if not isinstance(
+        config,
+        dict
+    ):
+
+        raise RuntimeError(
+            "UNIT 2 CONFIGURATION UNAVAILABLE"
+        )
+
+    return config
+
+
+# ============================================================
+# SCAN 10
+# BOT MODE
+#
+# APPLIES ONLY TO NEW AUTOMATED ENTRY.
+# ============================================================
+
+def scan_bot_mode(config):
+
+    mode = os.getenv(
+        "BOT_MODE",
+        str(
+            config.get(
+                "bot_mode",
+                "PAUSE"
+            )
+        )
+    )
+
+    return mode.strip().upper()
+
+
+# ============================================================
+# SCAN 11
+# CURRENT ACCOUNT CONTEXT
+#
+# UNIT 8 OWNS CREDENTIAL SELECTION.
+#
+# NO HARDCODED DEMO ENVIRONMENT.
+# ============================================================
+
+def scan_account_context(config):
+
+    context = unit_8_account_context(
+        config
+    )
+
+    if not isinstance(
+        context,
+        dict
+    ):
+
+        raise RuntimeError(
+            "ACCOUNT CONTEXT UNAVAILABLE"
+        )
+
+    return context
+
+
+# ============================================================
+# SCAN 12
+# ACCOUNT CHANGE HANDLING
+#
+# RESET TEMPORARY SIGNAL CONFIRMATIONS
+# WHEN ACCOUNT IDENTITY CHANGES.
+#
+# DO NOT DELETE EXECUTION HISTORY.
+# ============================================================
+
+def scan_account_transition(
+    context
+):
+
+    global SCAN_LAST_ACCOUNT_ID
+
+    account_id = context[
+        "account_id"
+    ]
+
+    changed = (
+        account_id
+        != SCAN_LAST_ACCOUNT_ID
+    )
+
+    if changed:
+
+        SCAN_CONFIRMATION_STATES.clear()
+
+        SCAN_LAST_MARKET_DATA.clear()
+
+        SCAN_LAST_ACCOUNT_ID = (
+            account_id
+        )
+
+    return {
+        "account_id":
+            account_id,
+
+        "account_changed":
+            changed,
+
+        "execution_environment":
+            context.get(
+                "execution_environment"
+            ),
+    }
+
+
+# ============================================================
+# SCAN 13
+# ACCOUNT-WIDE POSITION REFRESH
+#
+# UNKNOWN POSITION STATE IS NOT FLAT.
+# ============================================================
+
+def scan_refresh_positions(
+    context
+):
+
+    result = unit_8_account_positions(
+        context
+    )
+
+    if not isinstance(
+        result,
+        dict
+    ):
+
+        raise RuntimeError(
+            "INVALID POSITION RESPONSE"
+        )
+
+    return result
+
+
+# ============================================================
+# SCAN 14
+# ACCOUNT BALANCE REFRESH
+#
+# BALANCE FAILURE DOES NOT INVALIDATE
+# A SUCCESSFUL POSITION RESPONSE.
+# ============================================================
+
+def scan_refresh_balance(
+    context
+):
+
+    result = unit_8_account_balance(
+        context
+    )
+
+    if not isinstance(
+        result,
+        dict
+    ):
+
+        raise RuntimeError(
+            "INVALID BALANCE RESPONSE"
+        )
+
+    return result
+
+
+# ============================================================
+# SCAN 15
+# UNKNOWN POSITION SNAPSHOT
+#
+# USED FOR DIAGNOSTICS WHEN
+# EXCHANGE POSITION READ FAILS.
+#
+# NEVER REPRESENT UNKNOWN AS FLAT.
+# ============================================================
+
+def scan_unknown_positions(
+    context,
+    error=None
+):
+
+    return {
+        "account_id":
+            context["account_id"],
+
+        "execution_environment":
+            context.get(
+                "execution_environment"
+            ),
+
+        "positions_received":
+            False,
+
+        "positions":
+            [],
+
+        "open_positions":
+            [],
+
+        "open_position_count":
+            None,
+
+        "position_flat":
+            None,
+
+        "received_time_ms":
+            None,
+
+        "error":
+            error,
+    }
+
+
+# ============================================================
+# SCAN 16
+# UNKNOWN BALANCE SNAPSHOT
+# ============================================================
+
+def scan_unknown_balance(
+    context,
+    error=None
+):
+
+    return {
+        "account_id":
+            context["account_id"],
+
+        "execution_environment":
+            context.get(
+                "execution_environment"
+            ),
+
+        "available_balance":
+            None,
+
+        "wallet_balance":
+            None,
+
+        "account_equity":
+            None,
+
+        "received_time_ms":
+            None,
+
+        "error":
+            error,
+    }
+
+
+# ============================================================
+# SCAN 17
+# INDEPENDENT ACCOUNT REFRESH
+#
+# POSITION AND BALANCE READS
+# HAVE SEPARATE ERROR HANDLING.
+# ============================================================
+
+def scan_refresh_account(
+    context
+):
+
+    position_component = (
+        scan_run_component(
+            "ACCOUNT_POSITIONS",
+            scan_refresh_positions,
+            context
+        )
+    )
+
+    balance_component = (
+        scan_run_component(
+            "ACCOUNT_BALANCE",
+            scan_refresh_balance,
+            context
+        )
+    )
+
+    positions = scan_component_result(
+        position_component
+    )
+
+    balance = scan_component_result(
+        balance_component
+    )
+
+    if positions is None:
+
+        positions = (
+            scan_unknown_positions(
+                context,
+                position_component.get(
+                    "error"
+                )
+            )
+        )
+
+    if balance is None:
+
+        balance = (
+            scan_unknown_balance(
+                context,
+                balance_component.get(
+                    "error"
+                )
+            )
+        )
+
+    return {
+        "account_id":
+            context["account_id"],
+
+        "execution_environment":
+            context.get(
+                "execution_environment"
+            ),
+
+        "positions":
+            positions,
+
+        "balance":
+            balance,
+
+        "position_component":
+            position_component,
+
+        "balance_component":
+            balance_component,
+
+        "positions_received":
+            positions.get(
+                "positions_received"
+            ) is True,
+
+        "position_flat":
+            positions.get(
+                "position_flat"
+            ),
+
+        "received_time_ms":
+            scan_now_ms(),
+    }
+
+
+# ============================================================
+# SCAN 18
+# CURRENT PENDING ENTRY TRANSACTIONS
+#
+# UNIT 12 RETAINS TRANSACTION
+# OWNERSHIP AND RECONCILIATION.
+# ============================================================
+
+def scan_pending_entries(
+    context
+):
+
+    return unit_12_pending_transactions(
+        context["account_id"]
+    )
+
+
+# ============================================================
+# SCAN 19
+# ACTIVE SYMBOL SWITCH
+#
+# UNIT 8 RETAINS SWITCH OWNERSHIP.
+#
+# CORRECT UNIT 8 FUNCTION SIGNATURE.
+# ============================================================
+
+def scan_refresh_active_pair(
+    config,
+    context,
+    position_snapshot,
+    pending_entries=None
+):
+
+    result = unit_8_symbol_switch(
+        config,
+        context,
+        position_snapshot,
+        pending_entry_orders=(
+            pending_entries
+        )
+    )
+
+    if not isinstance(
+        result,
+        dict
+    ):
+
+        raise RuntimeError(
+            "SYMBOL SWITCH RESULT UNAVAILABLE"
+        )
+
+    unit_8_apply_symbol_state(
+        config,
+        result
+    )
+
+    return result
+
+
+# ============================================================
+# SCAN 20
+# CURRENT ACTIVE SYMBOL PAIR
+#
+# NO BTC OR NEAR FALLBACK.
+# ============================================================
+
+def scan_active_pair(
+    config
+):
+
+    exchange = config.get(
+        "exchange",
+        {}
+    )
+
+    market_symbol = (
+        config.get(
+            "active_market_symbol"
+        )
+
+        or exchange.get(
+            "market_symbol"
+        )
+
+        or config.get(
+            "market_symbol"
+        )
+    )
+
+    order_symbol = (
+        config.get(
+            "active_order_symbol"
+        )
+
+        or exchange.get(
+            "order_symbol"
+        )
+
+        or exchange.get(
+            "demo_symbol"
+        )
+
+        or config.get(
+            "order_symbol"
+        )
+    )
+
+    return {
+        "market_symbol":
+            (
+                str(
+                    market_symbol
+                ).upper()
+
+                if market_symbol
+                else None
+            ),
+
+        "order_symbol":
+            (
+                str(
+                    order_symbol
+                ).upper()
+
+                if order_symbol
+                else None
+            ),
+    }
+
+
+# ============================================================
+# SCAN 21
+# EXCHANGE POSITION SYMBOL
+# ============================================================
+
+def scan_position_order_symbol(
+    position
+):
+
+    symbol = (
+        position.get(
+            "order_symbol"
+        )
+
+        or position.get(
+            "symbol"
+        )
+    )
+
+    if not symbol:
+
+        return None
+
+    return str(
+        symbol
+    ).strip().upper()
+
+
+# ============================================================
+# SCAN 22
+# MARKET SYMBOL FROM POSITION
+#
+# EXISTING POSITION SYMBOL IS NOT
+# REPLACED BY REQUESTED RENDER SYMBOL.
+# ============================================================
+
+def scan_position_market_symbol(
+    config,
+    position
+):
+
+    market_symbol = position.get(
+        "market_symbol"
+    )
+
+    if market_symbol:
+
+        return str(
+            market_symbol
+        ).upper()
+
+    order_symbol = (
+        scan_position_order_symbol(
+            position
+        )
+    )
+
+    if not order_symbol:
+
+        return None
+
+    pair = scan_active_pair(
+        config
+    )
+
+    if (
+        order_symbol
+        == pair["order_symbol"]
+    ):
+
+        return pair[
+            "market_symbol"
+        ]
+
+    controls = config.get(
+        "controls",
+        {}
+    )
+
+    demo_enabled = controls.get(
+        "demo_enabled",
+        config.get(
+            "demo_enabled",
+            True
+        )
+    )
+
+    if isinstance(
+        demo_enabled,
+        str
+    ):
+
+        demo_enabled = (
+            demo_enabled.strip().lower()
+            in (
+                "true",
+                "1",
+                "yes",
+                "on"
+            )
+        )
+
+    return unit_8_market_from_order_symbol(
+        order_symbol,
+        bool(demo_enabled)
+    )
+
+
+# ============================================================
+# SCAN 23
+# INDEPENDENT VIRTUAL POSITION SYMBOLS
+#
+# E0 AND B1-B5 MAY EXIST IN
+# PERSISTENT MANAGEMENT RECORDS.
+# ============================================================
+
+def scan_managed_lots(
+    context
+):
+
+    lots = unit_13_active_lots(
+        context["account_id"]
+    )
+
+    return list(
+        lots or []
+    )
+
+
+# ============================================================
+# SCAN 24
+# COMPLETE MARKET SYMBOL DISCOVERY
+#
+# INCLUDE:
+#
+# ACTIVE ENTRY SYMBOL
+# ALL EXCHANGE OPEN POSITION SYMBOLS
+# ALL ACTIVE VIRTUAL LOT SYMBOLS
+#
+# DO NOT RESTRICT MANAGEMENT TO
+# THE CURRENT RENDER SYMBOL.
+# ============================================================
+
+def scan_required_markets(
+    config,
+    position_snapshot,
+    managed_lots=None
+):
+
+    markets = {}
+
+    def add_market(
+        market_symbol,
+        order_symbol,
+        source
+    ):
+
+        if not market_symbol:
+
+            return
+
+        market_symbol = str(
+            market_symbol
+        ).upper()
+
+        if market_symbol not in markets:
+
+            markets[market_symbol] = {
+                "market_symbol":
+                    market_symbol,
+
+                "order_symbols":
+                    set(),
+
+                "sources":
+                    set(),
+            }
+
+        item = markets[
+            market_symbol
+        ]
+
+        if order_symbol:
+
+            item["order_symbols"].add(
+                str(
+                    order_symbol
+                ).upper()
+            )
+
+        item["sources"].add(
+            source
+        )
+
+    active = scan_active_pair(
+        config
+    )
+
+    add_market(
+        active["market_symbol"],
+        active["order_symbol"],
+        "ACTIVE_ENTRY"
+    )
+
+    for position in (
+        position_snapshot.get(
+            "open_positions"
+        )
+        or []
+    ):
+
+        market_symbol = (
+            scan_position_market_symbol(
+                config,
+                position
+            )
+        )
+
+        add_market(
+            market_symbol,
+            scan_position_order_symbol(
+                position
+            ),
+            "EXCHANGE_POSITION"
+        )
+
+    for lot in (
+        managed_lots or []
+    ):
+
+        add_market(
+            lot.get(
+                "market_symbol"
+            ),
+            lot.get(
+                "order_symbol"
+            ),
+            "INDEPENDENT_LOT"
+        )
+
+    for item in markets.values():
+
+        item["order_symbols"] = sorted(
+            item["order_symbols"]
+        )
+
+        item["sources"] = sorted(
+            item["sources"]
+        )
+
+    return markets
+
+
+# ============================================================
+# SCAN 25
+# CONTRACT SPECIFICATION CACHE
+#
+# CACHE CONTRACT DETAILS ONLY.
+#
+# NEVER CACHE POSITION QUANTITY
+# FOR EXCHANGE ORDER EXECUTION.
+# ============================================================
+
+def scan_contract(
+    market_symbol,
+    force=False
+):
+
+    symbol = str(
+        market_symbol
+    ).upper()
+
+    now = time.monotonic()
+
+    cached = SCAN_CONTRACT_CACHE.get(
+        symbol
+    )
+
+    if cached and not force:
+
+        age = (
+            now
+            - cached["cached_at"]
+        )
+
+        if age < (
+            SCAN_CONTRACT_CACHE_SECONDS
+        ):
+
+            return cached[
+                "contract"
+            ]
+
+    contract = (
+        unit_8_contract_specifications(
+            symbol
+        )
+    )
+
+    if not isinstance(
+        contract,
+        dict
+    ):
+
+        raise RuntimeError(
+            "CONTRACT DETAILS UNAVAILABLE: "
+            + symbol
+        )
+
+    SCAN_CONTRACT_CACHE[
+        symbol
+    ] = {
+        "contract":
+            contract,
+
+        "cached_at":
+            now,
+    }
+
+    return contract
+
+
+# ============================================================
+# SCAN 26
+# CONTRACT REFRESH FOR ALL
+# REQUIRED MARKET SYMBOLS
+# ============================================================
+
+def scan_refresh_contracts(
+    required_markets
+):
+
+    contracts = {}
+
+    errors = []
+
+    for symbol in required_markets:
+
+        component = scan_run_component(
+            "CONTRACT_" + symbol,
+            scan_contract,
+            symbol
+        )
+
+        contract = (
+            scan_component_result(
+                component
+            )
+        )
+
+        if contract is None:
+
+            errors.append({
+                "market_symbol":
+                    symbol,
+
+                "error":
+                    component.get(
+                        "error"
+                    ),
+            })
+
+            continue
+
+        contracts[symbol] = (
+            contract
+        )
+
+    return {
+        "contracts":
+            contracts,
+
+        "errors":
+            errors,
+    }
+
+
+# ============================================================
+# SCAN 27
+# FRESH MARK PRICE
+#
+# UNIT 3 OWNS MARKET PRICE RETRIEVAL.
+# ============================================================
+
+def scan_refresh_mark(
+    config,
+    market_symbol
+):
+
+    result = fresh_reconstruction_unit_3(
+        config=config,
+        symbol=market_symbol
+    )
+
+    if not isinstance(
+        result,
+        dict
+    ):
+
+        raise RuntimeError(
+            "MARK PRICE RESPONSE UNAVAILABLE"
+        )
+
+    price = scan_decimal(
+        result.get(
+            "price"
+        )
+    )
+
+    if price is None:
+
+        price = scan_decimal(
+            result.get(
+                "mark_price"
+            )
+        )
+
+    if price is None:
+
+        price = scan_decimal(
+            result.get(
+                "live_mark_price"
+            )
+        )
+
+    if price is None or price <= 0:
+
+        raise RuntimeError(
+            "INVALID MARK PRICE"
+        )
+
+    returned_symbol = (
+        result.get(
+            "symbol"
+        )
+
+        or result.get(
+            "market_symbol"
+        )
+    )
+
+    if returned_symbol:
+
+        if str(
+            returned_symbol
+        ).upper() != str(
+            market_symbol
+        ).upper():
+
+            raise RuntimeError(
+                "MARK PRICE SYMBOL MISMATCH"
+            )
+
+    return {
+        **result,
+
+        "market_symbol":
+            market_symbol,
+
+        "mark_price":
+            price,
+
+        "live_mark_price":
+            price,
+
+        "scan_received_time_ms":
+            scan_now_ms(),
+    }
+
+
+# ============================================================
+# SCAN 28
+# INDEPENDENT DYNAMIC ATR
+#
+# UNIT 4 OWNS ATR CALCULATION.
+#
+# ATR DOES NOT DEPEND ON
+# QUALIFIED ENTRY SIGNAL.
+# ============================================================
+
+def scan_refresh_dynamic_atr(
+    market_symbol,
+    market
+):
+
+    result = unit_4_market_atr(
+        symbol=market_symbol,
+        period=14,
+        market=market
+    )
+
+    if isinstance(
+        result,
+        dict
+    ):
+
+        raw_atr = (
+            result.get(
+                "dynamic_atr"
+            )
+
+            or result.get(
+                "atr14"
+            )
+
+            or result.get(
+                "atr"
+            )
+        )
+
+    else:
+
+        raw_atr = result
+
+    atr = scan_decimal(
+        raw_atr
+    )
+
+    if atr is None or atr <= 0:
+
+        raise RuntimeError(
+            "DYNAMIC ATR UNAVAILABLE"
+        )
+
+    return {
+        "market_symbol":
+            market_symbol,
+
+        "dynamic_atr":
+            atr,
+
+        "atr14":
+            atr,
+
+        "atr_period":
+            14,
+
+        "received_time_ms":
+            scan_now_ms(),
+
+        "source":
+            "UNIT_4",
+    }
+
+
+# ============================================================
+# SCAN 29
+# COMPLETE MARKET DATA FOR ONE SYMBOL
+#
+# ATR FAILURE DOES NOT INVALIDATE
+# A SUCCESSFUL MARK PRICE.
+# ============================================================
+
+def scan_market_data(
+    config,
+    market_symbol
+):
+
+    mark_component = (
+        scan_run_component(
+            "MARK_" + market_symbol,
+            scan_refresh_mark,
+            config,
+            market_symbol
+        )
+    )
+
+    market = scan_component_result(
+        mark_component
+    )
+
+    if market is None:
+
+        return {
+            "market_symbol":
+                market_symbol,
+
+            "status":
+                "MARK_UNAVAILABLE",
+
+            "mark_price":
+                None,
+
+            "dynamic_atr":
+                None,
+
+            "mark_component":
+                mark_component,
+        }
+
+    atr_component = (
+        scan_run_component(
+            "ATR_" + market_symbol,
+            scan_refresh_dynamic_atr,
+            market_symbol,
+            market
+        )
+    )
+
+    atr = scan_component_result(
+        atr_component
+    )
+
+    result = {
+        **market,
+
+        "market_symbol":
+            market_symbol,
+
+        "status": (
+            "READY"
+            if atr is not None
+            else "MARK_ONLY"
+        ),
+
+        "dynamic_atr": (
+            atr["dynamic_atr"]
+            if atr is not None
+            else None
+        ),
+
+        "atr14": (
+            atr["atr14"]
+            if atr is not None
+            else None
+        ),
+
+        "mark_component":
+            mark_component,
+
+        "atr_component":
+            atr_component,
+
+        "received_time_ms":
+            scan_now_ms(),
+    }
+
+    return result
+
+
+# ============================================================
+# SCAN 30
+# PRIORITIZE EXISTING POSITION MARKETS
+#
+# MANAGEMENT MARKET DATA IS
+# REFRESHED BEFORE ENTRY-ONLY MARKETS.
+# ============================================================
+
+def scan_market_priority(
+    required_markets
+):
+
+    def priority(symbol):
+
+        sources = required_markets[
+            symbol
+        ]["sources"]
+
+        if "EXCHANGE_POSITION" in sources:
+
+            return 0
+
+        if "INDEPENDENT_LOT" in sources:
+
+            return 1
+
+        return 2
+
+    return sorted(
+        required_markets,
+        key=priority
+    )
+
+
+# ============================================================
+# SCAN 31
+# ACCOUNT-WIDE MARKET REFRESH
+#
+# ONE MARKET DATA RECORD PER SYMBOL.
+# NO STALE ATR SUBSTITUTION.
+# ============================================================
+
+def scan_refresh_market_data(
+    config,
+    required_markets
+):
+
+    market_data = {}
+
+    errors = []
+
+    for symbol in scan_market_priority(
+        required_markets
+    ):
+
+        result = scan_market_data(
+            config,
+            symbol
+        )
+
+        market_data[symbol] = (
+            result
+        )
+
+        if result["status"] != "READY":
+
+            errors.append({
+                "market_symbol":
+                    symbol,
+
+                "status":
+                    result["status"],
+            })
+
+    SCAN_LAST_MARKET_DATA.clear()
+
+    SCAN_LAST_MARKET_DATA.update(
+        market_data
+    )
+
+    return {
+        "market_data":
+            market_data,
+
+        "errors":
+            errors,
+    }
+
+
+# ============================================================
+# SCAN 32
+# PUBLISH ACTIVE MARKET DATA
+#
+# ACTIVE SYMBOL DATA IS AVAILABLE
+# TO ENTRY UNITS.
+#
+# ALL SYMBOL DATA IS AVAILABLE
+# TO MANAGEMENT UNITS.
+# ============================================================
+
+def scan_publish_market_data(
+    config,
+    market_data
+):
+
+    pair = scan_active_pair(
+        config
+    )
+
+    active = market_data.get(
+        pair["market_symbol"],
+        {}
+    )
+
+    config["market_data"] = (
+        market_data
+    )
+
+    config["active_market_data"] = (
+        active
+    )
+
+    config["live_mark_price"] = (
+        active.get(
+            "live_mark_price"
+        )
+    )
+
+    config["dynamic_atr"] = (
+        active.get(
+            "dynamic_atr"
+        )
+    )
+
+    config["atr14"] = (
+        active.get(
+            "atr14"
+        )
+    )
+
+    return active
+
+
+# ============================================================
+# SCAN 33
+# MARKET DATA DIAGNOSTICS
+# ============================================================
+
+def scan_market_report(
+    market_data
+):
+
+    for symbol, market in (
+        market_data.items()
+    ):
+
+        scan_log(
+            "MARKET SYMBOL",
+            symbol
+        )
+
+        scan_log(
+            "MARK PRICE",
+            market.get(
+                "mark_price"
+            )
+        )
+
+        scan_log(
+            "DYNAMIC ATR",
+            market.get(
+                "dynamic_atr"
+            )
+        )
+
+        scan_log(
+            "MARKET DATA STATUS",
+            market.get(
+                "status"
+            )
+        )
+
+
+# ============================================================
+# SCAN 34
+# ACCOUNT DIAGNOSTICS
+# ============================================================
+
+def scan_account_report(
+    context,
+    account
+):
+
+    positions = account[
+        "positions"
+    ]
+
+    balance = account[
+        "balance"
+    ]
+
+    scan_log(
+        "EXCHANGE ENVIRONMENT",
+        context.get(
+            "execution_environment"
+        )
+    )
+
+    scan_log(
+        "ACCOUNT ID",
+        context.get(
+            "account_id"
+        )
+    )
+
+    scan_log(
+        "POSITIONS RECEIVED",
+        positions.get(
+            "positions_received"
+        )
+    )
+
+    scan_log(
+        "ACCOUNT-WIDE OPEN POSITIONS",
+        positions.get(
+            "open_position_count"
+        )
+    )
+
+    scan_log(
+        "POSITION FLAT",
+        positions.get(
+            "position_flat"
+        )
+    )
+
+    scan_log(
+        "AVAILABLE BALANCE",
+        balance.get(
+            "available_balance",
+            balance.get(
+                "available"
+            )
+        )
+    )
+
+    scan_log(
+        "ACCOUNT EQUITY",
+        balance.get(
+            "account_equity",
+            balance.get(
+                "equity"
+            )
+        )
+    )
+
+
+# ============================================================
+# SCAN 35
+# SIGNAL CONFIRMATION STATE
+#
+# SEPARATE ACCOUNT AND MARKET STATE.
+#
+# NO CONFIRMATION TRANSFER FROM
+# ONE SYMBOL TO ANOTHER.
+# ============================================================
+
+def scan_confirmation_key(
+    context,
+    market_symbol
+):
+
+    return (
+        context["account_id"],
+        str(market_symbol).upper()
+    )
+
+
+def scan_confirmation_state(
+    context,
+    market_symbol
+):
+
+    key = scan_confirmation_key(
+        context,
+        market_symbol
+    )
+
+    return copy.deepcopy(
+        SCAN_CONFIRMATION_STATES.get(
+            key,
+            {}
+        )
+    )
+
+
+def scan_save_confirmation_state(
+    context,
+    market_symbol,
+    state
+):
+
+    key = scan_confirmation_key(
+        context,
+        market_symbol
+    )
+
+    SCAN_CONFIRMATION_STATES[
+        key
+    ] = copy.deepcopy(
+        state or {}
+    )
+
+
+def scan_reset_confirmation_state(
+    context,
+    market_symbol
+):
+
+    key = scan_confirmation_key(
+        context,
+        market_symbol
+    )
+
+    SCAN_CONFIRMATION_STATES.pop(
+        key,
+        None
+    )
+
+
+# ============================================================
+# SCAN 36
+# IDLE UNIT 12 HANDOVER
+#
+# POSITION MANAGEMENT MUST CONTINUE
+# EVEN WITHOUT A NEW ENTRY.
+# ============================================================
+
+def scan_idle_unit12_result(
+    reason="ENTRY_NOT_ATTEMPTED"
+):
+
+    return {
+        "status":
+            "IDLE",
+
+        "reason":
+            reason,
+
+        "skip_reason":
+            reason,
+
+        "entry_eligible":
+            False,
+
+        "payload_ready":
+            False,
+
+        "submission_attempted":
+            False,
+
+        "order_fill_confirmed":
+            False,
+
+        "confirmed_fill_handovers":
+            [],
+
+        "entry_fill_handover":
+            None,
+
+        "management_handover":
+            None,
+
+        "position_management_allowed":
+            True,
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# SCAN 37
+# ENTRY ERROR HANDOVER
+#
+# ENTRY FAILURE DOES NOT DISABLE
+# EXISTING POSITION MANAGEMENT.
+# ============================================================
+
+def scan_error_unit12_result(
+    error
+):
+
+    result = scan_idle_unit12_result(
+        "ENTRY_PIPELINE_ERROR"
+    )
+
+    result["status"] = "ERROR"
+
+    result["error"] = str(
+        error
+    )
+
+    return result
+
+
+# ============================================================
+# SCAN 38
+# BASE SCAN RESULT
+#
+# EACH SCAN RETAINS ITS OWN
+# COMPONENT RESULTS.
+# ============================================================
+
+def scan_base_result(
+    scan_number
+):
+
+    return {
+        "version":
+            SCAN_VERSION,
+
+        "scan_number":
+            scan_number,
+
+        "started_at":
+            scan_now_ms(),
+
+        "time_wat":
+            scan_wat_time(),
+
+        "status":
+            "RUNNING",
+
+        "configuration":
+            None,
+
+        "account_id":
+            None,
+
+        "execution_environment":
+            None,
+
+        "bot_mode":
+            None,
+
+        "active_market_symbol":
+            None,
+
+        "active_order_symbol":
+            None,
+
+        "positions":
+            None,
+
+        "balance":
+            None,
+
+        "contracts":
+            {},
+
+        "market_data":
+            {},
+
+        "unit_results":
+            {},
+
+        "entry_pipeline_success":
+            None,
+
+        "management_success":
+            None,
+
+        "reporting_success":
+            None,
+
+        "manual_controller":
+            None,
+
+        "errors":
+            [],
+
+        "scan_continues":
+            True,
+    }
+
+
+# ============================================================
+# SCAN 39
+# PREPARE CURRENT SCAN INPUTS
+#
+# NO EXCHANGE ORDER SUBMISSION
+# IN THIS FOUNDATION FUNCTION.
+# ============================================================
+
+def scan_prepare_inputs(
+    config
+):
+
+    context = scan_account_context(
+        config
+    )
+
+    transition = scan_account_transition(
+        context
+    )
+
+    account = scan_refresh_account(
+        context
+    )
+
+    positions = account[
+        "positions"
+    ]
+
+    balance = account[
+        "balance"
+    ]
+
+    errors = []
+
+    pending_component = (
+        scan_run_component(
+            "PENDING_ENTRIES",
+            scan_pending_entries,
+            context
+        )
+    )
+
+    pending_entries = (
+        scan_component_result(
+            pending_component
+        )
+    )
+
+    # Unknown pending-entry state must
+    # not be represented as zero.
+
+    symbol_switch = None
+
+    if pending_entries is not None:
+
+        switch_component = (
+            scan_run_component(
+                "SYMBOL_SWITCH",
+                scan_refresh_active_pair,
+                config,
+                context,
+                positions,
+                pending_entries
+            )
+        )
+
+        symbol_switch = (
+            scan_component_result(
+                switch_component
+            )
+        )
+
+        if symbol_switch is None:
+
+            errors.append({
+                "component":
+                    "SYMBOL_SWITCH",
+
+                "error":
+                    switch_component.get(
+                        "error"
+                    ),
+            })
+
+    else:
+
+        errors.append({
+            "component":
+                "PENDING_ENTRIES",
+
+            "error":
+                pending_component.get(
+                    "error"
+                ),
+        })
+
+    lot_component = (
+        scan_run_component(
+            "MANAGED_LOTS",
+            scan_managed_lots,
+            context
+        )
+    )
+
+    managed_lots = (
+        scan_component_result(
+            lot_component
+        )
+    )
+
+    if managed_lots is None:
+
+        managed_lots = []
+
+        errors.append({
+            "component":
+                "MANAGED_LOTS",
+
+            "error":
+                lot_component.get(
+                    "error"
+                ),
+        })
+
+    required_markets = (
+        scan_required_markets(
+            config,
+            positions,
+            managed_lots
+        )
+    )
+
+    market_result = (
+        scan_refresh_market_data(
+            config,
+            required_markets
+        )
+    )
+
+    market_data = market_result[
+        "market_data"
+    ]
+
+    contract_result = (
+        scan_refresh_contracts(
+            required_markets
+        )
+    )
+
+    contracts = contract_result[
+        "contracts"
+    ]
+
+    active_market = (
+        scan_publish_market_data(
+            config,
+            market_data
+        )
+    )
+
+    pair = scan_active_pair(
+        config
+    )
+
+    errors.extend(
+        market_result["errors"]
+    )
+
+    errors.extend(
+        contract_result["errors"]
+    )
+
+    return {
+        "config":
+            config,
+
+        "context":
+            context,
+
+        "account_transition":
+            transition,
+
+        "account":
+            account,
+
+        "positions":
+            positions,
+
+        "balance":
+            balance,
+
+        "pending_entries":
+            pending_entries,
+
+        "symbol_switch":
+            symbol_switch,
+
+        "managed_lots":
+            managed_lots,
+
+        "required_markets":
+            required_markets,
+
+        "market_data":
+            market_data,
+
+        "contracts":
+            contracts,
+
+        "active_market":
+            active_market,
+
+        "active_market_symbol":
+            pair["market_symbol"],
+
+        "active_order_symbol":
+            pair["order_symbol"],
+
+        "active_contract":
+            contracts.get(
+                pair["market_symbol"]
+            ),
+
+        "errors":
+            errors,
+    }
+
+
+# ============================================================
+# SCAN 40
+# REFRESH PHYSICAL POSITIONS
+# AFTER EXCHANGE EXECUTION
+#
+# NEVER ASSUME REQUESTED QUANTITY
+# EQUALS EXECUTED QUANTITY.
+# ============================================================
+
+def scan_refresh_execution_positions(
+    inputs
+):
+
+    context = inputs[
+        "context"
+    ]
+
+    component = scan_run_component(
+        "POST_EXECUTION_POSITIONS",
+        scan_refresh_positions,
+        context
+    )
+
+    positions = scan_component_result(
+        component
+    )
+
+    if positions is None:
+
+        positions = (
+            scan_unknown_positions(
+                context,
+                component.get(
+                    "error"
+                )
+            )
+        )
+
+    inputs["positions"] = (
+        positions
+    )
+
+    inputs["account"][
+        "positions"
+    ] = positions
+
+    inputs["account"][
+        "positions_received"
+    ] = (
+        positions.get(
+            "positions_received"
+        ) is True
+    )
+
+    inputs["account"][
+        "position_flat"
+    ] = positions.get(
+        "position_flat"
+    )
+
+    return positions
+
+
+# ============================================================
+# SCAN 41
+# REFRESH BALANCE AFTER EXECUTION
+#
+# USED WHEN PROGRESSIVE BACKUP
+# SIZING REQUIRES CURRENT BALANCE.
+# ============================================================
+
+def scan_refresh_execution_balance(
+    inputs
+):
+
+    context = inputs[
+        "context"
+    ]
+
+    component = scan_run_component(
+        "POST_EXECUTION_BALANCE",
+        scan_refresh_balance,
+        context
+    )
+
+    balance = scan_component_result(
+        component
+    )
+
+    if balance is None:
+
+        balance = (
+            scan_unknown_balance(
+                context,
+                component.get(
+                    "error"
+                )
+            )
+        )
+
+    inputs["balance"] = balance
+
+    inputs["account"][
+        "balance"
+    ] = balance
+
+    return balance
+
+
+# ============================================================
+# SCAN 42
+# OPTIONAL FOUNDATION TEST
+#
+# NO NETWORK REQUESTS.
+# NO EXCHANGE ORDER SUBMISSION.
+# NO PRODUCTION DATABASE MUTATION.
+# ============================================================
+
+def scan_part1_local_test():
+
+    context = {
+        "account_id":
+            "TEST_ACCOUNT",
+
+        "execution_environment":
+            "DEMO",
+    }
+
+    config = {
+        "exchange": {
+            "market_symbol":
+                "TESTUSDT",
+
+            "order_symbol":
+                "TESTSUSDT",
+        }
+    }
+
+    unknown = scan_unknown_positions(
+        context,
+        "TEST_ERROR"
+    )
+
+    idle = scan_idle_unit12_result()
+
+    error = scan_error_unit12_result(
+        "TEST_ERROR"
+    )
+
+    required = scan_required_markets(
+        config,
+        {
+            "open_positions": []
+        },
+        [
+            {
+                "market_symbol":
+                    "OTHERUSDT",
+
+                "order_symbol":
+                    "OTHERSUSDT",
+            }
+        ]
+    )
+
+    priority = scan_market_priority(
+        required
+    )
+
+    tests = {
+
+        "UNKNOWN_NOT_FLAT":
+            unknown["position_flat"]
+            is None,
+
+        "UNKNOWN_POSITION_COUNT":
+            unknown[
+                "open_position_count"
+            ] is None,
+
+        "IDLE_MANAGEMENT_CONTINUES":
+            idle[
+                "position_management_allowed"
+            ] is True,
+
+        "ERROR_MANAGEMENT_CONTINUES":
+            error[
+                "position_management_allowed"
+            ] is True,
+
+        "NO_SIGNAL_NOT_ERROR":
+            not scan_result_has_error(
+                idle
+            ),
+
+        "ERROR_DETECTED":
+            scan_result_has_error(
+                error
+            ),
+
+        "DYNAMIC_ACTIVE_SYMBOL":
+            scan_active_pair(
+                config
+            )["market_symbol"]
+            == "TESTUSDT",
+
+        "MULTI_SYMBOL_MANAGEMENT":
+            len(required) == 2,
+
+        "MANAGEMENT_MARKET_PRIORITY":
+            priority[0]
+            == "OTHERUSDT",
+
+        "DECIMAL_QUANTITY":
+            scan_amount("6.5")
+            == "6.5",
+
+        "NO_HARDCODED_SYMBOL":
+            scan_active_pair(
+                {}
+            )["market_symbol"]
+            is None,
+
+        "SEPARATE_CONFIRMATION_KEYS":
+            scan_confirmation_key(
+                context,
+                "TESTUSDT"
+            )
+            != scan_confirmation_key(
+                context,
+                "OTHERUSDT"
+            ),
+    }
+
+    return {
+        "version":
+            SCAN_VERSION,
+
+        "tests":
+            tests,
+
+        "passed":
+            sum(
+                bool(value)
+                for value in tests.values()
+            ),
+
+        "total":
+            len(tests),
+
+        "all_pass":
+            all(
+                tests.values()
+            ),
+
+        "exchange_write":
+            False,
+    }
+
+
+# ============================================================
+# END COMPLETE CONTINUOUS SCAN V10
+# PART 1 OF 3
+#
+# ACCOUNT REFRESH
+# DYNAMIC SYMBOL SELECTION
+# MULTI-SYMBOL MANAGEMENT
+# DYNAMIC ATR
+# CONTRACT SPECIFICATIONS
+# COMPONENT ERROR ISOLATION
+#
+# ZERO INDENTATION
+# ============================================================
+
+
