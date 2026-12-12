@@ -38258,18 +38258,6 @@ def unit_13_register_lot(
     leverage = unit_13_v4_D(
         raw_leverage
     )
-    leverage = unit_13_v4_D(
-
-        handover.get(
-
-            "actual_leverage",
-
-            handover.get(
-                "selected_leverage"
-            )
-        )
-    )
-
     terminal = int(
 
         handover.get(
