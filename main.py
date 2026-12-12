@@ -14403,7 +14403,7 @@ def unit_8_normalize_position(
         "POSITION ENTRY PRICE"
     )
 
-    leverage = unit_8_position_number(
+        leverage = unit_8_position_number(
 
         position,
 
@@ -14411,11 +14411,34 @@ def unit_8_normalize_position(
 
             "leverage",
 
-            "lever"
+            "lever",
+
+            "positionLeverage",
+
+            "position_leverage",
+
+            "leverageRatio",
+
+            "leverage_ratio"
         ),
 
         "POSITION LEVERAGE"
     )
+
+    if leverage is None:
+
+        print(
+            "UNIT 8 POSITION LEVERAGE MISSING =",
+            symbol,
+            direction,
+            flush=True
+        )
+
+        print(
+            "UNIT 8 POSITION AVAILABLE FIELDS =",
+            list(position.keys()),
+            flush=True
+        )
 
     liquidation_price = unit_8_position_number(
 
