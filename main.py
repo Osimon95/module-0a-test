@@ -57675,3 +57675,2551 @@ def unit_14_local_test():
 # ============================================================
 
 
+# ============================================================
+# COMPLETE UNIT 15 V9
+# PART 1 OF 3
+#
+# INDEPENDENT REPORTING FOUNDATION
+# PERSISTENT REPORTING DATABASE
+# DYNAMIC ACCOUNT AND SYMBOL IDENTITY
+# REPORT SCHEDULE
+# TELEGRAM COMMAND PERSISTENCE
+# NOTIFICATION OUTBOX
+#
+# ZERO INDENTATION
+# ============================================================
+
+UNIT_15_VERSION = "UNIT15_V9"
+
+UNIT_15_DB_PATH = (
+    "/var/data/unit15_reporting_v9.sqlite3"
+)
+
+UNIT_15_WAT = timezone(
+    timedelta(hours=1)
+)
+
+UNIT_15_REPORT_HOURS = (
+    5,
+    13,
+    21
+)
+
+UNIT_15_COMMANDS = {
+    "/report": 8,
+    "/report1h": 1,
+    "/report8h": 8,
+    "/report24h": 24,
+}
+
+UNIT_15_LOCK = threading.RLock()
+
+UNIT_15_LAST_RESULT = None
+
+UNIT_15_LAST_POLL = 0.0
+
+UNIT_15_LAST_EQUITY = 0.0
+
+UNIT_15_STARTUP_ID = uuid.uuid4().hex
+
+UNIT_15_STARTUP_TIME = time.time()
+
+UNIT_15_POLL_INTERVAL = 10
+
+UNIT_15_EQUITY_INTERVAL = 60
+
+UNIT_15_REPORT_INTERVAL = 8
+
+UNIT_15_STAGE_NAMES = (
+    "E0",
+    "TP1",
+    "TP2",
+    "TP3",
+    "BREAK_EVEN",
+    "H1",
+    "H2",
+    "R1",
+    "R2",
+    "B1",
+    "B2",
+    "B3",
+    "B4",
+    "B5",
+)
+
+
+# ============================================================
+# 15.01 NUMERIC UTILITIES
+# ============================================================
+
+def unit15_num(value):
+
+    if value is None:
+
+        return None
+
+    try:
+
+        number = Decimal(str(value))
+
+        if not number.is_finite():
+
+            return None
+
+        return number
+
+    except (
+        InvalidOperation,
+        TypeError,
+        ValueError
+    ):
+
+        return None
+
+
+def unit15_value(record, *names):
+
+    if not isinstance(record, dict):
+
+        return None
+
+    for name in names:
+
+        value = record.get(name)
+
+        if value is not None and value != "":
+
+            return value
+
+    return None
+
+
+def unit15_amount(value):
+
+    number = unit15_num(value)
+
+    if number is None:
+
+        return None
+
+    return format(number, "f")
+
+
+def unit15_json_default(value):
+
+    if isinstance(value, Decimal):
+
+        return format(value, "f")
+
+    if isinstance(value, datetime):
+
+        return value.isoformat()
+
+    raise TypeError(
+        "UNSUPPORTED REPORTING VALUE"
+    )
+
+
+def unit15_json(value):
+
+    return json.dumps(
+        value,
+        default=unit15_json_default,
+        ensure_ascii=False,
+        separators=(",", ":")
+    )
+
+
+# ============================================================
+# 15.02 TIME UTILITIES
+# ============================================================
+
+def unit15_now():
+
+    return datetime.now(
+        UNIT_15_WAT
+    )
+
+
+def unit15_now_ms():
+
+    return int(
+        time.time() * 1000
+    )
+
+
+def unit15_ms(value):
+
+    number = unit15_num(value)
+
+    if number is None:
+
+        return None
+
+    if number <= 0:
+
+        return None
+
+    if number < Decimal("100000000000"):
+
+        number *= 1000
+
+    return int(number)
+
+
+def unit15_format_time(value):
+
+    milliseconds = unit15_ms(value)
+
+    if milliseconds is None:
+
+        return "UNAVAILABLE"
+
+    return datetime.fromtimestamp(
+        milliseconds / 1000,
+        UNIT_15_WAT
+    ).strftime(
+        "%Y-%m-%d %H:%M:%S WAT"
+    )
+
+
+# ============================================================
+# 15.03 BOOLEAN CONFIGURATION
+# ============================================================
+
+def unit15_boolean(value, default=False):
+
+    if value is None:
+
+        return default
+
+    if isinstance(value, bool):
+
+        return value
+
+    normalized = str(
+        value
+    ).strip().upper()
+
+    if normalized in (
+        "TRUE",
+        "YES",
+        "ON",
+        "1"
+    ):
+
+        return True
+
+    if normalized in (
+        "FALSE",
+        "NO",
+        "OFF",
+        "0"
+    ):
+
+        return False
+
+    return default
+
+
+def unit15_switch(
+    config,
+    name,
+    default=True
+):
+
+    value = os.getenv(name)
+
+    if value is None:
+
+        value = config.get(
+            "controls", {}
+        ).get(name)
+
+    if value is None:
+
+        value = config.get(name)
+
+    return unit15_boolean(
+        value,
+        default
+    )
+
+
+# ============================================================
+# 15.04 REPORTING CONFIGURATION
+#
+# NO BOT_MODE DEPENDENCY.
+# NO ENTRY ELIGIBILITY DEPENDENCY.
+# ============================================================
+
+def unit15_configuration(config):
+
+    return {
+        "enabled": unit15_switch(
+            config,
+            "UNIT15_ENABLED",
+            True
+        ),
+
+        "scheduled_enabled": unit15_switch(
+            config,
+            "UNIT15_8H_ENABLED",
+            True
+        ),
+
+        "on_demand_enabled": unit15_switch(
+            config,
+            "UNIT15_ON_DEMAND_ENABLED",
+            True
+        ),
+
+        "startup_enabled": unit15_switch(
+            config,
+            "UNIT15_STARTUP_NOTIFY",
+            True
+        ),
+
+        "report_hours": UNIT_15_REPORT_HOURS,
+
+        "commands": dict(
+            UNIT_15_COMMANDS
+        ),
+
+        "timezone": "WAT",
+
+        "reporting_independent_of_bot_mode": True,
+
+        "exchange_write": False,
+    }
+
+
+# ============================================================
+# 15.05 ACCOUNT IDENTITY
+#
+# USE UNIT 8 ACCOUNT CONTEXT.
+# DO NOT CREATE ANOTHER CREDENTIAL SELECTOR.
+# ============================================================
+
+def unit15_account_context(
+    config,
+    context=None
+):
+
+    if context is None:
+
+        context = unit_8_account_context(
+            config
+        )
+
+    return context
+
+
+def unit15_account_identity(context):
+
+    return {
+        "account_id":
+            context["account_id"],
+
+        "execution_environment":
+            context["execution_environment"],
+
+        "asset":
+            context.get("asset"),
+    }
+
+
+# ============================================================
+# 15.06 DYNAMIC SYMBOL SELECTION
+# ============================================================
+
+def unit15_active_symbols(config):
+
+    exchange = config.get(
+        "exchange", {}
+    )
+
+    market_symbol = (
+        config.get("active_market_symbol")
+        or config.get("market_symbol")
+        or exchange.get("market_symbol")
+    )
+
+    order_symbol = (
+        config.get("active_order_symbol")
+        or config.get("order_symbol")
+        or exchange.get("order_symbol")
+    )
+
+    return {
+        "market_symbol": market_symbol,
+        "order_symbol": order_symbol,
+    }
+
+
+# ============================================================
+# 15.07 INDEPENDENT REPORTING DATABASE
+#
+# NO DELETION OF UNIT 12, 13 OR 14 DATA.
+# NO MODIFICATION OF EXECUTION DATABASES.
+# ============================================================
+
+def unit15_db():
+
+    directory = os.path.dirname(
+        UNIT_15_DB_PATH
+    )
+
+    if directory:
+
+        os.makedirs(
+            directory,
+            exist_ok=True
+        )
+
+    db = sqlite3.connect(
+        UNIT_15_DB_PATH,
+        timeout=15
+    )
+
+    db.row_factory = sqlite3.Row
+
+    db.execute(
+        "PRAGMA journal_mode=WAL"
+    )
+
+    db.execute(
+        "PRAGMA busy_timeout=15000"
+    )
+
+    db.execute(
+        "PRAGMA foreign_keys=ON"
+    )
+
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS
+        unit15_state (
+
+            state_key TEXT PRIMARY KEY,
+
+            state_value TEXT,
+
+            updated_at INTEGER NOT NULL
+
+        );
+
+
+        CREATE TABLE IF NOT EXISTS
+        unit15_symbols (
+
+            account_id TEXT NOT NULL,
+
+            execution_environment TEXT NOT NULL,
+
+            market_symbol TEXT NOT NULL,
+
+            order_symbol TEXT NOT NULL,
+
+            first_seen INTEGER NOT NULL,
+
+            last_seen INTEGER NOT NULL,
+
+            PRIMARY KEY (
+                account_id,
+                order_symbol
+            )
+
+        );
+
+
+        CREATE TABLE IF NOT EXISTS
+        unit15_equity (
+
+            account_id TEXT NOT NULL,
+
+            execution_environment TEXT NOT NULL,
+
+            snapshot_time INTEGER NOT NULL,
+
+            available_balance TEXT,
+
+            wallet_balance TEXT,
+
+            account_equity TEXT,
+
+            unrealized_pnl TEXT,
+
+            source TEXT,
+
+            PRIMARY KEY (
+                account_id,
+                snapshot_time
+            )
+
+        );
+
+
+        CREATE TABLE IF NOT EXISTS
+        unit15_execution_records (
+
+            record_id TEXT PRIMARY KEY,
+
+            account_id TEXT NOT NULL,
+
+            execution_environment TEXT NOT NULL,
+
+            source_unit INTEGER,
+
+            source_transaction_id TEXT,
+
+            exchange_order_id TEXT,
+
+            client_order_id TEXT,
+
+            cycle_id TEXT,
+
+            lot_id TEXT,
+
+            position_type TEXT,
+
+            market_symbol TEXT,
+
+            order_symbol TEXT,
+
+            direction TEXT,
+
+            stage TEXT,
+
+            action TEXT,
+
+            confirmed_quantity TEXT,
+
+            average_fill_price TEXT,
+
+            confirmed_realized_pnl TEXT,
+
+            confirmed_fee TEXT,
+
+            estimated_realized_pnl TEXT,
+
+            execution_time INTEGER,
+
+            source TEXT,
+
+            raw_record TEXT,
+
+            updated_at INTEGER NOT NULL
+
+        );
+
+
+        CREATE TABLE IF NOT EXISTS
+        unit15_reports (
+
+            report_key TEXT PRIMARY KEY,
+
+            account_id TEXT NOT NULL,
+
+            execution_environment TEXT NOT NULL,
+
+            report_type TEXT NOT NULL,
+
+            period_hours INTEGER NOT NULL,
+
+            start_time INTEGER NOT NULL,
+
+            end_time INTEGER NOT NULL,
+
+            report_text TEXT,
+
+            status TEXT NOT NULL,
+
+            created_at INTEGER NOT NULL,
+
+            updated_at INTEGER NOT NULL,
+
+            delivered_at INTEGER
+
+        );
+
+
+        CREATE TABLE IF NOT EXISTS
+        unit15_commands (
+
+            bot_scope TEXT NOT NULL,
+
+            update_id INTEGER NOT NULL,
+
+            account_id TEXT NOT NULL,
+
+            chat_id TEXT NOT NULL,
+
+            command TEXT NOT NULL,
+
+            period_hours INTEGER NOT NULL,
+
+            received_at INTEGER NOT NULL,
+
+            status TEXT NOT NULL,
+
+            report_key TEXT,
+
+            completed_at INTEGER,
+
+            PRIMARY KEY (
+                bot_scope,
+                update_id
+            )
+
+        );
+
+
+        CREATE TABLE IF NOT EXISTS
+        unit15_notifications (
+
+            notification_id TEXT PRIMARY KEY,
+
+            account_id TEXT NOT NULL,
+
+            bot_scope TEXT NOT NULL,
+
+            chat_id TEXT NOT NULL,
+
+            notification_type TEXT NOT NULL,
+
+            report_key TEXT,
+
+            message TEXT NOT NULL,
+
+            status TEXT NOT NULL,
+
+            attempts INTEGER DEFAULT 0,
+
+            last_error TEXT,
+
+            telegram_message_id TEXT,
+
+            created_at INTEGER NOT NULL,
+
+            updated_at INTEGER NOT NULL,
+
+            delivered_at INTEGER
+
+        );
+
+
+        CREATE TABLE IF NOT EXISTS
+        unit15_health (
+
+            account_id TEXT NOT NULL,
+
+            component TEXT NOT NULL,
+
+            status TEXT NOT NULL,
+
+            error TEXT,
+
+            updated_at INTEGER NOT NULL,
+
+            PRIMARY KEY (
+                account_id,
+                component
+            )
+
+        );
+
+
+        CREATE INDEX IF NOT EXISTS
+        unit15_execution_period_index
+
+        ON unit15_execution_records (
+            account_id,
+            execution_time
+        );
+
+
+        CREATE INDEX IF NOT EXISTS
+        unit15_execution_lot_index
+
+        ON unit15_execution_records (
+            account_id,
+            lot_id
+        );
+
+
+        CREATE INDEX IF NOT EXISTS
+        unit15_notification_pending_index
+
+        ON unit15_notifications (
+            bot_scope,
+            status,
+            created_at
+        );
+
+
+        CREATE INDEX IF NOT EXISTS
+        unit15_report_pending_index
+
+        ON unit15_reports (
+            account_id,
+            status,
+            end_time
+        );
+        """
+    )
+
+    db.commit()
+
+    return db
+
+
+# ============================================================
+# 15.08 PERSISTENT REPORTING STATE
+# ============================================================
+
+def unit15_state_get(
+    key,
+    default=None
+):
+
+    db = unit15_db()
+
+    try:
+
+        row = db.execute(
+            """
+            SELECT state_value
+            FROM unit15_state
+            WHERE state_key = ?
+            """,
+            (key,)
+        ).fetchone()
+
+        if row is None:
+
+            return default
+
+        return json.loads(
+            row["state_value"]
+        )
+
+    finally:
+
+        db.close()
+
+
+def unit15_state_set(
+    key,
+    value
+):
+
+    db = unit15_db()
+
+    try:
+
+        db.execute(
+            """
+            INSERT INTO unit15_state (
+                state_key,
+                state_value,
+                updated_at
+            )
+            VALUES (?, ?, ?)
+
+            ON CONFLICT(state_key)
+            DO UPDATE SET
+
+                state_value =
+                    excluded.state_value,
+
+                updated_at =
+                    excluded.updated_at
+            """,
+            (
+                key,
+                unit15_json(value),
+                unit15_now_ms()
+            )
+        )
+
+        db.commit()
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.09 SYMBOL REGISTRATION
+#
+# RETAIN PREVIOUSLY TRADED SYMBOLS
+# FOR HISTORICAL REPORTS.
+# ============================================================
+
+def unit15_register_symbol(
+    context,
+    market_symbol,
+    order_symbol
+):
+
+    if not market_symbol:
+
+        return False
+
+    if not order_symbol:
+
+        return False
+
+    now = unit15_now_ms()
+
+    db = unit15_db()
+
+    try:
+
+        db.execute(
+            """
+            INSERT INTO unit15_symbols (
+                account_id,
+                execution_environment,
+                market_symbol,
+                order_symbol,
+                first_seen,
+                last_seen
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+
+            ON CONFLICT(
+                account_id,
+                order_symbol
+            )
+            DO UPDATE SET
+
+                last_seen =
+                    excluded.last_seen
+            """,
+            (
+                context["account_id"],
+                context["execution_environment"],
+                market_symbol,
+                order_symbol,
+                now,
+                now
+            )
+        )
+
+        db.commit()
+
+        return True
+
+    finally:
+
+        db.close()
+
+
+def unit15_registered_symbols(
+    account_id
+):
+
+    db = unit15_db()
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT *
+            FROM unit15_symbols
+            WHERE account_id = ?
+            ORDER BY last_seen DESC
+            """,
+            (account_id,)
+        ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.10 REGISTER CURRENT SYMBOLS
+# ============================================================
+
+def unit15_register_active_symbols(
+    config,
+    context
+):
+
+    symbols = unit15_active_symbols(
+        config
+    )
+
+    registered = unit15_register_symbol(
+        context,
+        symbols["market_symbol"],
+        symbols["order_symbol"]
+    )
+
+    return {
+        "registered": registered,
+        "market_symbol":
+            symbols["market_symbol"],
+        "order_symbol":
+            symbols["order_symbol"],
+    }
+
+
+# ============================================================
+# 15.11 EQUITY SNAPSHOT PERSISTENCE
+#
+# AVAILABLE BALANCE IS NOT EQUITY.
+# WALLET BALANCE IS NOT NECESSARILY EQUITY.
+#
+# NEVER SUBSTITUTE ONE FOR ANOTHER.
+# ============================================================
+
+def unit15_save_equity(
+    context,
+    balance,
+    snapshot_time=None
+):
+
+    if snapshot_time is None:
+
+        snapshot_time = unit15_now_ms()
+
+    available = unit15_value(
+        balance,
+        "available_balance",
+        "available"
+    )
+
+    wallet = unit15_value(
+        balance,
+        "wallet_balance",
+        "wallet"
+    )
+
+    equity = unit15_value(
+        balance,
+        "account_equity",
+        "equity"
+    )
+
+    unrealized = unit15_value(
+        balance,
+        "unrealized_pnl",
+        "unrealized_profit"
+    )
+
+    if all(
+        unit15_num(value) is None
+        for value in (
+            available,
+            wallet,
+            equity,
+            unrealized
+        )
+    ):
+
+        return {
+            "saved": False,
+            "reason": "BALANCE_DATA_UNAVAILABLE",
+        }
+
+    db = unit15_db()
+
+    try:
+
+        db.execute(
+            """
+            INSERT OR REPLACE INTO
+            unit15_equity (
+
+                account_id,
+
+                execution_environment,
+
+                snapshot_time,
+
+                available_balance,
+
+                wallet_balance,
+
+                account_equity,
+
+                unrealized_pnl,
+
+                source
+
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                context["account_id"],
+                context["execution_environment"],
+                snapshot_time,
+                unit15_amount(available),
+                unit15_amount(wallet),
+                unit15_amount(equity),
+                unit15_amount(unrealized),
+                "UNIT_8_ACCOUNT_BALANCE"
+            )
+        )
+
+        db.commit()
+
+        return {
+            "saved": True,
+            "snapshot_time": snapshot_time,
+            "available_balance":
+                unit15_num(available),
+            "wallet_balance":
+                unit15_num(wallet),
+            "account_equity":
+                unit15_num(equity),
+            "unrealized_pnl":
+                unit15_num(unrealized),
+        }
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.12 EQUITY BOUNDARY SELECTION
+#
+# USE NEAREST SNAPSHOT AT OR BEFORE
+# THE REQUESTED REPORT BOUNDARY.
+#
+# DO NOT INVENT MISSING HISTORICAL EQUITY.
+# ============================================================
+
+def unit15_equity_boundary(
+    account_id,
+    boundary_ms,
+    tolerance_ms=360000
+):
+
+    db = unit15_db()
+
+    try:
+
+        row = db.execute(
+            """
+            SELECT *
+            FROM unit15_equity
+
+            WHERE account_id = ?
+
+            AND snapshot_time <= ?
+
+            AND snapshot_time >= ?
+
+            AND account_equity IS NOT NULL
+
+            ORDER BY snapshot_time DESC
+
+            LIMIT 1
+            """,
+            (
+                account_id,
+                boundary_ms,
+                boundary_ms - tolerance_ms
+            )
+        ).fetchone()
+
+        if row is None:
+
+            return None
+
+        return dict(row)
+
+    finally:
+
+        db.close()
+
+
+def unit15_equity_change(
+    account_id,
+    start_ms,
+    end_ms
+):
+
+    opening = unit15_equity_boundary(
+        account_id,
+        start_ms
+    )
+
+    closing = unit15_equity_boundary(
+        account_id,
+        end_ms
+    )
+
+    result = {
+        "opening_equity": None,
+        "closing_equity": None,
+        "equity_change": None,
+        "equity_change_percent": None,
+        "opening_snapshot": opening,
+        "closing_snapshot": closing,
+        "available": False,
+    }
+
+    if opening is not None:
+
+        result["opening_equity"] = unit15_num(
+            opening["account_equity"]
+        )
+
+    if closing is not None:
+
+        result["closing_equity"] = unit15_num(
+            closing["account_equity"]
+        )
+
+    if opening is None or closing is None:
+
+        return result
+
+    first = result["opening_equity"]
+
+    last = result["closing_equity"]
+
+    if first is None or last is None:
+
+        return result
+
+    change = last - first
+
+    result["equity_change"] = change
+
+    if first > 0:
+
+        result["equity_change_percent"] = (
+            change / first * 100
+        )
+
+    result["available"] = True
+
+    return result
+
+
+# ============================================================
+# 15.13 REPORT IDENTITY
+#
+# SCHEDULED REPORTS RETAIN THE SAME ID
+# THROUGH RESTARTS.
+# ============================================================
+
+def unit15_report_key(
+    account_id,
+    report_type,
+    end_time,
+    period_hours,
+    command_identity=None
+):
+
+    raw = "|".join(
+        (
+            str(account_id),
+            str(report_type),
+            str(end_time),
+            str(period_hours),
+            str(command_identity or "")
+        )
+    )
+
+    return (
+        "U15R-"
+        + hashlib.sha256(
+            raw.encode("utf-8")
+        ).hexdigest()[:40]
+    )
+
+
+# ============================================================
+# 15.14 REPORT REGISTRATION
+# ============================================================
+
+def unit15_register_report(
+    context,
+    report_type,
+    period_hours,
+    end_time=None,
+    command_identity=None
+):
+
+    period_hours = int(period_hours)
+
+    if period_hours <= 0:
+
+        raise ValueError(
+            "INVALID REPORT PERIOD"
+        )
+
+    if end_time is None:
+
+        end_time = unit15_now_ms()
+
+    start_time = (
+        end_time
+        - period_hours * 3600000
+    )
+
+    report_key = unit15_report_key(
+        context["account_id"],
+        report_type,
+        end_time,
+        period_hours,
+        command_identity
+    )
+
+    now = unit15_now_ms()
+
+    db = unit15_db()
+
+    try:
+
+        db.execute(
+            """
+            INSERT OR IGNORE INTO
+            unit15_reports (
+
+                report_key,
+
+                account_id,
+
+                execution_environment,
+
+                report_type,
+
+                period_hours,
+
+                start_time,
+
+                end_time,
+
+                status,
+
+                created_at,
+
+                updated_at
+
+            )
+            VALUES (
+                ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?
+            )
+            """,
+            (
+                report_key,
+                context["account_id"],
+                context["execution_environment"],
+                report_type,
+                period_hours,
+                start_time,
+                end_time,
+                "PENDING",
+                now,
+                now
+            )
+        )
+
+        db.commit()
+
+    finally:
+
+        db.close()
+
+    return unit15_report_record(
+        report_key
+    )
+
+
+# ============================================================
+# 15.15 REPORT ACCESS
+# ============================================================
+
+def unit15_report_record(report_key):
+
+    db = unit15_db()
+
+    try:
+
+        row = db.execute(
+            """
+            SELECT *
+            FROM unit15_reports
+            WHERE report_key = ?
+            """,
+            (report_key,)
+        ).fetchone()
+
+        return (
+            dict(row)
+            if row is not None
+            else None
+        )
+
+    finally:
+
+        db.close()
+
+
+def unit15_report_delivered(report_key):
+
+    record = unit15_report_record(
+        report_key
+    )
+
+    return (
+        record is not None
+        and record["status"] == "DELIVERED"
+    )
+
+
+def unit15_pending_reports(
+    account_id,
+    limit=20
+):
+
+    db = unit15_db()
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT *
+            FROM unit15_reports
+
+            WHERE account_id = ?
+
+            AND status IN (
+                'PENDING',
+                'BUILD_RETRY'
+            )
+
+            ORDER BY end_time
+
+            LIMIT ?
+            """,
+            (
+                account_id,
+                int(limit)
+            )
+        ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.16 TELEGRAM CONFIGURATION
+#
+# NO NEW TELEGRAM VARIABLES.
+# ============================================================
+
+def unit15_telegram_configuration():
+
+    token = (
+        os.getenv("TELEGRAM_BOT_TOKEN")
+        or ""
+    ).strip()
+
+    chat_id = (
+        os.getenv("TELEGRAM_CHAT_ID")
+        or ""
+    ).strip()
+
+    bot_scope = (
+        hashlib.sha256(
+            token.encode("utf-8")
+        ).hexdigest()[:32]
+        if token
+        else None
+    )
+
+    return {
+        "configured": bool(
+            token and chat_id
+        ),
+        "token": token,
+        "chat_id": chat_id,
+        "bot_scope": bot_scope,
+    }
+
+
+# ============================================================
+# 15.17 TELEGRAM COMMAND IDENTITY
+# ============================================================
+
+def unit15_normalize_command(text):
+
+    if not isinstance(text, str):
+
+        return None
+
+    parts = text.strip().split()
+
+    if not parts:
+
+        return None
+
+    command = parts[0].lower()
+
+    command = command.split(
+        "@", 1
+    )[0]
+
+    if command not in UNIT_15_COMMANDS:
+
+        return None
+
+    return command
+
+
+# ============================================================
+# 15.18 COMMAND PERSISTENCE
+#
+# ONE REPORT PER TELEGRAM UPDATE.
+# ============================================================
+
+def unit15_store_command(
+    context,
+    bot_scope,
+    chat_id,
+    update_id,
+    command,
+    received_at=None
+):
+
+    command = unit15_normalize_command(
+        command
+    )
+
+    if command is None:
+
+        return False
+
+    if received_at is None:
+
+        received_at = unit15_now_ms()
+
+    db = unit15_db()
+
+    try:
+
+        cursor = db.execute(
+            """
+            INSERT OR IGNORE INTO
+            unit15_commands (
+
+                bot_scope,
+
+                update_id,
+
+                account_id,
+
+                chat_id,
+
+                command,
+
+                period_hours,
+
+                received_at,
+
+                status
+
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                bot_scope,
+                int(update_id),
+                context["account_id"],
+                str(chat_id),
+                command,
+                UNIT_15_COMMANDS[command],
+                received_at,
+                "PENDING"
+            )
+        )
+
+        db.commit()
+
+        return cursor.rowcount == 1
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.19 PENDING COMMANDS
+# ============================================================
+
+def unit15_pending_commands(
+    account_id,
+    bot_scope
+):
+
+    db = unit15_db()
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT *
+            FROM unit15_commands
+
+            WHERE account_id = ?
+
+            AND bot_scope = ?
+
+            AND status = 'PENDING'
+
+            ORDER BY update_id
+            """,
+            (
+                account_id,
+                bot_scope
+            )
+        ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.20 COMMAND REPORT ASSOCIATION
+# ============================================================
+
+def unit15_associate_command_report(
+    bot_scope,
+    update_id,
+    report_key
+):
+
+    db = unit15_db()
+
+    try:
+
+        db.execute(
+            """
+            UPDATE unit15_commands
+
+            SET report_key = ?,
+
+                status = 'REPORT_REGISTERED'
+
+            WHERE bot_scope = ?
+
+            AND update_id = ?
+
+            AND status = 'PENDING'
+            """,
+            (
+                report_key,
+                bot_scope,
+                int(update_id)
+            )
+        )
+
+        db.commit()
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.21 COMMAND COMPLETION
+#
+# COMPLETE ONLY AFTER REPORT DELIVERY.
+# ============================================================
+
+def unit15_complete_command(
+    bot_scope,
+    update_id
+):
+
+    db = unit15_db()
+
+    try:
+
+        db.execute(
+            """
+            UPDATE unit15_commands
+
+            SET status = 'COMPLETE',
+
+                completed_at = ?
+
+            WHERE bot_scope = ?
+
+            AND update_id = ?
+
+            AND report_key IN (
+
+                SELECT report_key
+
+                FROM unit15_reports
+
+                WHERE status = 'DELIVERED'
+
+            )
+            """,
+            (
+                unit15_now_ms(),
+                bot_scope,
+                int(update_id)
+            )
+        )
+
+        db.commit()
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.22 PERSISTENT NOTIFICATION OUTBOX
+#
+# NOTIFICATION REGISTRATION IS
+# INDEPENDENT OF TELEGRAM DELIVERY.
+# ============================================================
+
+def unit15_queue_notification(
+    context,
+    notification_id,
+    message,
+    notification_type="GENERAL",
+    report_key=None
+):
+
+    telegram = unit15_telegram_configuration()
+
+    if not telegram["configured"]:
+
+        return {
+            "queued": False,
+            "reason": "TELEGRAM_NOT_CONFIGURED",
+        }
+
+    now = unit15_now_ms()
+
+    db = unit15_db()
+
+    try:
+
+        cursor = db.execute(
+            """
+            INSERT OR IGNORE INTO
+            unit15_notifications (
+
+                notification_id,
+
+                account_id,
+
+                bot_scope,
+
+                chat_id,
+
+                notification_type,
+
+                report_key,
+
+                message,
+
+                status,
+
+                created_at,
+
+                updated_at
+
+            )
+            VALUES (
+                ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?
+            )
+            """,
+            (
+                notification_id,
+                context["account_id"],
+                telegram["bot_scope"],
+                telegram["chat_id"],
+                notification_type,
+                report_key,
+                str(message),
+                "PENDING",
+                now,
+                now
+            )
+        )
+
+        db.commit()
+
+        return {
+            "queued": cursor.rowcount == 1,
+            "notification_id": notification_id,
+            "reason": (
+                "NOTIFICATION_REGISTERED"
+                if cursor.rowcount == 1
+                else "NOTIFICATION_ALREADY_REGISTERED"
+            ),
+        }
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.23 PENDING NOTIFICATION ACCESS
+# ============================================================
+
+def unit15_pending_notifications(
+    bot_scope,
+    limit=20
+):
+
+    db = unit15_db()
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT *
+            FROM unit15_notifications
+
+            WHERE bot_scope = ?
+
+            AND status IN (
+                'PENDING',
+                'RETRY'
+            )
+
+            ORDER BY updated_at, created_at
+
+            LIMIT ?
+            """,
+            (
+                bot_scope,
+                int(limit)
+            )
+        ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.24 ATOMIC NOTIFICATION CLAIM
+#
+# PREVENT TWO REPORTING CALLS
+# FROM SENDING THE SAME MESSAGE.
+# ============================================================
+
+def unit15_claim_notification(
+    notification_id
+):
+
+    db = unit15_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        cursor = db.execute(
+            """
+            UPDATE unit15_notifications
+
+            SET status = 'SENDING',
+
+                attempts = attempts + 1,
+
+                updated_at = ?
+
+            WHERE notification_id = ?
+
+            AND status IN (
+                'PENDING',
+                'RETRY'
+            )
+            """,
+            (
+                unit15_now_ms(),
+                notification_id
+            )
+        )
+
+        if cursor.rowcount != 1:
+
+            db.commit()
+
+            return None
+
+        row = db.execute(
+            """
+            SELECT *
+            FROM unit15_notifications
+
+            WHERE notification_id = ?
+            """,
+            (notification_id,)
+        ).fetchone()
+
+        db.commit()
+
+        return dict(row)
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.25 NOTIFICATION DELIVERY ACCOUNTING
+#
+# TELEGRAM FAILURE DOES NOT CHANGE
+# ANY EXCHANGE EXECUTION STATE.
+# ============================================================
+
+def unit15_update_notification(
+    notification_id,
+    status,
+    error=None,
+    telegram_message_id=None
+):
+
+    allowed = (
+        "DELIVERED",
+        "RETRY",
+        "REJECTED",
+        "DELIVERY_UNKNOWN"
+    )
+
+    if status not in allowed:
+
+        raise ValueError(
+            "INVALID NOTIFICATION STATUS"
+        )
+
+    now = unit15_now_ms()
+
+    db = unit15_db()
+
+    try:
+
+        db.execute("BEGIN IMMEDIATE")
+
+        row = db.execute(
+            """
+            SELECT *
+            FROM unit15_notifications
+
+            WHERE notification_id = ?
+            """,
+            (notification_id,)
+        ).fetchone()
+
+        if row is None:
+
+            db.commit()
+
+            return False
+
+        if row["status"] == "DELIVERED":
+
+            db.commit()
+
+            return True
+
+        db.execute(
+            """
+            UPDATE unit15_notifications
+
+            SET status = ?,
+
+                last_error = ?,
+
+                telegram_message_id = ?,
+
+                updated_at = ?,
+
+                delivered_at = ?
+
+            WHERE notification_id = ?
+            """,
+            (
+                status,
+                error,
+                telegram_message_id,
+                now,
+                (
+                    now
+                    if status == "DELIVERED"
+                    else None
+                ),
+                notification_id
+            )
+        )
+
+        report_key = row["report_key"]
+
+        if report_key and status == "DELIVERED":
+
+            remaining = db.execute(
+                """
+                SELECT notification_id
+
+                FROM unit15_notifications
+
+                WHERE report_key = ?
+
+                AND status != 'DELIVERED'
+
+                LIMIT 1
+                """,
+                (report_key,)
+            ).fetchone()
+
+            if remaining is None:
+
+                db.execute(
+                    """
+                    UPDATE unit15_reports
+
+                    SET status = 'DELIVERED',
+
+                        delivered_at = ?,
+
+                        updated_at = ?
+
+                    WHERE report_key = ?
+                    """,
+                    (
+                        now,
+                        now,
+                        report_key
+                    )
+                )
+
+                db.execute(
+                    """
+                    UPDATE unit15_commands
+
+                    SET status = 'COMPLETE',
+
+                        completed_at = ?
+
+                    WHERE report_key = ?
+                    """,
+                    (
+                        now,
+                        report_key
+                    )
+                )
+
+        db.commit()
+
+        return True
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.26 REPORTING RESTART RECOVERY
+#
+# A CRASH DURING TELEGRAM DELIVERY
+# MAY HAVE OCCURRED AFTER DELIVERY.
+#
+# DO NOT AUTOMATICALLY DUPLICATE IT.
+# ============================================================
+
+def unit15_recover_notifications():
+
+    db = unit15_db()
+
+    try:
+
+        cursor = db.execute(
+            """
+            UPDATE unit15_notifications
+
+            SET status = 'DELIVERY_UNKNOWN',
+
+                last_error =
+                    'INTERRUPTED_TELEGRAM_DELIVERY',
+
+                updated_at = ?
+
+            WHERE status = 'SENDING'
+            """,
+            (unit15_now_ms(),)
+        )
+
+        db.commit()
+
+        return cursor.rowcount
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.27 SCHEDULED REPORT SLOTS
+#
+# 05:00 WAT
+# 13:00 WAT
+# 21:00 WAT
+#
+# EACH REPORT COVERS THE PRECEDING
+# EIGHT HOURS.
+# ============================================================
+
+def unit15_due_slots(
+    now=None,
+    previous_boundary=None
+):
+
+    if now is None:
+
+        now = unit15_now()
+
+    if now.tzinfo is None:
+
+        raise ValueError(
+            "TIMEZONE REQUIRED"
+        )
+
+    now = now.astimezone(
+        UNIT_15_WAT
+    )
+
+    if previous_boundary is None:
+
+        previous_boundary = (
+            now - timedelta(hours=8)
+        )
+
+    elif isinstance(
+        previous_boundary,
+        (int, float)
+    ):
+
+        previous_boundary = (
+            datetime.fromtimestamp(
+                previous_boundary / 1000,
+                UNIT_15_WAT
+            )
+        )
+
+    previous_boundary = (
+        previous_boundary.astimezone(
+            UNIT_15_WAT
+        )
+    )
+
+    slots = []
+
+    day = previous_boundary.date()
+
+    final_day = now.date()
+
+    while day <= final_day:
+
+        for hour in UNIT_15_REPORT_HOURS:
+
+            slot = datetime(
+                day.year,
+                day.month,
+                day.day,
+                hour,
+                0,
+                0,
+                tzinfo=UNIT_15_WAT
+            )
+
+            if (
+                previous_boundary < slot
+                and slot <= now
+            ):
+
+                slots.append(
+                    int(
+                        slot.timestamp()
+                        * 1000
+                    )
+                )
+
+        day += timedelta(days=1)
+
+    return sorted(
+        set(slots)
+    )
+
+
+# ============================================================
+# 15.28 SCHEDULED REPORT REGISTRATION
+#
+# PERSIST REPORT BEFORE ADVANCING
+# THE SCHEDULE CURSOR.
+# ============================================================
+
+def unit15_register_due_reports(
+    config,
+    context,
+    now=None
+):
+
+    settings = unit15_configuration(
+        config
+    )
+
+    if not settings["scheduled_enabled"]:
+
+        return []
+
+    if now is None:
+
+        now = unit15_now()
+
+    account_id = context["account_id"]
+
+    state_key = (
+        "SCHEDULE_CURSOR:"
+        + account_id
+    )
+
+    previous = unit15_state_get(
+        state_key
+    )
+
+    slots = unit15_due_slots(
+        now,
+        previous
+    )
+
+    registered = []
+
+    for slot in slots:
+
+        record = unit15_register_report(
+            context=context,
+            report_type="SCHEDULED",
+            period_hours=8,
+            end_time=slot
+        )
+
+        registered.append(record)
+
+        unit15_state_set(
+            state_key,
+            slot
+        )
+
+    return registered
+
+
+# ============================================================
+# 15.29 REPORTING HEALTH
+#
+# COMPONENT ERRORS ARE REPORTED.
+# THEY DO NOT DISABLE TRADING UNITS.
+# ============================================================
+
+def unit15_health_set(
+    account_id,
+    component,
+    error=None
+):
+
+    db = unit15_db()
+
+    try:
+
+        db.execute(
+            """
+            INSERT INTO unit15_health (
+
+                account_id,
+
+                component,
+
+                status,
+
+                error,
+
+                updated_at
+
+            )
+            VALUES (?, ?, ?, ?, ?)
+
+            ON CONFLICT(
+                account_id,
+                component
+            )
+
+            DO UPDATE SET
+
+                status = excluded.status,
+
+                error = excluded.error,
+
+                updated_at =
+                    excluded.updated_at
+            """,
+            (
+                account_id,
+                component,
+                (
+                    "ERROR"
+                    if error
+                    else "OK"
+                ),
+                (
+                    str(error)
+                    if error
+                    else None
+                ),
+                unit15_now_ms()
+            )
+        )
+
+        db.commit()
+
+    finally:
+
+        db.close()
+
+
+def unit15_health_errors(
+    account_id
+):
+
+    db = unit15_db()
+
+    try:
+
+        rows = db.execute(
+            """
+            SELECT *
+
+            FROM unit15_health
+
+            WHERE account_id = ?
+
+            AND status = 'ERROR'
+
+            ORDER BY updated_at DESC
+            """,
+            (account_id,)
+        ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 15.30 STARTUP NOTIFICATION
+#
+# ONCE PER PROCESS AND ACCOUNT.
+#
+# NEVER ONCE PER CONTINUOUS SCAN.
+# ============================================================
+
+def unit15_startup_notification(
+    config,
+    context
+):
+
+    settings = unit15_configuration(
+        config
+    )
+
+    if not settings["startup_enabled"]:
+
+        return {
+            "queued": False,
+            "reason": "STARTUP_NOTICE_DISABLED",
+        }
+
+    symbols = unit15_active_symbols(
+        config
+    )
+
+    account_id = context["account_id"]
+
+    notification_id = (
+        "U15-STARTUP:"
+        + account_id
+        + ":"
+        + UNIT_15_STARTUP_ID
+    )
+
+    message = "\n".join(
+        (
+            "WEEX "
+            + context["execution_environment"]
+            + " UNIT 15 V9",
+
+            "Reporting worker started.",
+
+            "Market symbol: "
+            + str(
+                symbols["market_symbol"]
+            ),
+
+            "Order symbol: "
+            + str(
+                symbols["order_symbol"]
+            ),
+
+            "Schedule: 05:00 / 13:00 / 21:00 WAT",
+
+            "Commands: /report /report1h "
+            "/report8h /report24h",
+
+            "SQLite reporting: ENABLED",
+
+            "Reporting independent of BOT_MODE.",
+
+            "Startup time: "
+            + unit15_format_time(
+                UNIT_15_STARTUP_TIME
+            ),
+        )
+    )
+
+    return unit15_queue_notification(
+        context,
+        notification_id,
+        message,
+        notification_type="STARTUP"
+    )
+
+
+# ============================================================
+# 15.31 REPORTING FOUNDATION INITIALIZATION
+#
+# IDEMPOTENT WITHIN THE CURRENT PROCESS.
+# ============================================================
+
+UNIT_15_INITIALIZED = False
+
+
+def unit15_initialize(
+    config,
+    context
+):
+
+    global UNIT_15_INITIALIZED
+
+    with UNIT_15_LOCK:
+
+        if not UNIT_15_INITIALIZED:
+
+            db = unit15_db()
+
+            db.close()
+
+            unit15_recover_notifications()
+
+            UNIT_15_INITIALIZED = True
+
+        symbols = unit15_register_active_symbols(
+            config,
+            context
+        )
+
+        startup = unit15_startup_notification(
+            config,
+            context
+        )
+
+        return {
+            "version": UNIT_15_VERSION,
+            "initialized": True,
+            "database": UNIT_15_DB_PATH,
+            "account_id": context["account_id"],
+            "symbols": symbols,
+            "startup": startup,
+            "exchange_write": False,
+        }
+
+
+# ============================================================
+# 15.32 OPTIONAL LOCAL FOUNDATION TEST
+#
+# NO NETWORK.
+# NO EXCHANGE ORDERS.
+# NO PRODUCTION DATABASE MUTATION.
+# ============================================================
+
+def unit15_part1_local_test():
+
+    test_now = datetime(
+        2026,
+        12,
+        12,
+        13,
+        0,
+        tzinfo=UNIT_15_WAT
+    )
+
+    previous = datetime(
+        2026,
+        12,
+        12,
+        4,
+        59,
+        tzinfo=UNIT_15_WAT
+    )
+
+    slots = unit15_due_slots(
+        test_now,
+        previous
+    )
+
+    hours = [
+        datetime.fromtimestamp(
+            slot / 1000,
+            UNIT_15_WAT
+        ).hour
+        for slot in slots
+    ]
+
+    key1 = unit15_report_key(
+        "TEST",
+        "SCHEDULED",
+        100000,
+        8
+    )
+
+    key2 = unit15_report_key(
+        "TEST",
+        "SCHEDULED",
+        100000,
+        8
+    )
+
+    key3 = unit15_report_key(
+        "OTHER",
+        "SCHEDULED",
+        100000,
+        8
+    )
+
+    tests = {
+
+        "DECIMAL_PRECISION":
+            unit15_num("0.001")
+            == Decimal("0.001"),
+
+        "MISSING_NUMBER":
+            unit15_num(None) is None,
+
+        "TIMESTAMP_CONVERSION":
+            unit15_ms(1700000000)
+            == 1700000000000,
+
+        "SCHEDULE_05_13":
+            hours == [5, 13],
+
+        "REPORT_IDEMPOTENT":
+            key1 == key2,
+
+        "ACCOUNT_ISOLATION":
+            key1 != key3,
+
+        "REPORT_COMMAND":
+            unit15_normalize_command(
+                "/report"
+            ) == "/report",
+
+        "REPORT_24H_COMMAND":
+            UNIT_15_COMMANDS[
+                "/report24h"
+            ] == 24,
+
+        "INVALID_COMMAND_IGNORED":
+            unit15_normalize_command(
+                "/unknown"
+            ) is None,
+
+        "BOOLEAN_FALSE":
+            unit15_boolean(
+                "FALSE",
+                True
+            ) is False,
+    }
+
+    return {
+        "tests": tests,
+        "passed": sum(
+            bool(value)
+            for value in tests.values()
+        ),
+        "total": len(tests),
+        "all_pass": all(
+            tests.values()
+        ),
+        "exchange_write": False,
+    }
+
+
+# ============================================================
+# END UNIT 15 V9
+# PART 1 OF 3
+#
+# PERSISTENT REPORTING FOUNDATION
+#
+# ZERO INDENTATION
+# ============================================================
