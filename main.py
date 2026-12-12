@@ -45857,6 +45857,23 @@ def unit_13_inherited_position_identity(
     )
 
     print(
+        "UNIT 13 SEPARATED MODE =",
+        raw.get("separatedMode"),
+        flush=True
+    )
+
+    print(
+        "UNIT 13 OPENING ORDER ID =",
+        raw.get("separatedOpenOrderId"),
+        flush=True
+    )
+    opened_at = str(
+        raw.get("createdTime")
+        or raw.get("openTime")
+        or ""
+    )
+
+    print(
         "UNIT 13 DISCOVERED SYMBOL =",
         symbol,
         flush=True
