@@ -45760,6 +45760,66 @@ def unit_13_reconcile_pending_orders(
 # AUTOMATICALLY AS A NEW E0.
 # ============================================================
 
+# ============================================================
+# UNIT 13 - INDEPENDENT INHERITED POSITION IDENTITY
+# RESTORED FROM MODEL 37278
+# ============================================================
+
+def unit_13_inherited_position_identity(
+    context,
+    position
+):
+
+    import hashlib
+
+    raw = position.get("raw_position") or {}
+
+    symbol = str(
+        position.get("order_symbol")
+        or position.get("symbol")
+        or ""
+    ).upper()
+
+    direction = str(
+        position.get("direction")
+        or position.get("side")
+        or ""
+    ).upper()
+
+    position_id = str(
+        position.get("position_id")
+        or raw.get("positionId")
+        or raw.get("id")
+        or ""
+    )
+
+    opened_at = str(
+        raw.get("createdTime")
+        or raw.get("openTime")
+        or ""
+    )
+
+    if not position_id and not opened_at:
+
+        raise ValueError(
+            "EXCHANGE POSITION IDENTITY UNAVAILABLE"
+        )
+
+    identity = ":".join((
+        str(context["account_id"]),
+        str(context["execution_environment"]),
+        symbol,
+        direction,
+        position_id,
+        opened_at,
+    ))
+
+    return (
+        "INHERITED-E0-"
+        + hashlib.sha256(
+            identity.encode("utf-8")
+        ).hexdigest()[:32]
+    )
 def unit_13_adopt_existing_position(
     config,
     context,
