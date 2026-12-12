@@ -17293,3 +17293,3843 @@ def unit_8_report_symbol_state(
 #
 # PART 3 STARTS AT ZERO INDENTATION.
 # ============================================================
+
+
+# ============================================================
+# START COMPLETE UNIT 8 V11 - PART 3
+#
+# ADJUSTABLE ENTRY MARGIN
+# ADJUSTABLE TP1 / TP2 NET ROI FLOORS
+# INDEPENDENT EXECUTABLE MINIMUM CALCULATION
+# PERSISTENT ACCEPTED CONFIGURATION
+# QUEUED CONFIGURATION CHANGES
+# PERSISTENT DECISION EVENTS
+#
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# 8.43 CONFIGURATION CONSTANTS
+# ============================================================
+
+UNIT_8_CONFIGURATION_DB = (
+    "/var/data/unit8_configuration_v11.sqlite3"
+)
+
+UNIT_8_CONFIGURATION_LOCK = threading.RLock()
+
+UNIT_8_MARGIN_INCREMENT = Decimal("0.01")
+
+UNIT_8_ROI_INCREMENT = Decimal("0.000001")
+
+UNIT_8_DEFAULT_TP1_ROI = Decimal("20")
+
+UNIT_8_DEFAULT_TP2_ROI = Decimal("40")
+
+
+# ============================================================
+# 8.44 INDEPENDENT QUANTITY ROUNDING
+#
+# NO UNIT 7 OR UNIT 13 DEPENDENCY.
+# ============================================================
+
+def unit_8_round_down(value, step):
+
+    value = unit_8_decimal(
+        value,
+        "ROUND DOWN VALUE"
+    )
+
+    step = unit_8_decimal(
+        step,
+        "ROUND DOWN STEP",
+        allow_zero=False
+    )
+
+    return (
+        value / step
+    ).to_integral_value(
+        rounding=ROUND_FLOOR
+    ) * step
+
+
+def unit_8_round_up(value, step):
+
+    value = unit_8_decimal(
+        value,
+        "ROUND UP VALUE"
+    )
+
+    step = unit_8_decimal(
+        step,
+        "ROUND UP STEP",
+        allow_zero=False
+    )
+
+    return (
+        value / step
+    ).to_integral_value(
+        rounding=ROUND_CEILING
+    ) * step
+
+
+# ============================================================
+# 8.45 CONFIGURATION NUMBER FORMATTING
+# ============================================================
+
+def unit_8_amount(value):
+
+    if value is None:
+
+        return "UNAVAILABLE"
+
+    number = Decimal(str(value))
+
+    return format(
+        number.normalize(),
+        "f"
+    )
+
+
+# ============================================================
+# 8.46 INDEPENDENT RENDER LEVERAGE
+#
+# RENDER CONTROLS BOTH DIRECTIONS.
+#
+# NO EXCHANGE LEVERAGE MODIFICATION.
+#
+# ACTUAL EXISTING POSITION LEVERAGE
+# REMAINS INDEPENDENT.
+# ============================================================
+
+def unit_8_render_leverages(config=None):
+
+    config = config or {}
+
+    exchange = config.get(
+        "exchange", {}
+    )
+
+    long_leverage = os.getenv(
+        "WEEX_DEMO_LONG_LEVERAGE"
+    )
+
+    short_leverage = os.getenv(
+        "WEEX_DEMO_SHORT_LEVERAGE"
+    )
+
+    if long_leverage is None:
+
+        long_leverage = exchange.get(
+            "long_leverage",
+            5
+        )
+
+    if short_leverage is None:
+
+        short_leverage = exchange.get(
+            "short_leverage",
+            5
+        )
+
+    long_leverage = unit_8_decimal(
+
+        long_leverage,
+
+        "LONG LEVERAGE",
+
+        allow_zero=False
+    )
+
+    short_leverage = unit_8_decimal(
+
+        short_leverage,
+
+        "SHORT LEVERAGE",
+
+        allow_zero=False
+    )
+
+    return {
+
+        "long_leverage":
+            long_leverage,
+
+        "short_leverage":
+            short_leverage,
+
+        "minimum_leverage":
+
+            min(
+                long_leverage,
+                short_leverage
+            ),
+
+        "leverage_source":
+            "RENDER_CONFIGURATION",
+    }
+
+
+# ============================================================
+# 8.47 INDEPENDENT TP ALLOCATION CONFIGURATION
+#
+# TP_ALLOCATION_PERCENT=TP1:10,TP2:20,TP3:70
+#
+# NO HARDCODED ALLOCATION INSIDE
+# THE SIZING CALCULATOR.
+# ============================================================
+
+def unit_8_tp_allocations(config=None):
+
+    config = config or {}
+
+    strategy = config.get(
+        "strategy", {}
+    )
+
+    raw = os.getenv(
+        "TP_ALLOCATION_PERCENT"
+    )
+
+    if raw is not None:
+
+        values = {}
+
+        for item in raw.split(","):
+
+            key, value = item.split(
+                ":", 1
+            )
+
+            key = key.strip().upper()
+
+            if key in values:
+
+                raise ValueError(
+                    "DUPLICATE TP ALLOCATION"
+                )
+
+            values[key] = unit_8_decimal(
+
+                value.strip(),
+
+                key + " ALLOCATION",
+
+                allow_zero=False
+            )
+
+        if set(values) != {
+
+            "TP1", "TP2", "TP3"
+
+        }:
+
+            raise ValueError(
+                "TP1 TP2 TP3 ALLOCATIONS REQUIRED"
+            )
+
+    else:
+
+        values = {
+
+            "TP1": unit_8_decimal(
+
+                strategy.get(
+                    "tp1_allocation_percent",
+                    10
+                ),
+
+                "TP1 ALLOCATION",
+
+                allow_zero=False
+            ),
+
+            "TP2": unit_8_decimal(
+
+                strategy.get(
+                    "tp2_allocation_percent",
+                    20
+                ),
+
+                "TP2 ALLOCATION",
+
+                allow_zero=False
+            ),
+
+            "TP3": unit_8_decimal(
+
+                strategy.get(
+                    "tp3_allocation_percent",
+                    70
+                ),
+
+                "TP3 ALLOCATION",
+
+                allow_zero=False
+            ),
+        }
+
+    if sum(values.values()) != Decimal("100"):
+
+        raise ValueError(
+            "TP ALLOCATIONS MUST TOTAL 100"
+        )
+
+    return values
+
+
+# ============================================================
+# 8.48 INDEPENDENT FEE CONFIGURATION
+#
+# PREFER NORMALIZED EXCHANGE FEE RATE
+# WHEN AVAILABLE.
+#
+# OTHERWISE USE CONFIGURED FEE ESTIMATE.
+#
+# FEE RATE = DECIMAL FRACTION.
+# FEE PERCENT = PERCENTAGE.
+# ============================================================
+
+def unit_8_fee_configuration(
+    config=None,
+    contract=None
+):
+
+    config = config or {}
+
+    contract = contract or {}
+
+    strategy = config.get(
+        "strategy", {}
+    )
+
+    exchange_rate = contract.get(
+        "taker_fee_rate"
+    )
+
+    if exchange_rate is not None:
+
+        rate = unit_8_decimal(
+
+            exchange_rate,
+
+            "EXCHANGE TAKER FEE RATE"
+        )
+
+        source = "NORMALIZED_EXCHANGE_FEE"
+
+    else:
+
+        fee_percent = unit_8_decimal(
+
+            strategy.get(
+
+                "futures_taker_fee_percent",
+
+                "0.08"
+            ),
+
+            "ESTIMATED TAKER FEE PERCENT"
+        )
+
+        rate = fee_percent / Decimal("100")
+
+        source = "CONFIGURED_FEE_ESTIMATE"
+
+    if rate >= Decimal("0.5"):
+
+        raise ValueError(
+            "INVALID TAKER FEE RATE"
+        )
+
+    return {
+
+        "entry_fee_rate":
+            rate,
+
+        "exit_fee_rate":
+            rate,
+
+        "taker_fee_percent":
+
+            rate * Decimal("100"),
+
+        "round_trip_fee_percent":
+
+            rate * Decimal("200"),
+
+        "fee_source":
+            source,
+
+        "fees_estimated":
+
+            source == "CONFIGURED_FEE_ESTIMATE",
+    }
+
+
+# ============================================================
+# 8.49 INDEPENDENT TP QUANTITY ALLOCATION
+#
+# TP1 AND TP2 ROUNDED DOWN.
+#
+# TP3 RECEIVES THE EXACT REMAINING QUANTITY.
+#
+# NO LOSS OF QUANTITY THROUGH ROUNDING.
+#
+# NO FORWARD DEPENDENCY ON UNIT 13.
+# ============================================================
+
+def unit_8_tp_quantity_allocation(
+    total_quantity,
+    quantity_step,
+    allocations
+):
+
+    total = unit_8_decimal(
+
+        total_quantity,
+
+        "TOTAL ENTRY QUANTITY",
+
+        allow_zero=False
+    )
+
+    step = unit_8_decimal(
+
+        quantity_step,
+
+        "QUANTITY STEP",
+
+        allow_zero=False
+    )
+
+    if unit_8_round_down(
+        total, step
+    ) != total:
+
+        raise ValueError(
+            "ENTRY QUANTITY NOT STEP ALIGNED"
+        )
+
+    q1 = unit_8_round_down(
+
+        total
+        * allocations["TP1"]
+        / Decimal("100"),
+
+        step
+    )
+
+    q2 = unit_8_round_down(
+
+        total
+        * allocations["TP2"]
+        / Decimal("100"),
+
+        step
+    )
+
+    q3 = total - q1 - q2
+
+    return {
+
+        "TP1": q1,
+
+        "TP2": q2,
+
+        "TP3": q3,
+
+        "total_quantity":
+            total,
+
+        "allocated_quantity":
+            q1 + q2 + q3,
+    }
+
+
+# ============================================================
+# 8.50 INDEPENDENT NET ROI CALCULATION
+#
+# ACTUAL ENTRY AND EXIT NOTIONAL
+# USED FOR FEE CALCULATION.
+#
+# LONG:
+# GROSS PROFIT = EXIT - ENTRY.
+#
+# SHORT:
+# GROSS PROFIT = ENTRY - EXIT.
+#
+# NET ROI BASED ON INITIAL POSITION MARGIN.
+# ============================================================
+
+def unit_8_net_roi(
+    entry_price,
+    exit_price,
+    leverage,
+    direction,
+    entry_fee_rate,
+    exit_fee_rate
+):
+
+    entry = unit_8_decimal(
+
+        entry_price,
+
+        "ENTRY PRICE",
+
+        allow_zero=False
+    )
+
+    exit_price = unit_8_decimal(
+
+        exit_price,
+
+        "EXIT PRICE",
+
+        allow_zero=False
+    )
+
+    leverage = unit_8_decimal(
+
+        leverage,
+
+        "LEVERAGE",
+
+        allow_zero=False
+    )
+
+    direction = str(
+        direction
+    ).strip().upper()
+
+    if direction == "LONG":
+
+        gross = exit_price - entry
+
+    elif direction == "SHORT":
+
+        gross = entry - exit_price
+
+    else:
+
+        raise ValueError(
+            "INVALID ROI DIRECTION"
+        )
+
+    entry_fee = entry * entry_fee_rate
+
+    exit_fee = exit_price * exit_fee_rate
+
+    net = gross - entry_fee - exit_fee
+
+    margin = entry / leverage
+
+    return (
+        net / margin
+    ) * Decimal("100")
+
+
+# ============================================================
+# 8.51 INDEPENDENT NET ROI TARGET PRICE
+#
+# INCLUDE ENTRY AND EXIT FEES.
+#
+# LONG TARGET ROUNDED UP.
+# SHORT TARGET ROUNDED DOWN.
+#
+# NO UNIT 13 TARGET FUNCTION DEPENDENCY.
+# ============================================================
+
+def unit_8_roi_target_price(
+    entry_price,
+    leverage,
+    direction,
+    roi_percent,
+    price_step,
+    entry_fee_rate,
+    exit_fee_rate
+):
+
+    entry = unit_8_decimal(
+
+        entry_price,
+
+        "TARGET ENTRY PRICE",
+
+        allow_zero=False
+    )
+
+    leverage = unit_8_decimal(
+
+        leverage,
+
+        "TARGET LEVERAGE",
+
+        allow_zero=False
+    )
+
+    roi = unit_8_decimal(
+
+        roi_percent,
+
+        "TARGET NET ROI"
+    )
+
+    tick = unit_8_decimal(
+
+        price_step,
+
+        "TARGET PRICE STEP",
+
+        allow_zero=False
+    )
+
+    required_net_profit = (
+
+        entry
+        / leverage
+        * roi
+        / Decimal("100")
+    )
+
+    direction = str(
+        direction
+    ).strip().upper()
+
+    if direction == "LONG":
+
+        raw_target = (
+
+            entry
+            * (Decimal("1") + entry_fee_rate)
+
+            + required_net_profit
+
+        ) / (
+
+            Decimal("1") - exit_fee_rate
+        )
+
+        target = unit_8_round_up(
+            raw_target,
+            tick
+        )
+
+    elif direction == "SHORT":
+
+        raw_target = (
+
+            entry
+            * (Decimal("1") - entry_fee_rate)
+
+            - required_net_profit
+
+        ) / (
+
+            Decimal("1") + exit_fee_rate
+        )
+
+        if raw_target <= 0:
+
+            raise ValueError(
+                "SHORT TP TARGET BELOW ZERO"
+            )
+
+        target = unit_8_round_down(
+            raw_target,
+            tick
+        )
+
+    else:
+
+        raise ValueError(
+            "INVALID TP TARGET DIRECTION"
+        )
+
+    if target <= 0:
+
+        raise ValueError(
+            "TP TARGET NOT POSITIVE"
+        )
+
+    return target
+
+
+# ============================================================
+# 8.52 INDEPENDENT PROFITABLE PRICE TICKS
+#
+# FIRST PROFITABLE PRICE AFTER FEES.
+#
+# SECOND PROFITABLE PRICE ONE TICK FURTHER.
+#
+# CALCULATED SEPARATELY FOR LONG AND SHORT.
+# ============================================================
+
+def unit_8_profitable_ticks(
+    entry_price,
+    price_step,
+    direction,
+    fees
+):
+
+    entry = unit_8_decimal(
+
+        entry_price,
+
+        "PROFITABLE TICK ENTRY",
+
+        allow_zero=False
+    )
+
+    tick = unit_8_decimal(
+
+        price_step,
+
+        "PRICE STEP",
+
+        allow_zero=False
+    )
+
+    entry_fee = fees["entry_fee_rate"]
+
+    exit_fee = fees["exit_fee_rate"]
+
+    if direction == "LONG":
+
+        break_even = (
+
+            entry
+            * (Decimal("1") + entry_fee)
+
+        ) / (
+
+            Decimal("1") - exit_fee
+        )
+
+        first = (
+
+            unit_8_round_down(
+                break_even,
+                tick
+            )
+
+            + tick
+        )
+
+        second = first + tick
+
+    elif direction == "SHORT":
+
+        break_even = (
+
+            entry
+            * (Decimal("1") - entry_fee)
+
+        ) / (
+
+            Decimal("1") + exit_fee
+        )
+
+        first = (
+
+            unit_8_round_up(
+                break_even,
+                tick
+            )
+
+            - tick
+        )
+
+        second = first - tick
+
+    else:
+
+        raise ValueError(
+            "INVALID PROFITABLE TICK DIRECTION"
+        )
+
+    if min(first, second) <= 0:
+
+        raise ValueError(
+            "INSUFFICIENT POSITIVE PRICE TICKS"
+        )
+
+    return {
+
+        "break_even_price":
+            break_even,
+
+        "first_profitable_price":
+            first,
+
+        "second_profitable_price":
+            second,
+    }
+
+
+# ============================================================
+# 8.53 INDEPENDENT MINIMUM TP NET ROI
+#
+# BOTH DIRECTIONS MUST BE EXECUTABLE.
+#
+# PRESERVE FIRST AND SECOND PROFITABLE
+# PRICE TICK PRINCIPLE.
+#
+# NO UNIT 13 DEPENDENCY.
+# ============================================================
+
+def unit_8_tp_minimums(
+    config,
+    contract,
+    market_price,
+    leverages=None
+):
+
+    if leverages is None:
+
+        leverages = unit_8_render_leverages(
+            config
+        )
+
+    price = unit_8_decimal(
+
+        market_price,
+
+        "MARKET PRICE",
+
+        allow_zero=False
+    )
+
+    tick = contract["price_step"]
+
+    fees = unit_8_fee_configuration(
+
+        config,
+
+        contract
+    )
+
+    directional = {}
+
+    for direction, leverage in (
+
+        (
+            "LONG",
+            leverages["long_leverage"]
+        ),
+
+        (
+            "SHORT",
+            leverages["short_leverage"]
+        )
+    ):
+
+        ticks = unit_8_profitable_ticks(
+
+            price,
+
+            tick,
+
+            direction,
+
+            fees
+        )
+
+        roi1 = unit_8_net_roi(
+
+            price,
+
+            ticks["first_profitable_price"],
+
+            leverage,
+
+            direction,
+
+            fees["entry_fee_rate"],
+
+            fees["exit_fee_rate"]
+        )
+
+        roi2 = unit_8_net_roi(
+
+            price,
+
+            ticks["second_profitable_price"],
+
+            leverage,
+
+            direction,
+
+            fees["entry_fee_rate"],
+
+            fees["exit_fee_rate"]
+        )
+
+        directional[direction] = {
+
+            **ticks,
+
+            "leverage":
+                leverage,
+
+            "minimum_tp1":
+                roi1,
+
+            "minimum_tp2":
+                roi2,
+        }
+
+    minimum_tp1 = max(
+
+        directional["LONG"]["minimum_tp1"],
+
+        directional["SHORT"]["minimum_tp1"]
+    ).quantize(
+
+        UNIT_8_ROI_INCREMENT,
+
+        rounding=ROUND_CEILING
+    )
+
+    minimum_tp2 = max(
+
+        directional["LONG"]["minimum_tp2"],
+
+        directional["SHORT"]["minimum_tp2"]
+    ).quantize(
+
+        UNIT_8_ROI_INCREMENT,
+
+        rounding=ROUND_CEILING
+    )
+
+    return {
+
+        "market_symbol":
+            contract["market_symbol"],
+
+        "price":
+            price,
+
+        "price_step":
+            tick,
+
+        "minimum_tp1":
+            minimum_tp1,
+
+        "minimum_tp2":
+            minimum_tp2,
+
+        "long_leverage":
+            leverages["long_leverage"],
+
+        "short_leverage":
+            leverages["short_leverage"],
+
+        "fees":
+            fees,
+
+        "directional":
+            directional,
+
+        "minimum_source":
+
+            "EXCHANGE_PRICE_STEP_AND_FEE_MODEL",
+
+        "exchange_fill_verified":
+            False,
+    }
+
+
+# ============================================================
+# 8.54 PARSE ADJUSTABLE TP NET ROI INPUT
+#
+# TP_NET_ROI_FLOOR_PERCENT=TP1:20,TP2:40
+#
+# NO SILENT AUTOMATIC ADJUSTMENT.
+# ============================================================
+
+def unit_8_parse_tp_roi(raw):
+
+    values = {}
+
+    for item in str(raw).split(","):
+
+        key, value = item.strip().split(
+            ":", 1
+        )
+
+        key = key.strip().upper()
+
+        if key in values:
+
+            raise ValueError(
+                "DUPLICATE TP ROI KEY"
+            )
+
+        values[key] = unit_8_decimal(
+
+            value.strip(),
+
+            key + " NET ROI",
+
+            allow_zero=False
+        )
+
+    if set(values) != {"TP1", "TP2"}:
+
+        raise ValueError(
+            "TP1 AND TP2 REQUIRED"
+        )
+
+    if values["TP2"] <= values["TP1"]:
+
+        raise ValueError(
+            "TP2 MUST EXCEED TP1"
+        )
+
+    return values
+
+
+# ============================================================
+# 8.55 VALIDATE REQUESTED TP ROI TARGETS
+#
+# CHECK BOTH LONG AND SHORT.
+#
+# TP1 AND TP2 MUST BE DISTINCT.
+#
+# EACH TARGET MUST ACHIEVE REQUESTED NET ROI
+# UNDER THE CONFIGURED FEE MODEL.
+# ============================================================
+
+def unit_8_validate_tp_roi(
+    requested,
+    minimums
+):
+
+    tp1 = requested["TP1"]
+
+    tp2 = requested["TP2"]
+
+    if tp1 < minimums["minimum_tp1"]:
+
+        raise ValueError(
+
+            "TP1 BELOW CALCULATED MINIMUM "
+            + unit_8_amount(
+                minimums["minimum_tp1"]
+            )
+            + "%"
+        )
+
+    if tp2 < minimums["minimum_tp2"]:
+
+        raise ValueError(
+
+            "TP2 BELOW CALCULATED MINIMUM "
+            + unit_8_amount(
+                minimums["minimum_tp2"]
+            )
+            + "%"
+        )
+
+    if tp2 <= tp1:
+
+        raise ValueError(
+            "TP2 MUST EXCEED TP1"
+        )
+
+    fees = minimums["fees"]
+
+    entry = minimums["price"]
+
+    tick = minimums["price_step"]
+
+    targets = {}
+
+    for direction, leverage in (
+
+        (
+            "LONG",
+            minimums["long_leverage"]
+        ),
+
+        (
+            "SHORT",
+            minimums["short_leverage"]
+        )
+    ):
+
+        target1 = unit_8_roi_target_price(
+
+            entry,
+
+            leverage,
+
+            direction,
+
+            tp1,
+
+            tick,
+
+            fees["entry_fee_rate"],
+
+            fees["exit_fee_rate"]
+        )
+
+        target2 = unit_8_roi_target_price(
+
+            entry,
+
+            leverage,
+
+            direction,
+
+            tp2,
+
+            tick,
+
+            fees["entry_fee_rate"],
+
+            fees["exit_fee_rate"]
+        )
+
+        if direction == "LONG":
+
+            distinct = (
+                target2 > target1 > entry
+            )
+
+        else:
+
+            distinct = (
+                Decimal("0")
+                < target2
+                < target1
+                < entry
+            )
+
+        if not distinct:
+
+            raise ValueError(
+
+                direction
+
+                + " TP TARGETS NOT DISTINCT"
+            )
+
+        actual_roi1 = unit_8_net_roi(
+
+            entry,
+
+            target1,
+
+            leverage,
+
+            direction,
+
+            fees["entry_fee_rate"],
+
+            fees["exit_fee_rate"]
+        )
+
+        actual_roi2 = unit_8_net_roi(
+
+            entry,
+
+            target2,
+
+            leverage,
+
+            direction,
+
+            fees["entry_fee_rate"],
+
+            fees["exit_fee_rate"]
+        )
+
+        tolerance = Decimal("0.000000000001")
+
+        if (
+
+            actual_roi1 + tolerance < tp1
+
+            or actual_roi2 + tolerance < tp2
+        ):
+
+            raise ValueError(
+
+                direction
+
+                + " TARGET ROI INSUFFICIENT"
+            )
+
+        targets[direction] = {
+
+            "TP1":
+                target1,
+
+            "TP2":
+                target2,
+
+            "calculated_tp1_roi":
+                actual_roi1,
+
+            "calculated_tp2_roi":
+                actual_roi2,
+        }
+
+    return targets
+
+
+# ============================================================
+# 8.56 MINIMUM EXECUTABLE ORDER QUANTITY
+#
+# INCLUDE EXCHANGE MINIMUM QUANTITY.
+#
+# INCLUDE REPORTED MINIMUM NOTIONAL
+# WHEN AVAILABLE.
+# ============================================================
+
+def unit_8_minimum_order_quantity(
+    contract,
+    execution_price
+):
+
+    price = unit_8_decimal(
+
+        execution_price,
+
+        "EXECUTION PRICE",
+
+        allow_zero=False
+    )
+
+    step = unit_8_decimal(
+
+        contract["quantity_step"],
+
+        "QUANTITY STEP",
+
+        allow_zero=False
+    )
+
+    minimum = unit_8_decimal(
+
+        contract["minimum_quantity"],
+
+        "MINIMUM QUANTITY",
+
+        allow_zero=False
+    )
+
+    multiplier = unit_8_decimal(
+
+        contract["contract_multiplier"],
+
+        "CONTRACT MULTIPLIER",
+
+        allow_zero=False
+    )
+
+    minimum_notional = unit_8_decimal(
+
+        contract.get(
+            "minimum_notional",
+            0
+        ),
+
+        "MINIMUM NOTIONAL"
+    )
+
+    if minimum_notional > 0:
+
+        minimum = max(
+
+            minimum,
+
+            minimum_notional
+            / (price * multiplier)
+        )
+
+    return unit_8_round_up(
+
+        minimum,
+
+        step
+    )
+
+
+# ============================================================
+# 8.57 MINIMUM ENTRY MARGIN CALCULATION
+#
+# TP1 / TP2 / TP3 EXECUTABLE QUANTITIES.
+#
+# SYMMETRICAL H1 / H2 QUANTITY.
+#
+# LOWER OF LONG AND SHORT LEVERAGES.
+#
+# NO AVAILABLE BALANCE RESTRICTION.
+#
+# NO UNIT 7 SIZING DEPENDENCY.
+# NO UNIT 13 ALLOCATION DEPENDENCY.
+# ============================================================
+
+def unit_8_minimum_entry_margin(
+    config,
+    contract,
+    market_price,
+    leverages=None,
+    tp_targets=None
+):
+
+    price = unit_8_decimal(
+
+        market_price,
+
+        "ENTRY REFERENCE PRICE",
+
+        allow_zero=False
+    )
+
+    if leverages is None:
+
+        leverages = unit_8_render_leverages(
+            config
+        )
+
+    allocations = unit_8_tp_allocations(
+        config
+    )
+
+    step = unit_8_decimal(
+
+        contract["quantity_step"],
+
+        "QUANTITY STEP",
+
+        allow_zero=False
+    )
+
+    multiplier = unit_8_decimal(
+
+        contract["contract_multiplier"],
+
+        "CONTRACT MULTIPLIER",
+
+        allow_zero=False
+    )
+
+    leverage = min(
+
+        leverages["long_leverage"],
+
+        leverages["short_leverage"]
+    )
+
+    minimum_order = (
+        unit_8_minimum_order_quantity(
+
+            contract,
+
+            price
+        )
+    )
+
+    # --------------------------------------------------------
+    # TP QUANTITY REQUIREMENTS
+    #
+    # ACCOUNT FOR LOWER SHORT TP PRICES
+    # WHEN MINIMUM NOTIONAL IS REPORTED.
+    # --------------------------------------------------------
+
+    tp_minimums = {
+
+        "TP1": minimum_order,
+
+        "TP2": minimum_order,
+
+        "TP3": minimum_order,
+    }
+
+    if tp_targets:
+
+        for direction in ("LONG", "SHORT"):
+
+            for stage in ("TP1", "TP2"):
+
+                target_price = tp_targets[
+                    direction
+                ][stage]
+
+                stage_minimum = (
+                    unit_8_minimum_order_quantity(
+
+                        contract,
+
+                        target_price
+                    )
+                )
+
+                tp_minimums[stage] = max(
+
+                    tp_minimums[stage],
+
+                    stage_minimum
+                )
+
+    # --------------------------------------------------------
+    # REQUIRED QUANTITY FOR EACH TP ALLOCATION
+    # --------------------------------------------------------
+
+    required_quantity = max(
+
+        tp_minimums[stage]
+
+        * Decimal("100")
+
+        / allocations[stage]
+
+        for stage in ("TP1", "TP2", "TP3")
+    )
+
+    # --------------------------------------------------------
+    # SYMMETRICAL HEDGE QUANTITY
+    #
+    # EACH HALF MUST MEET THE MINIMUM ORDER.
+    # --------------------------------------------------------
+
+    symmetrical_step = step * Decimal("2")
+
+    required_quantity = max(
+
+        required_quantity,
+
+        minimum_order * Decimal("2")
+    )
+
+    entry_quantity = unit_8_round_up(
+
+        required_quantity,
+
+        symmetrical_step
+    )
+
+    allocated = unit_8_tp_quantity_allocation(
+
+        entry_quantity,
+
+        step,
+
+        allocations
+    )
+
+    for stage in ("TP1", "TP2", "TP3"):
+
+        if allocated[stage] < tp_minimums[stage]:
+
+            raise ValueError(
+
+                stage
+
+                + " MINIMUM ALLOCATION NOT MET"
+            )
+
+    maximum_quantity = contract.get(
+        "maximum_quantity"
+    )
+
+    if (
+
+        maximum_quantity is not None
+
+        and entry_quantity > maximum_quantity
+    ):
+
+        raise ValueError(
+            "MINIMUM ENTRY EXCEEDS MAXIMUM ORDER"
+        )
+
+    exact_margin = (
+
+        entry_quantity
+
+        * price
+
+        * multiplier
+
+        / leverage
+    )
+
+    minimum_margin = unit_8_round_up(
+
+        exact_margin,
+
+        UNIT_8_MARGIN_INCREMENT
+    )
+
+    return {
+
+        "market_symbol":
+            contract["market_symbol"],
+
+        "minimum_margin":
+            minimum_margin,
+
+        "exact_minimum_margin":
+            exact_margin,
+
+        "minimum_order_quantity":
+            minimum_order,
+
+        "required_entry_quantity":
+            entry_quantity,
+
+        "symmetrical_step":
+            symmetrical_step,
+
+        "quantity_step":
+            step,
+
+        "price":
+            price,
+
+        "leverage":
+            leverage,
+
+        "contract_multiplier":
+            multiplier,
+
+        "tp1_quantity":
+            allocated["TP1"],
+
+        "tp2_quantity":
+            allocated["TP2"],
+
+        "tp3_quantity":
+            allocated["TP3"],
+
+        "tp_minimum_quantities":
+            tp_minimums,
+
+        "hedge_half_quantity":
+
+            entry_quantity / Decimal("2"),
+
+        "allocations":
+            allocations,
+
+        "minimum_source":
+
+            "EXCHANGE_SPECS_AND_LOCAL_ALLOCATION",
+
+        "minimum_notional_reported":
+
+            contract.get(
+                "minimum_notional_reported",
+                False
+            ),
+    }
+
+
+# ============================================================
+# 8.58 REQUESTED ENTRY MARGIN SIZING
+#
+# VALIDATE REQUESTED MARGIN USING THE SAME
+# QUANTITY BASIS AS THE MINIMUM CALCULATOR.
+#
+# DO NOT ROUND QUANTITY ABOVE REQUESTED MARGIN.
+#
+# NO AVAILABLE BALANCE CHECK HERE.
+# ============================================================
+
+def unit_8_requested_margin_quantity(
+    requested_margin,
+    minimums
+):
+
+    margin = unit_8_decimal(
+
+        requested_margin,
+
+        "REQUESTED ENTRY MARGIN",
+
+        allow_zero=False
+    )
+
+    raw_quantity = (
+
+        margin
+
+        * minimums["leverage"]
+
+        / (
+
+            minimums["price"]
+
+            * minimums["contract_multiplier"]
+        )
+    )
+
+    quantity = unit_8_round_down(
+
+        raw_quantity,
+
+        minimums["symmetrical_step"]
+    )
+
+    if quantity <= 0:
+
+        return {
+
+            "quantity":
+                quantity,
+
+            "allocation":
+                None,
+
+            "executable":
+                False,
+
+            "reason":
+                "ZERO_EXECUTABLE_QUANTITY",
+        }
+
+    allocated = unit_8_tp_quantity_allocation(
+
+        quantity,
+
+        minimums["quantity_step"],
+
+        minimums["allocations"]
+    )
+
+    executable = (
+
+        quantity >= minimums[
+            "required_entry_quantity"
+        ]
+
+        and all(
+
+            allocated[stage]
+
+            >= minimums[
+                "tp_minimum_quantities"
+            ][stage]
+
+            for stage in (
+                "TP1", "TP2", "TP3"
+            )
+        )
+
+        and (
+
+            quantity / Decimal("2")
+
+            >= minimums[
+                "minimum_order_quantity"
+            ]
+        )
+    )
+
+    return {
+
+        "quantity":
+            quantity,
+
+        "allocation":
+            allocated,
+
+        "executable":
+            executable,
+
+        "reason": (
+
+            "EXECUTABLE"
+
+            if executable
+
+            else "INSUFFICIENT_EXECUTABLE_QUANTITY"
+        ),
+    }
+
+
+# ============================================================
+# 8.59 PERSISTENT CONFIGURATION DATABASE
+#
+# ACCOUNT AND SYMBOL SPECIFIC ACCEPTED VALUES.
+#
+# ACCEPTED, REJECTED AND QUEUED DECISIONS.
+#
+# REJECTION NEVER OVERWRITES ACCEPTED VALUE.
+#
+# NO AUTOMATIC HISTORY DELETION.
+# ============================================================
+
+def unit_8_configuration_db():
+
+    os.makedirs(
+
+        os.path.dirname(
+            UNIT_8_CONFIGURATION_DB
+        ),
+
+        exist_ok=True
+    )
+
+    db = sqlite3.connect(
+
+        UNIT_8_CONFIGURATION_DB,
+
+        timeout=30,
+
+        isolation_level=None
+    )
+
+    db.row_factory = sqlite3.Row
+
+    db.execute(
+        "PRAGMA busy_timeout=30000"
+    )
+
+    db.execute(
+        "PRAGMA journal_mode=WAL"
+    )
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS
+        unit8_configuration_state (
+
+            account_id TEXT NOT NULL,
+
+            execution_environment TEXT NOT NULL,
+
+            market_symbol TEXT NOT NULL,
+
+            setting TEXT NOT NULL,
+
+            accepted_value TEXT,
+
+            requested_value TEXT,
+
+            queued_value TEXT,
+
+            decision_status TEXT,
+
+            decision_reason TEXT,
+
+            minimum_value TEXT,
+
+            updated_at TEXT NOT NULL,
+
+            PRIMARY KEY (
+                account_id,
+                market_symbol,
+                setting
+            )
+        )
+    """)
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS
+        unit8_configuration_events (
+
+            event_id INTEGER PRIMARY KEY
+                AUTOINCREMENT,
+
+            account_id TEXT NOT NULL,
+
+            execution_environment TEXT NOT NULL,
+
+            market_symbol TEXT NOT NULL,
+
+            setting TEXT NOT NULL,
+
+            requested_value TEXT,
+
+            accepted_value TEXT,
+
+            decision_status TEXT NOT NULL,
+
+            decision_reason TEXT,
+
+            message TEXT NOT NULL,
+
+            delivery_status TEXT NOT NULL
+                DEFAULT 'PENDING',
+
+            created_at TEXT NOT NULL,
+
+            delivered_at TEXT
+        )
+    """)
+
+    return db
+
+
+# ============================================================
+# 8.60 CONFIGURATION VALUE SERIALIZATION
+#
+# DECIMAL VALUES STORED WITHOUT FLOAT LOSS.
+# ============================================================
+
+def unit_8_encode_configuration(value):
+
+    if value is None:
+
+        return None
+
+    def encode(item):
+
+        if isinstance(item, Decimal):
+
+            return unit_8_amount(item)
+
+        raise TypeError(
+            "UNSUPPORTED CONFIGURATION VALUE"
+        )
+
+    return json.dumps(
+
+        value,
+
+        default=encode,
+
+        sort_keys=True,
+
+        separators=(",", ":")
+    )
+
+
+def unit_8_decode_configuration(value):
+
+    if value is None:
+
+        return None
+
+    return json.loads(value)
+
+
+# ============================================================
+# 8.61 READ PERSISTED CONFIGURATION
+# ============================================================
+
+def unit_8_read_configuration(
+    account_id,
+    market_symbol,
+    setting
+):
+
+    db = unit_8_configuration_db()
+
+    try:
+
+        row = db.execute("""
+
+            SELECT *
+
+            FROM unit8_configuration_state
+
+            WHERE account_id = ?
+
+            AND market_symbol = ?
+
+            AND setting = ?
+
+        """, (
+
+            account_id,
+
+            market_symbol,
+
+            setting
+
+        )).fetchone()
+
+        if row is None:
+
+            return None
+
+        result = dict(row)
+
+        for key in (
+
+            "accepted_value",
+
+            "requested_value",
+
+            "queued_value",
+
+            "minimum_value"
+        ):
+
+            result[key] = (
+                unit_8_decode_configuration(
+                    result[key]
+                )
+            )
+
+        return result
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# 8.62 READ ACCEPTED CONFIGURATION VALUE
+#
+# NEVER SUBSTITUTE A REJECTED REQUEST.
+# NEVER SUBSTITUTE A QUEUED REQUEST.
+# ============================================================
+
+def unit_8_accepted_configuration(
+    context,
+    market_symbol,
+    setting
+):
+
+    state = unit_8_read_configuration(
+
+        context["account_id"],
+
+        market_symbol,
+
+        setting
+    )
+
+    if state is None:
+
+        return None
+
+    return state["accepted_value"]
+
+
+# ============================================================
+# 8.63 ATOMIC CONFIGURATION DECISION
+#
+# ACCEPTED:
+# REPLACE ACCEPTED VALUE.
+#
+# REJECTED:
+# RETAIN PREVIOUS ACCEPTED VALUE.
+#
+# QUEUED:
+# RETAIN PREVIOUS ACCEPTED VALUE.
+#
+# STATE AND NOTIFICATION EVENT COMMITTED
+# IN THE SAME SQLITE TRANSACTION.
+# ============================================================
+
+def unit_8_configuration_decision(
+    context,
+    market_symbol,
+    setting,
+    requested,
+    status,
+    reason,
+    message,
+    minimum=None
+):
+
+    if status not in {
+
+        "ACCEPTED",
+
+        "REJECTED",
+
+        "QUEUED",
+
+        "PENDING"
+    }:
+
+        raise ValueError(
+            "INVALID CONFIGURATION DECISION"
+        )
+
+    requested_json = (
+        unit_8_encode_configuration(
+            requested
+        )
+    )
+
+    minimum_json = (
+        unit_8_encode_configuration(
+            minimum
+        )
+    )
+
+    account_id = context["account_id"]
+
+    environment = context[
+        "execution_environment"
+    ]
+
+    with UNIT_8_CONFIGURATION_LOCK:
+
+        db = unit_8_configuration_db()
+
+        try:
+
+            db.execute(
+                "BEGIN IMMEDIATE"
+            )
+
+            row = db.execute("""
+
+                SELECT *
+
+                FROM unit8_configuration_state
+
+                WHERE account_id = ?
+
+                AND market_symbol = ?
+
+                AND setting = ?
+
+            """, (
+
+                account_id,
+
+                market_symbol,
+
+                setting
+
+            )).fetchone()
+
+            previous = (
+
+                dict(row)
+
+                if row is not None
+
+                else {}
+            )
+
+            previous_accepted = previous.get(
+                "accepted_value"
+            )
+
+            accepted_json = previous_accepted
+
+            queued_json = None
+
+            if status == "ACCEPTED":
+
+                accepted_json = requested_json
+
+            elif status in {
+                "QUEUED", "PENDING"
+            }:
+
+                queued_json = requested_json
+
+            # ------------------------------------------------
+            # ONE EVENT PER REQUEST / DECISION TRANSITION.
+            #
+            # CHANGING MARKET PRICE OR MINIMUM
+            # ALONE DOES NOT CREATE ANOTHER EVENT.
+            # ------------------------------------------------
+
+            decision_changed = (
+
+                previous.get("requested_value")
+                != requested_json
+
+                or previous.get("decision_status")
+                != status
+
+                or previous_accepted
+                != accepted_json
+            )
+
+            now = datetime.now(
+                timezone.utc
+            ).isoformat()
+
+            db.execute("""
+
+                INSERT INTO
+                unit8_configuration_state (
+
+                    account_id,
+
+                    execution_environment,
+
+                    market_symbol,
+
+                    setting,
+
+                    accepted_value,
+
+                    requested_value,
+
+                    queued_value,
+
+                    decision_status,
+
+                    decision_reason,
+
+                    minimum_value,
+
+                    updated_at
+                )
+
+                VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                )
+
+                ON CONFLICT (
+                    account_id,
+                    market_symbol,
+                    setting
+                )
+
+                DO UPDATE SET
+
+                    accepted_value =
+                        excluded.accepted_value,
+
+                    requested_value =
+                        excluded.requested_value,
+
+                    queued_value =
+                        excluded.queued_value,
+
+                    decision_status =
+                        excluded.decision_status,
+
+                    decision_reason =
+                        excluded.decision_reason,
+
+                    minimum_value =
+                        excluded.minimum_value,
+
+                    updated_at =
+                        excluded.updated_at
+
+            """, (
+
+                account_id,
+
+                environment,
+
+                market_symbol,
+
+                setting,
+
+                accepted_json,
+
+                requested_json,
+
+                queued_json,
+
+                status,
+
+                reason,
+
+                minimum_json,
+
+                now
+            ))
+
+            event_created = False
+
+            if (
+
+                decision_changed
+
+                and message
+
+                and status != "PENDING"
+            ):
+
+                db.execute("""
+
+                    INSERT INTO
+                    unit8_configuration_events (
+
+                        account_id,
+
+                        execution_environment,
+
+                        market_symbol,
+
+                        setting,
+
+                        requested_value,
+
+                        accepted_value,
+
+                        decision_status,
+
+                        decision_reason,
+
+                        message,
+
+                        created_at
+                    )
+
+                    VALUES (
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    )
+
+                """, (
+
+                    account_id,
+
+                    environment,
+
+                    market_symbol,
+
+                    setting,
+
+                    requested_json,
+
+                    accepted_json,
+
+                    status,
+
+                    reason,
+
+                    message,
+
+                    now
+                ))
+
+                event_created = True
+
+            db.execute(
+                "COMMIT"
+            )
+
+            return {
+
+                "setting":
+                    setting,
+
+                "market_symbol":
+                    market_symbol,
+
+                "status":
+                    status,
+
+                "reason":
+                    reason,
+
+                "requested_value":
+
+                    unit_8_decode_configuration(
+                        requested_json
+                    ),
+
+                "accepted_value":
+
+                    unit_8_decode_configuration(
+                        accepted_json
+                    ),
+
+                "queued_value":
+
+                    unit_8_decode_configuration(
+                        queued_json
+                    ),
+
+                "minimum_value":
+
+                    unit_8_decode_configuration(
+                        minimum_json
+                    ),
+
+                "decision_changed":
+                    decision_changed,
+
+                "decision_event_created":
+                    event_created,
+
+                "message": (
+
+                    message
+
+                    if event_created
+
+                    else None
+                ),
+            }
+
+        except Exception:
+
+            if db.in_transaction:
+
+                db.execute(
+                    "ROLLBACK"
+                )
+
+            raise
+
+        finally:
+
+            db.close()
+
+
+# ============================================================
+# 8.64 INDEPENDENT CONFIGURATION OCCUPANCY
+#
+# ONLY CONTROLS NEW CONFIGURATION APPLICATION.
+#
+# DOES NOT CONTROL EXISTING POSITION MANAGEMENT.
+# ============================================================
+
+def unit_8_configuration_occupancy(
+    position_snapshot,
+    pending_entry_orders
+):
+
+    if position_snapshot is None:
+
+        return "UNKNOWN"
+
+    if not position_snapshot.get(
+        "positions_received"
+    ):
+
+        return "UNKNOWN"
+
+    positions = position_snapshot.get(
+        "open_positions"
+    )
+
+    if positions is None:
+
+        return "UNKNOWN"
+
+    if positions:
+
+        return "OCCUPIED"
+
+    if pending_entry_orders is None:
+
+        return "UNKNOWN"
+
+    if isinstance(
+        pending_entry_orders,
+        (list, tuple)
+    ):
+
+        count = len(
+            pending_entry_orders
+        )
+
+    else:
+
+        count = unit_8_decimal(
+
+            pending_entry_orders,
+
+            "PENDING ENTRY COUNT"
+        )
+
+        if count != count.to_integral_value():
+
+            raise ValueError(
+                "INVALID PENDING ENTRY COUNT"
+            )
+
+    if count > 0:
+
+        return "OCCUPIED"
+
+    return "FLAT"
+
+
+# ============================================================
+# 8.65 RETAIN PREVIOUS CONFIGURATION DECISION
+#
+# NO REPEATED ACCEPTANCE OR REJECTION
+# FOR AN UNCHANGED RENDER REQUEST.
+#
+# QUEUED AND PENDING REQUESTS ARE REVISITED.
+# ============================================================
+
+def unit_8_retained_decision(
+    context,
+    market_symbol,
+    setting,
+    requested
+):
+
+    state = unit_8_read_configuration(
+
+        context["account_id"],
+
+        market_symbol,
+
+        setting
+    )
+
+    if state is None:
+
+        return None
+
+    if (
+
+        unit_8_encode_configuration(
+            state["requested_value"]
+        )
+
+        != unit_8_encode_configuration(
+            requested
+        )
+    ):
+
+        return None
+
+    if state["decision_status"] not in {
+
+        "ACCEPTED",
+
+        "REJECTED"
+    }:
+
+        return None
+
+    return {
+
+        "setting":
+            setting,
+
+        "market_symbol":
+            market_symbol,
+
+        "status":
+            state["decision_status"],
+
+        "reason":
+            state["decision_reason"],
+
+        "requested_value":
+            state["requested_value"],
+
+        "accepted_value":
+            state["accepted_value"],
+
+        "queued_value":
+            state["queued_value"],
+
+        "minimum_value":
+            state["minimum_value"],
+
+        "decision_changed":
+            False,
+
+        "decision_event_created":
+            False,
+
+        "message":
+            None,
+
+        "retained_decision":
+            True,
+    }
+
+
+# ============================================================
+# 8.66 ADJUSTABLE TP NET ROI CONTROLLER
+#
+# RECEIVE.
+# CHECK.
+# ACCEPT / REJECT / QUEUE.
+# PERSIST.
+# NOTIFICATION EVENT.
+#
+# NO PREMATURE ACCEPTANCE MESSAGE.
+# ============================================================
+
+def unit_8_tp_net_roi_control(
+    config,
+    context,
+    contract,
+    market_price,
+    position_snapshot,
+    pending_entry_orders=None,
+    force_recheck=False
+):
+
+    market_symbol = contract["market_symbol"]
+
+    setting = "TP_NET_ROI"
+
+    raw = os.getenv(
+        "TP_NET_ROI_FLOOR_PERCENT",
+        "TP1:20,TP2:40"
+    )
+
+    try:
+
+        requested = unit_8_parse_tp_roi(
+            raw
+        )
+
+    except (ValueError, TypeError) as exc:
+
+        return unit_8_configuration_decision(
+
+            context,
+
+            market_symbol,
+
+            setting,
+
+            {"raw": raw},
+
+            "REJECTED",
+
+            "INVALID_TP_ROI_INPUT",
+
+            (
+                f"{market_symbol} TP net ROI rejected. "
+
+                + str(exc)
+
+                + ". Previous accepted values retained."
+            )
+        )
+
+    if not force_recheck:
+
+        retained = unit_8_retained_decision(
+
+            context,
+
+            market_symbol,
+
+            setting,
+
+            requested
+        )
+
+        if retained is not None:
+
+            return retained
+
+    previous = unit_8_accepted_configuration(
+
+        context,
+
+        market_symbol,
+
+        setting
+    )
+
+    occupancy = unit_8_configuration_occupancy(
+
+        position_snapshot,
+
+        pending_entry_orders
+    )
+
+    # --------------------------------------------------------
+    # UNCHANGED ACCEPTED VALUES REMAIN EFFECTIVE.
+    # --------------------------------------------------------
+
+    if (
+
+        previous is not None
+
+        and unit_8_encode_configuration(
+            previous
+        )
+
+        == unit_8_encode_configuration(
+            requested
+        )
+
+        and not force_recheck
+    ):
+
+        return unit_8_configuration_decision(
+
+            context,
+
+            market_symbol,
+
+            setting,
+
+            requested,
+
+            "ACCEPTED",
+
+            "PREVIOUS_ACCEPTED_VALUES_RETAINED",
+
+            None
+        )
+
+    # --------------------------------------------------------
+    # CALCULATE EXECUTABLE ROI MINIMUMS.
+    #
+    # TEMPORARY MARKET DATA FAILURE IS NOT
+    # A CONFIGURATION REJECTION.
+    # --------------------------------------------------------
+
+    try:
+
+        minimums = unit_8_tp_minimums(
+
+            config,
+
+            contract,
+
+            market_price
+        )
+
+    except Exception as exc:
+
+        return unit_8_configuration_decision(
+
+            context,
+
+            market_symbol,
+
+            setting,
+
+            requested,
+
+            "PENDING",
+
+            "TP_MINIMUM_UNAVAILABLE: " + str(exc),
+
+            None
+        )
+
+    minimum_values = {
+
+        "TP1":
+            minimums["minimum_tp1"],
+
+        "TP2":
+            minimums["minimum_tp2"],
+    }
+
+    # --------------------------------------------------------
+    # REJECT ONLY WHEN CALCULATION ESTABLISHES
+    # THAT REQUESTED TARGETS ARE INVALID.
+    # --------------------------------------------------------
+
+    try:
+
+        targets = unit_8_validate_tp_roi(
+
+            requested,
+
+            minimums
+        )
+
+    except ValueError as exc:
+
+        message = (
+
+            f"{market_symbol} TP net ROI rejected.\n"
+
+            f"Reason: {exc}\n"
+
+            "Calculated TP1 minimum: "
+
+            + unit_8_amount(
+                minimums["minimum_tp1"]
+            )
+
+            + "%.\nCalculated TP2 minimum: "
+
+            + unit_8_amount(
+                minimums["minimum_tp2"]
+            )
+
+            + "%.\nPrevious accepted values retained."
+        )
+
+        return unit_8_configuration_decision(
+
+            context,
+
+            market_symbol,
+
+            setting,
+
+            requested,
+
+            "REJECTED",
+
+            str(exc),
+
+            message,
+
+            minimum_values
+        )
+
+    # --------------------------------------------------------
+    # VALID REQUEST WHILE POSITION EXISTS.
+    #
+    # QUEUE WITHOUT ALTERING EXISTING TP TARGETS.
+    # --------------------------------------------------------
+
+    if occupancy != "FLAT":
+
+        reason = (
+
+            "EXISTING_POSITION_OR_PENDING_ENTRY"
+
+            if occupancy == "OCCUPIED"
+
+            else "ACCOUNT_STATE_UNKNOWN"
+        )
+
+        message = (
+
+            f"{market_symbol} TP net ROI queued.\n"
+
+            "TP1: "
+
+            + unit_8_amount(
+                requested["TP1"]
+            )
+
+            + "%.\nTP2: "
+
+            + unit_8_amount(
+                requested["TP2"]
+            )
+
+            + "%.\nPrevious accepted values retained."
+        )
+
+        return unit_8_configuration_decision(
+
+            context,
+
+            market_symbol,
+
+            setting,
+
+            requested,
+
+            "QUEUED",
+
+            reason,
+
+            message,
+
+            minimum_values
+        )
+
+    # --------------------------------------------------------
+    # VALID REQUEST AND ACCOUNT FLAT.
+    # --------------------------------------------------------
+
+    message = (
+
+        f"{market_symbol} TP net ROI accepted.\n"
+
+        "TP1: "
+
+        + unit_8_amount(
+            requested["TP1"]
+        )
+
+        + "% net ROI floor enabled.\n"
+
+        "TP2: "
+
+        + unit_8_amount(
+            requested["TP2"]
+        )
+
+        + "% net ROI floor enabled."
+    )
+
+    result = unit_8_configuration_decision(
+
+        context,
+
+        market_symbol,
+
+        setting,
+
+        requested,
+
+        "ACCEPTED",
+
+        "CALCULATED_TP_TARGETS_EXECUTABLE",
+
+        message,
+
+        minimum_values
+    )
+
+    result["targets"] = targets
+
+    result["minimums"] = minimums
+
+    return result
+
+
+# ============================================================
+# 8.67 ADJUSTABLE ENTRY MARGIN CONTROLLER
+#
+# INITIAL_ENTRY_MARGIN_USDT
+#
+# NO SECOND INDEPENDENT ENTRY MARGIN INPUT.
+#
+# NO AVAILABLE BALANCE REJECTION.
+#
+# NO UNIT 7 RESULT REQUIREMENT.
+#
+# NO QUALIFIED SIGNAL REQUIREMENT.
+# ============================================================
+
+def unit_8_entry_margin_control(
+    config,
+    context,
+    contract,
+    market_price,
+    position_snapshot,
+    pending_entry_orders=None,
+    tp_targets=None,
+    force_recheck=False
+):
+
+    market_symbol = contract["market_symbol"]
+
+    setting = "ENTRY_MARGIN"
+
+    strategy = config.get(
+        "strategy", {}
+    )
+
+    raw = os.getenv(
+        "INITIAL_ENTRY_MARGIN_USDT"
+    )
+
+    if raw is None:
+
+        raw = strategy.get(
+
+            "requested_initial_entry_margin_usdt",
+
+            strategy.get(
+                "initial_fixed_usdt",
+                "0.5"
+            )
+        )
+
+    try:
+
+        requested = unit_8_decimal(
+
+            raw,
+
+            "REQUESTED ENTRY MARGIN",
+
+            allow_zero=False
+        )
+
+    except (ValueError, TypeError) as exc:
+
+        return unit_8_configuration_decision(
+
+            context,
+
+            market_symbol,
+
+            setting,
+
+            {"raw": str(raw)},
+
+            "REJECTED",
+
+            "INVALID_ENTRY_MARGIN_INPUT",
+
+            (
+                f"{market_symbol} entry rejected.\n"
+
+                + str(exc)
+
+                + "\nPrevious accepted margin retained."
+            )
+        )
+
+    if not force_recheck:
+
+        retained = unit_8_retained_decision(
+
+            context,
+
+            market_symbol,
+
+            setting,
+
+            requested
+        )
+
+        if retained is not None:
+
+            return retained
+
+    previous = unit_8_accepted_configuration(
+
+        context,
+
+        market_symbol,
+
+        setting
+    )
+
+    occupancy = unit_8_configuration_occupancy(
+
+        position_snapshot,
+
+        pending_entry_orders
+    )
+
+    # --------------------------------------------------------
+    # DO NOT REJECT AN ALREADY ACCEPTED MARGIN
+    # MERELY BECAUSE AN EXISTING POSITION
+    # REMAINS OPEN.
+    # --------------------------------------------------------
+
+    if (
+
+        previous is not None
+
+        and Decimal(str(previous)) == requested
+
+        and not force_recheck
+    ):
+
+        return unit_8_configuration_decision(
+
+            context,
+
+            market_symbol,
+
+            setting,
+
+            requested,
+
+            "ACCEPTED",
+
+            "PREVIOUS_ACCEPTED_MARGIN_RETAINED",
+
+            None
+        )
+
+    # --------------------------------------------------------
+    # CALCULATE THE ACTUAL QUANTITY REQUIREMENT.
+    # --------------------------------------------------------
+
+    try:
+
+        minimums = unit_8_minimum_entry_margin(
+
+            config,
+
+            contract,
+
+            market_price,
+
+            tp_targets=tp_targets
+        )
+
+        sizing = unit_8_requested_margin_quantity(
+
+            requested,
+
+            minimums
+        )
+
+    except Exception as exc:
+
+        return unit_8_configuration_decision(
+
+            context,
+
+            market_symbol,
+
+            setting,
+
+            requested,
+
+            "PENDING",
+
+            "ENTRY_MINIMUM_UNAVAILABLE: " + str(exc),
+
+            None
+        )
+
+    minimum_margin = minimums[
+        "minimum_margin"
+    ]
+
+    maximum_quantity = contract.get(
+        "maximum_quantity"
+    )
+
+    # --------------------------------------------------------
+    # REJECT BELOW MINIMUM EXECUTABLE MARGIN.
+    # --------------------------------------------------------
+
+    if (
+
+        requested < minimum_margin
+
+        or not sizing["executable"]
+    ):
+
+        message = (
+
+            f"{market_symbol} entry rejected.\n"
+
+            "Requested entry: $"
+
+            + unit_8_amount(requested)
+
+            + ".\nSuggested acceptable minimum: $"
+
+            + unit_8_amount(minimum_margin)
+
+            + ".\nPrevious accepted margin retained."
+        )
+
+        result = unit_8_configuration_decision(
+
+            context,
+
+            market_symbol,
+
+            setting,
+
+            requested,
+
+            "REJECTED",
+
+            "BELOW_EXECUTABLE_MINIMUM",
+
+            message,
+
+            minimum_margin
+        )
+
+    # --------------------------------------------------------
+    # REJECT ABOVE REPORTED MAXIMUM ORDER SIZE.
+    # --------------------------------------------------------
+
+    elif (
+
+        maximum_quantity is not None
+
+        and sizing["quantity"] > maximum_quantity
+    ):
+
+        result = unit_8_configuration_decision(
+
+            context,
+
+            market_symbol,
+
+            setting,
+
+            requested,
+
+            "REJECTED",
+
+            "ABOVE_MAXIMUM_ORDER_QUANTITY",
+
+            (
+                f"{market_symbol} entry rejected.\n"
+
+                "Requested quantity exceeds reported "
+
+                "maximum order size.\n"
+
+                "Previous accepted margin retained."
+            ),
+
+            minimum_margin
+        )
+
+    # --------------------------------------------------------
+    # VALID REQUEST WHILE POSITION EXISTS.
+    # --------------------------------------------------------
+
+    elif occupancy != "FLAT":
+
+        reason = (
+
+            "EXISTING_POSITION_OR_PENDING_ENTRY"
+
+            if occupancy == "OCCUPIED"
+
+            else "ACCOUNT_STATE_UNKNOWN"
+        )
+
+        message = (
+
+            "$"
+
+            + unit_8_amount(requested)
+
+            + f" {market_symbol} entry queued. "
+
+            + (
+
+                "Position or pending entry exists."
+
+                if occupancy == "OCCUPIED"
+
+                else "Account state unavailable."
+            )
+        )
+
+        result = unit_8_configuration_decision(
+
+            context,
+
+            market_symbol,
+
+            setting,
+
+            requested,
+
+            "QUEUED",
+
+            reason,
+
+            message,
+
+            minimum_margin
+        )
+
+    # --------------------------------------------------------
+    # VALID REQUEST AND ACCOUNT FLAT.
+    # --------------------------------------------------------
+
+    else:
+
+        message = (
+
+            f"{market_symbol} entry accepted, $"
+
+            + unit_8_amount(requested)
+
+            + " entry enabled."
+        )
+
+        result = unit_8_configuration_decision(
+
+            context,
+
+            market_symbol,
+
+            setting,
+
+            requested,
+
+            "ACCEPTED",
+
+            "EXECUTABLE_ENTRY_MARGIN",
+
+            message,
+
+            minimum_margin
+        )
+
+    result["minimum_margin"] = minimum_margin
+
+    result["required_entry_quantity"] = minimums[
+        "required_entry_quantity"
+    ]
+
+    result["requested_entry_quantity"] = sizing[
+        "quantity"
+    ]
+
+    result["sizing"] = sizing
+
+    result["minimums"] = minimums
+
+    return result
+
+
+# ============================================================
+# 8.68 PUBLISH ACCEPTED CONFIGURATION ONLY
+#
+# NO REJECTED OR QUEUED VALUES PUBLISHED
+# AS EFFECTIVE CONFIGURATION.
+#
+# EXISTING POSITION MANAGEMENT USES
+# ITS OWN PERSISTED POSITION PARAMETERS.
+# ============================================================
+
+def unit_8_publish_accepted_configuration(
+    config,
+    context,
+    market_symbol
+):
+
+    strategy = config.setdefault(
+        "strategy", {}
+    )
+
+    margin = unit_8_accepted_configuration(
+
+        context,
+
+        market_symbol,
+
+        "ENTRY_MARGIN"
+    )
+
+    tp_roi = unit_8_accepted_configuration(
+
+        context,
+
+        market_symbol,
+
+        "TP_NET_ROI"
+    )
+
+    if margin is not None:
+
+        accepted_margin = Decimal(
+            str(margin)
+        )
+
+        strategy[
+            "initial_fixed_usdt"
+        ] = float(accepted_margin)
+
+        strategy[
+            "accepted_initial_entry_margin_usdt"
+        ] = float(accepted_margin)
+
+    else:
+
+        strategy[
+            "initial_fixed_usdt"
+        ] = None
+
+        strategy[
+            "accepted_initial_entry_margin_usdt"
+        ] = None
+
+    if tp_roi is not None:
+
+        accepted_tp1 = Decimal(
+            str(tp_roi["TP1"])
+        )
+
+        accepted_tp2 = Decimal(
+            str(tp_roi["TP2"])
+        )
+
+        strategy[
+            "tp1_net_roi_floor_percent"
+        ] = float(accepted_tp1)
+
+        strategy[
+            "tp2_net_roi_floor_percent"
+        ] = float(accepted_tp2)
+
+    else:
+
+        accepted_tp1 = None
+
+        accepted_tp2 = None
+
+        strategy[
+            "tp1_net_roi_floor_percent"
+        ] = None
+
+        strategy[
+            "tp2_net_roi_floor_percent"
+        ] = None
+
+    return {
+
+        "accepted_entry_margin":
+
+            Decimal(str(margin))
+
+            if margin is not None
+
+            else None,
+
+        "accepted_tp1_net_roi":
+            accepted_tp1,
+
+        "accepted_tp2_net_roi":
+            accepted_tp2,
+
+        "entry_margin_configured":
+
+            margin is not None,
+
+        "tp_roi_configured":
+
+            tp_roi is not None,
+
+        "configuration_source":
+
+            "PERSISTED_ACCEPTED_CONFIGURATION",
+    }
+
+
+# ============================================================
+# 8.69 CURRENT ENTRY EXECUTABILITY
+#
+# SEPARATE FROM CONFIGURATION ACCEPTANCE.
+#
+# PRICE CAN CHANGE AFTER ACCEPTANCE.
+#
+# DO NOT CHANGE ACCEPTED RENDER VALUE.
+#
+# DO NOT REPEATEDLY REJECT ACCEPTED INPUT.
+#
+# RETURN CURRENT SIZING INFORMATION.
+# ============================================================
+
+def unit_8_current_entry_executability(
+    config,
+    context,
+    contract,
+    market_price
+):
+
+    market_symbol = contract["market_symbol"]
+
+    accepted_margin = unit_8_accepted_configuration(
+
+        context,
+
+        market_symbol,
+
+        "ENTRY_MARGIN"
+    )
+
+    accepted_roi = unit_8_accepted_configuration(
+
+        context,
+
+        market_symbol,
+
+        "TP_NET_ROI"
+    )
+
+    if accepted_margin is None:
+
+        return {
+
+            "entry_executable":
+                False,
+
+            "reason":
+                "NO_ACCEPTED_ENTRY_MARGIN",
+        }
+
+    if accepted_roi is None:
+
+        return {
+
+            "entry_executable":
+                False,
+
+            "reason":
+                "NO_ACCEPTED_TP_ROI",
+        }
+
+    try:
+
+        requested_roi = {
+
+            "TP1": Decimal(
+                str(accepted_roi["TP1"])
+            ),
+
+            "TP2": Decimal(
+                str(accepted_roi["TP2"])
+            ),
+        }
+
+        roi_minimums = unit_8_tp_minimums(
+
+            config,
+
+            contract,
+
+            market_price
+        )
+
+        targets = unit_8_validate_tp_roi(
+
+            requested_roi,
+
+            roi_minimums
+        )
+
+        minimums = unit_8_minimum_entry_margin(
+
+            config,
+
+            contract,
+
+            market_price,
+
+            tp_targets=targets
+        )
+
+        sizing = unit_8_requested_margin_quantity(
+
+            accepted_margin,
+
+            minimums
+        )
+
+        maximum = contract.get(
+            "maximum_quantity"
+        )
+
+        executable = sizing["executable"]
+
+        if (
+
+            maximum is not None
+
+            and sizing["quantity"] > maximum
+        ):
+
+            executable = False
+
+        return {
+
+            "entry_executable":
+                executable,
+
+            "reason": (
+
+                "EXECUTABLE"
+
+                if executable
+
+                else "CURRENT_MARKET_SIZING_INSUFFICIENT"
+            ),
+
+            "accepted_entry_margin":
+
+                Decimal(str(accepted_margin)),
+
+            "minimum_margin":
+
+                minimums["minimum_margin"],
+
+            "entry_quantity":
+
+                sizing["quantity"],
+
+            "allocation":
+
+                sizing["allocation"],
+
+            "tp_targets":
+                targets,
+
+            "minimums":
+                minimums,
+
+            "configuration_changed":
+                False,
+        }
+
+    except Exception as exc:
+
+        return {
+
+            "entry_executable":
+                False,
+
+            "reason":
+
+                "CURRENT_ENTRY_CALCULATION_ERROR: "
+
+                + str(exc),
+
+            "configuration_changed":
+                False,
+        }
+
+
+# ============================================================
+# 8.70 COMPLETE ENTRY CONFIGURATION CONTROLLER
+#
+# TP ROI AND ENTRY MARGIN REMAIN SEPARATE.
+#
+# ONE CONTROLLER FAILURE DOES NOT ERASE
+# PREVIOUSLY ACCEPTED CONFIGURATION.
+#
+# NO ORDER SUBMISSION.
+# ============================================================
+
+def unit_8_entry_configuration(
+    config,
+    context,
+    contract,
+    market_price,
+    position_snapshot,
+    pending_entry_orders=None
+):
+
+    tp_result = None
+
+    margin_result = None
+
+    tp_error = None
+
+    margin_error = None
+
+    market_symbol = contract["market_symbol"]
+
+    # --------------------------------------------------------
+    # TP ROI CONTROLLER
+    # --------------------------------------------------------
+
+    try:
+
+        tp_result = unit_8_tp_net_roi_control(
+
+            config=config,
+
+            context=context,
+
+            contract=contract,
+
+            market_price=market_price,
+
+            position_snapshot=position_snapshot,
+
+            pending_entry_orders=pending_entry_orders
+        )
+
+    except Exception as exc:
+
+        tp_error = str(exc)
+
+    # --------------------------------------------------------
+    # CALCULATE TARGETS FROM ACCEPTED VALUES.
+    #
+    # DO NOT USE QUEUED OR REJECTED ROI VALUES.
+    # --------------------------------------------------------
+
+    accepted_targets = None
+
+    accepted_roi = unit_8_accepted_configuration(
+
+        context,
+
+        market_symbol,
+
+        "TP_NET_ROI"
+    )
+
+    if accepted_roi is not None:
+
+        try:
+
+            roi_minimums = unit_8_tp_minimums(
+
+                config,
+
+                contract,
+
+                market_price
+            )
+
+            accepted_targets = (
+                unit_8_validate_tp_roi(
+
+                    {
+
+                        "TP1": Decimal(
+                            str(accepted_roi["TP1"])
+                        ),
+
+                        "TP2": Decimal(
+                            str(accepted_roi["TP2"])
+                        ),
+                    },
+
+                    roi_minimums
+                )
+            )
+
+        except Exception as exc:
+
+            tp_error = str(exc)
+
+    # --------------------------------------------------------
+    # ENTRY MARGIN CONTROLLER
+    #
+    # ALWAYS ATTEMPT EVEN IF TP CONFIGURATION
+    # CONTROLLER EXPERIENCED AN ERROR.
+    # --------------------------------------------------------
+
+    try:
+
+        margin_result = unit_8_entry_margin_control(
+
+            config=config,
+
+            context=context,
+
+            contract=contract,
+
+            market_price=market_price,
+
+            position_snapshot=position_snapshot,
+
+            pending_entry_orders=pending_entry_orders,
+
+            tp_targets=accepted_targets
+        )
+
+    except Exception as exc:
+
+        margin_error = str(exc)
+
+    # --------------------------------------------------------
+    # RESTORE EFFECTIVE ACCEPTED VALUES.
+    # --------------------------------------------------------
+
+    accepted = (
+        unit_8_publish_accepted_configuration(
+
+            config,
+
+            context,
+
+            market_symbol
+        )
+    )
+
+    # --------------------------------------------------------
+    # CURRENT MARKET EXECUTABILITY.
+    #
+    # NOT A NEW CONFIGURATION DECISION.
+    # --------------------------------------------------------
+
+    executable = (
+        unit_8_current_entry_executability(
+
+            config,
+
+            context,
+
+            contract,
+
+            market_price
+        )
+    )
+
+    return {
+
+        "market_symbol":
+            market_symbol,
+
+        "tp_roi_result":
+            tp_result,
+
+        "entry_margin_result":
+            margin_result,
+
+        "accepted":
+            accepted,
+
+        "current_entry":
+            executable,
+
+        "tp_roi_error":
+            tp_error,
+
+        "entry_margin_error":
+            margin_error,
+    }
+
+
+# ============================================================
+# 8.71 OPTIONAL CONFIGURATION DIAGNOSTICS
+#
+# LOGGING DOES NOT SUBMIT ORDERS.
+#
+# TELEGRAM DELIVERY IMPLEMENTED IN PART 4.
+# ============================================================
+
+def unit_8_report_entry_configuration(
+    result
+):
+
+    tp = result.get(
+        "tp_roi_result"
+    ) or {}
+
+    margin = result.get(
+        "entry_margin_result"
+    ) or {}
+
+    accepted = result["accepted"]
+
+    current = result["current_entry"]
+
+    log(
+
+        "UNIT 8 TP NET ROI STATUS = "
+
+        + str(
+            tp.get("status")
+        )
+    )
+
+    log(
+
+        "UNIT 8 MINIMUM TP NET ROI = "
+
+        + str(
+            tp.get("minimum_value")
+        )
+    )
+
+    log(
+
+        "UNIT 8 ACCEPTED TP1 NET ROI = "
+
+        + str(
+            accepted["accepted_tp1_net_roi"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 ACCEPTED TP2 NET ROI = "
+
+        + str(
+            accepted["accepted_tp2_net_roi"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 ENTRY MARGIN STATUS = "
+
+        + str(
+            margin.get("status")
+        )
+    )
+
+    log(
+
+        "UNIT 8 REQUESTED ENTRY MARGIN = "
+
+        + str(
+            margin.get("requested_value")
+        )
+    )
+
+    log(
+
+        "UNIT 8 ACCEPTED ENTRY MARGIN = "
+
+        + str(
+            accepted["accepted_entry_margin"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 MINIMUM REQUIRED MARGIN = "
+
+        + str(
+
+            current.get(
+
+                "minimum_margin",
+
+                margin.get("minimum_value")
+            )
+        )
+    )
+
+    log(
+
+        "UNIT 8 CURRENT ENTRY QUANTITY = "
+
+        + str(
+            current.get("entry_quantity")
+        )
+    )
+
+    log(
+
+        "UNIT 8 CURRENT ENTRY EXECUTABLE = "
+
+        + str(
+            current["entry_executable"]
+        )
+    )
+
+    log(
+
+        "UNIT 8 CURRENT ENTRY REASON = "
+
+        + str(
+            current["reason"]
+        )
+    )
+
+    if result["tp_roi_error"]:
+
+        log(
+
+            "UNIT 8 TP ROI ERROR = "
+
+            + result["tp_roi_error"]
+        )
+
+    if result["entry_margin_error"]:
+
+        log(
+
+            "UNIT 8 ENTRY MARGIN ERROR = "
+
+            + result["entry_margin_error"]
+        )
+
+
+# ============================================================
+# END COMPLETE UNIT 8 V11 - PART 3
+#
+# INDEPENDENT MINIMUM ENTRY MARGIN.
+# INDEPENDENT TP NET ROI CALCULATION.
+# INDEPENDENT SYMMETRICAL QUANTITY SIZING.
+# INDEPENDENT TP ALLOCATION.
+#
+# ACCEPT / REJECT / QUEUE / PERSIST.
+# RETAIN PREVIOUS ACCEPTED CONFIGURATION.
+# PERSISTENT NOTIFICATION EVENTS.
+#
+# NO UNIT 13 FORWARD DEPENDENCY.
+# NO UNIT 7 SIZING DEPENDENCY.
+# NO AVAILABLE BALANCE REJECTION.
+# NO QUALIFIED SIGNAL REQUIREMENT.
+# NO BOT_MODE DEPENDENCY.
+# NO ORDER SUBMISSION.
+#
+# PART 4 STARTS AT ZERO INDENTATION.
+# ============================================================
