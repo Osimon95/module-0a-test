@@ -45431,38 +45431,40 @@ def unit_13_response_records(response):
 def unit_13_v4_history(
     symbol,
     context,
-    page=0
+    page=0,
+    start_ms=None,
+    end_ms=None,
+    limit=500
 ):
 
     endpoints = unit_13_execution_endpoints(
         context
     )
 
+    params = {
+        "symbol": symbol,
+        "limit": int(limit),
+        "page": int(page)
+    }
+
+    if start_ms is not None:
+
+        params["startTime"] = int(start_ms)
+
+    if end_ms is not None:
+
+        params["endTime"] = int(end_ms)
+
     response = unit_13_v4_signed_request(
-
         "GET",
-
         endpoints["history"],
-
-        {
-
-            "symbol":
-                symbol,
-
-            "limit":
-                500,
-
-            "page":
-                page,
-        },
-
+        params,
         context
     )
 
     return unit_13_response_records(
         response
     )
-
 
 # ============================================================
 # 13.59 EXACT HISTORY ORDER SELECTION
