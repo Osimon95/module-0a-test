@@ -47292,7 +47292,7 @@ def fresh_reconstruction_unit_13(
 
         adopted = []
 
-                discovered_positions = (
+        discovered_positions = (
             unit_13_discover_existing_positions(
                 context,
                 position_snapshot
