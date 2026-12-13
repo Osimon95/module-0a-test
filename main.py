@@ -50,12 +50,7 @@ from decimal import (
 
 def log(message):
 
-    timestamp = datetime.now(
-        timezone.utc
-    ).isoformat()
-
     print(
-        timestamp,
         message,
         flush=True,
     )
