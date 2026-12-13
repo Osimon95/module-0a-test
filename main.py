@@ -74329,7 +74329,12 @@ def scan_execution_report(
     result,
     trading
 ):
+    now = time.monotonic()
 
+    if now - getattr(scan_execution_report, "_last_log", -5.0) < 5.0:
+        return
+
+    scan_execution_report._last_log = now
     scan_log(
         "MANAGEMENT SUCCESS",
         trading.get(
