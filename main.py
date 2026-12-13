@@ -70397,7 +70397,12 @@ def scan_publish_market_data(
 def scan_market_report(
     market_data
 ):
+    now = time.monotonic()
 
+    if now - getattr(scan_market_report, "_last_log", -5.0) < 5.0:
+        return
+
+    scan_market_report._last_log = now
     for symbol, market in (
         market_data.items()
     ):
