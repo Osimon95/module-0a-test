@@ -46086,12 +46086,12 @@ def unit_13_inherited_position_identity(
                 flush=True
             )
 
-        for record in history:
+            for record in history:
 
-            print(
-                "UNIT 13 HISTORY ORDER DETAILS =",
-                record,
-                flush=True
+                print(
+                    "UNIT 13 HISTORY ORDER DETAILS =",
+                    record,
+                    flush=True
                 )
 
         except Exception as exc:
