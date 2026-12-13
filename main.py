@@ -46086,11 +46086,17 @@ def unit_13_inherited_position_identity(
                 flush=True
             )
 
-            for record in history:
+                for record in history:
+
+                identified = (
+                    unit_13_identify_history_order(
+                        record
+                    )
+                )
 
                 print(
                     "UNIT 13 HISTORY ORDER DETAILS =",
-                    record,
+                    identified,
                     flush=True
                 )
 
