@@ -12369,17 +12369,26 @@ def unit_7_sizing_policy(
         )
 
     if isinstance(
-
         accepted_hedge_thresholds,
-
         dict
     ):
 
-        accepted_hedge_thresholds = (
+        if all(
+            key in accepted_hedge_thresholds
+            for key in ("h1", "h2", "r1", "r2")
+        ):
 
-            accepted_hedge_thresholds["render_value"]
-        )
+            accepted_hedge_thresholds = (
+                unit_8_hedge_threshold_text(
+                    accepted_hedge_thresholds
+                )
+            )
 
+        else:
+
+            accepted_hedge_thresholds = (
+                accepted_hedge_thresholds["render_value"]
+            )
     hedge_decision = unit_7_hedge_threshold_decision(
 
         previous_accepted=accepted_hedge_thresholds
