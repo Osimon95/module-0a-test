@@ -45929,7 +45929,7 @@ def unit_13_inherited_position_identity(
         raw.get("separatedOpenOrderId"),
         flush=True
     )
-        if opened_at:
+    if opened_at:
 
         try:
 
