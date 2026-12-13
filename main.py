@@ -72559,13 +72559,14 @@ def scan_call_unit14(
             "lot_id": lot["lot_id"],
         }
 
-    return fresh_reconstruction_unit_14(
-        config=config,
-        context=context,
+        return fresh_unit_14_hybrid_adapter(
+        execution_config=config,
+        account_context=context,
         active_lots=active_lots,
         market_data=inputs["market_data"],
         contracts=contracts,
-        backup_receiver=backup_receiver
+        backup_receiver=backup_receiver,
+        report=True
     )
 
 
