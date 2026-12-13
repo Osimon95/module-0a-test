@@ -72540,9 +72540,7 @@ def scan_call_unit14(
 ):
 
     config = inputs["config"]
-
     context = inputs["context"]
-
     contracts = inputs["contracts"]
 
     active_lots = protection_handover.get(
@@ -72565,17 +72563,16 @@ def scan_call_unit14(
             "lot_id": lot["lot_id"],
         }
 
-        return fresh_unit_14_hybrid_adapter(
-        execution_config=config,
-        account_context=context,
+    return fresh_reconstruction_unit_14(
+        config=config,
+        context=context,
         active_lots=active_lots,
         market_data=inputs["market_data"],
         contracts=contracts,
-        backup_receiver=backup_receiver,
-        report=false
+        backup_receiver=backup_receiver
     )
 
-
+    
 # ============================================================
 # SCAN 61
 # UNIT 14 HEDGE / RECOVERY / BACKUPS
