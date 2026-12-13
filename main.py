@@ -24694,7 +24694,7 @@ def unit_8_entry_candidate(
 
     if ready is None:
 
-    ready = unit_7_result.get(
+       ready = unit_7_result.get(
             "execution_intent"
         )
 
