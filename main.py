@@ -24677,8 +24677,14 @@ def unit_8_entry_candidate(
     ).strip().upper()
 
     ready = unit_7_result.get(
-        "entry_eligible"
+        "signal_qualified"
     )
+
+    if ready is None:
+
+        ready = unit_7_result.get(
+            "entry_eligible"
+        )
 
     if ready is None:
 
@@ -24688,7 +24694,7 @@ def unit_8_entry_candidate(
 
     if ready is None:
 
-        ready = unit_7_result.get(
+    ready = unit_7_result.get(
             "execution_intent"
         )
 
@@ -24698,7 +24704,6 @@ def unit_8_entry_candidate(
             "qualified",
             False
         )
-
     valid = (
 
         ready is True
