@@ -46097,6 +46097,8 @@ def unit_13_inherited_position_identity(
                 flush=True
             )
 
+                        opening_candidates = []
+
             for record in history:
 
                 identified = (
@@ -46110,6 +46112,73 @@ def unit_13_inherited_position_identity(
                     identified,
                     flush=True
                 )
+
+                if (
+                    identified["stage"] == "E0"
+                    and identified["action"] == "OPEN"
+                    and identified["order_symbol"] == symbol
+                    and identified["direction"] == direction
+                    and identified["status"] == "FILLED"
+                    and identified["exchange_order_id"]
+                    and identified["average_fill_price"]
+                    and identified["executed_quantity"]
+                ):
+
+                    opening_candidates.append(
+                        identified
+                    )
+
+            if len(opening_candidates) == 1:
+
+                opening = opening_candidates[0]
+
+                if (
+                    Decimal(
+                        str(opening["executed_quantity"])
+                    )
+                    == Decimal(str(position["size"]))
+
+                    and abs(
+                        int(opening["created_time"])
+                        - int(opened_at)
+                    ) <= 1000
+
+                    and Decimal(
+                        str(opening["average_fill_price"])
+                    ) > 0
+                ):
+
+                    position["entry_price"] = Decimal(
+                        str(opening["average_fill_price"])
+                    )
+
+                    position["opening_order_id"] = (
+                        opening["exchange_order_id"]
+                    )
+
+                    position["opening_client_order_id"] = (
+                        opening["client_order_id"]
+                    )
+
+                    position["history_entry_recovered"] = True
+
+                    print(
+                        "UNIT 13 RECOVERED ENTRY PRICE =",
+                        position["entry_price"],
+                        flush=True
+                    )
+
+                    print(
+                        "UNIT 13 RECOVERED ORDER ID =",
+                        position["opening_order_id"],
+                        flush=True
+                    )
+
+                    print(
+                        "UNIT 13 RECOVERED CLIENT ORDER ID =",
+                        position["opening_client_order_id"],
+                        flush=True
+                    )
 
         except Exception as exc:
 
