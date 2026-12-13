@@ -58443,6 +58443,17 @@ def fresh_reconstruction_unit_14(
 
     UNIT_14_LAST_RESULT = result
 
+    try:
+
+        unit_14_report(result)
+
+    except Exception as exc:
+
+        log(
+            "UNIT 14 REPORTING ERROR = "
+            + str(exc)
+        )
+
     return result
 
 
