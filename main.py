@@ -45495,7 +45495,18 @@ def unit_13_identify_history_order(record):
 
     source = "UNKNOWN"
 
-    if identifier.startswith("FR11L"):
+    if (
+        identifier.startswith("E0DS")
+        and record.get("positionSide") == "SHORT"
+        and record.get("side") == "SELL"
+        and record.get("reduceOnly") is False
+    ):
+
+        stage = "E0"
+        action = "OPEN"
+        source = "E0_HISTORY"
+
+    elif identifier.startswith("FR11L"):
 
         stage = "E0"
         action = "OPEN"
