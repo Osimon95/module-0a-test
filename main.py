@@ -45472,6 +45472,126 @@ def unit_13_v4_history(
 # NO FALLBACK TO UNRELATED ORDERS.
 # ============================================================
 
+def unit_13_identify_history_order(record):
+
+    order_id = str(
+        record.get("orderId")
+        or record.get("order_id")
+        or ""
+    )
+
+    client_id = str(
+        record.get("clientOrderId")
+        or record.get("newClientOrderId")
+        or record.get("client_order_id")
+        or ""
+    )
+
+    identifier = client_id.upper()
+
+    stage = "UNKNOWN"
+
+    action = "UNKNOWN"
+
+    source = "UNKNOWN"
+
+    if identifier.startswith("FR11L"):
+
+        stage = "E0"
+        action = "OPEN"
+        source = "UNIT_11"
+
+    elif identifier.startswith("FR11S"):
+
+        stage = "E0"
+        action = "OPEN"
+        source = "UNIT_11"
+
+    elif identifier.startswith("U13"):
+
+        source = "UNIT_13"
+
+        prefixes = {
+            "U13T1": "TP1",
+            "U13T2": "TP2",
+            "U13T3": "TP3",
+            "U13BE": "BREAK_EVEN",
+        }
+
+        for prefix, name in prefixes.items():
+
+            if identifier.startswith(prefix):
+
+                stage = name
+                action = "CLOSE"
+                break
+
+    elif identifier.startswith("U14"):
+
+        source = "UNIT_14"
+
+        for name in (
+            "H1", "H2",
+            "R1", "R2",
+            "B1", "B2", "B3", "B4", "B5"
+        ):
+
+            if identifier.startswith(
+                "U14" + name + "C"
+            ):
+
+                stage = name
+                action = "CLOSE"
+                break
+
+            if identifier.startswith(
+                "U14" + name + "O"
+            ):
+
+                stage = name
+                action = "OPEN"
+                break
+
+    return {
+
+        "exchange_order_id": order_id,
+
+        "client_order_id": client_id,
+
+        "source": source,
+
+        "stage": stage,
+
+        "action": action,
+
+        "order_symbol": record.get("symbol"),
+
+        "direction": record.get("positionSide"),
+
+        "side": record.get("side"),
+
+        "status": record.get("status"),
+
+        "executed_quantity": record.get(
+            "executedQty"
+        ),
+
+        "average_fill_price": record.get(
+            "avgPrice"
+        ),
+
+        "position_id": record.get(
+            "positionId"
+        ),
+
+        "created_time": record.get("time"),
+
+        "updated_time": record.get(
+            "updateTime"
+        ),
+
+        "raw_record": record,
+    }
 def unit_13_find_history_order(
     order,
     history
@@ -45969,9 +46089,9 @@ def unit_13_inherited_position_identity(
             for record in history:
 
             print(
-                    "UNIT 13 HISTORY ORDER DETAILS =",
-                    record,
-                    flush=True
+                "UNIT 13 HISTORY ORDER DETAILS =",
+                record,
+                flush=True
                 )
 
         except Exception as exc:
