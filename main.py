@@ -47414,7 +47414,7 @@ def unit_13_protection_handover(
 def unit_13_report(result):
     now = time.monotonic()
 
-    if now - getattr(unit_13_report, "_last_log", -5.0) < 5.0:
+    if now - getattr(unit_13_report, "_last_log", -10.0) < 10.0:
         return
 
     unit_13_report._last_log = now
