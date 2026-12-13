@@ -75945,7 +75945,12 @@ def scan_account_completion(
 def scan_final_report(
     result
 ):
+    now = time.monotonic()
 
+    if now - getattr(scan_final_report, "_last_log", -5.0) < 5.0:
+        return
+
+    scan_final_report._last_log = now
     scan_log(
         "VERSION",
         SCAN_VERSION
