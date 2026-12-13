@@ -46097,7 +46097,7 @@ def unit_13_inherited_position_identity(
                 flush=True
             )
 
-                        opening_candidates = []
+            opening_candidates = []
 
             for record in history:
 
