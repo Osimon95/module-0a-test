@@ -72572,7 +72572,7 @@ def scan_call_unit14(
         market_data=inputs["market_data"],
         contracts=contracts,
         backup_receiver=backup_receiver,
-        report=True
+        report=false
     )
 
 
