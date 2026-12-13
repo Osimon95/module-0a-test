@@ -70443,7 +70443,12 @@ def scan_account_report(
     context,
     account
 ):
+    now = time.monotonic()
 
+    if now - getattr(scan_account_report, "_last_log", -5.0) < 5.0:
+        return
+
+    scan_account_report._last_log = now
     positions = account[
         "positions"
     ]
