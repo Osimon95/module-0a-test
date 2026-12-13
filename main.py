@@ -46418,9 +46418,17 @@ def unit_13_adopt_existing_position(
 
             position["leverage"],
 
-        "exchange_position_id":
+                "exchange_position_id":
 
             position.get("position_id"),
+
+        "exchange_order_id":
+
+            position.get("opening_order_id"),
+
+        "client_order_id":
+
+            position.get("opening_client_order_id"),
 
         "fill_confirmed":
             True,
