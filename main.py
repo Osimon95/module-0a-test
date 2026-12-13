@@ -58468,7 +58468,12 @@ def fresh_reconstruction_unit_14(
 # ============================================================
 
 def unit_14_report(result):
+    now = time.monotonic()
 
+    if now - getattr(unit_14_report, "_last_log", -5.0) < 5.0:
+        return
+
+    unit_14_report._last_log = now
     log("=" * 72)
 
     log("WEEX UNIT 14 V9")
