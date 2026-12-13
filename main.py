@@ -51266,14 +51266,70 @@ def unit_14_protection_plan(
         thresholds
     )
 
-    triggers = unit_14_atr_triggers(
+    # --------------------------------------------------------
+    # ACTIVE HEDGE ATR REPORTING
+    # REPORT ACTUAL EXECUTION THRESHOLDS
+    # --------------------------------------------------------
 
-        cycle["direction"],
+    entry = references["original_entry"]
+    peak = references["adverse_peak"]
+    atr = references["dynamic_atr"]
+    mark = market["mark_price"]
 
-        market["mark_price"],
+    if cycle["direction"] == "LONG":
 
-        references
+        adverse_index = (entry - mark) / atr
+        recovery_index = (peak - mark) / atr
+
+    else:
+
+        adverse_index = (mark - entry) / atr
+        recovery_index = (mark - peak) / atr
+
+    log("UNIT 14 SYMBOL = " + str(cycle["order_symbol"]))
+
+    log("UNIT 14 DIRECTION = " + str(cycle["direction"]))
+
+    log(
+        "UNIT 14 RENDER HEDGE ATR = "
+        + str(os.getenv("HEDGE_ATR_THRESHOLDS"))
     )
+
+    log(
+        "UNIT 14 ACCEPTED HEDGE ATR = "
+        + str(thresholds["render_value"])
+    )
+
+    log("UNIT 14 ORIGINAL ENTRY = " + str(entry))
+
+    log("UNIT 14 MARK PRICE = " + str(mark))
+
+    log("UNIT 14 DYNAMIC ATR = " + str(atr))
+
+    log("UNIT 14 ADVERSE PEAK = " + str(peak))
+
+    log(
+        "UNIT 14 ADVERSE ATR INDEX = "
+        + str(round(adverse_index, 6))
+    )
+
+    log(
+        "UNIT 14 RECOVERY ATR INDEX = "
+        + str(round(recovery_index, 6))
+    )
+
+    for stage in ("H1", "H2", "R1", "R2"):
+
+        log(
+            "UNIT 14 "
+            + stage
+            + " ATR THRESHOLD = "
+            + str(thresholds[stage.lower()])
+            + " | TRIGGER = "
+            + str(references[stage])
+            + " | REACHED = "
+            + str(triggers[stage])
+        )
 
     stages = unit_14_stage_targets(
 
