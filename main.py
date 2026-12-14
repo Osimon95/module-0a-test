@@ -51263,6 +51263,11 @@ def unit_14_protection_plan(
         cycle["adverse_peak"],
 
         market["dynamic_atr"],
+        triggers = unit_14_atr_triggers(
+        cycle["direction"],
+        mark,
+        references
+    )
 
         thresholds
     )
