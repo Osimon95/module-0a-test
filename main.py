@@ -46817,10 +46817,75 @@ def unit_13_import_management_handovers(
 
 def unit_13_refresh_positions(context):
 
-    return unit_8_account_positions(
+    snapshot = unit_8_account_positions(context)
 
-        context
-    )
+    if (
+        snapshot.get("positions_received") is True
+        and snapshot.get("position_flat") is True
+        and snapshot.get("open_position_count") == 0
+        and snapshot.get("open_positions") == []
+        and not unit_13_pending_orders(context["account_id"])
+        and not unit_14_pending_orders(context["account_id"])
+    ):
+
+        db = unit_13_db()
+
+        try:
+
+            db.execute("BEGIN IMMEDIATE")
+
+            for lot in unit_13_active_lots(
+                context["account_id"]
+            ):
+
+                remaining = Decimal(
+                    lot["remaining_quantity"]
+                )
+
+                external_closed = Decimal(
+                    lot["external_closed_quantity"]
+                )
+
+                now = unit_13_now()
+
+                db.execute(
+                    """
+                    UPDATE unit13_lots
+                    SET
+                        remaining_quantity = '0',
+                        external_closed_quantity = ?,
+                        status = 'CLOSED',
+                        closed_at = ?,
+                        updated_at = ?
+                    WHERE lot_id = ?
+                    """,
+                    (
+                        str(external_closed + remaining),
+                        now,
+                        now,
+                        lot["lot_id"]
+                    )
+                )
+
+                unit_13_event(
+                    db,
+                    lot["lot_id"],
+                    "EXCHANGE_FLAT",
+                    {"closed_quantity": str(remaining)}
+                )
+
+            db.commit()
+
+        except Exception:
+
+            db.rollback()
+            raise
+
+        finally:
+
+            db.close()
+
+    return snapshot
 
 
 # ============================================================
