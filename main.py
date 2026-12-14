@@ -57916,6 +57916,74 @@ def unit_14_discover_original_cycles(
 def unit_14_retire_completed_cycles(
     context
 ):
+    snapshot = unit_8_account_positions(context)
+
+    if (
+        snapshot.get("positions_received") is True
+        and snapshot.get("position_flat") is True
+        and snapshot.get("open_position_count") == 0
+        and snapshot.get("open_positions") == []
+        and not unit_13_pending_orders(context["account_id"])
+        and not unit_14_pending_orders(context["account_id"])
+    ):
+
+        retired = []
+
+        cycles = unit_14_active_cycles(
+            context["account_id"]
+        )
+
+        db = unit_14_db()
+
+        try:
+
+            db.execute("BEGIN IMMEDIATE")
+
+            for cycle in cycles:
+
+                now = unit_14_now()
+
+                db.execute(
+                    """
+                    UPDATE unit14_cycles
+                    SET
+                        status = 'CLOSED',
+                        active_stage = 'EXCHANGE_FLAT',
+                        closed_at = ?,
+                        updated_at = ?
+                    WHERE cycle_id = ?
+                    """,
+                    (
+                        now,
+                        now,
+                        cycle["cycle_id"]
+                    )
+                )
+
+                unit_14_event(
+                    db,
+                    cycle["cycle_id"],
+                    "EXCHANGE_FLAT",
+                    {}
+                )
+
+                retired.append(cycle["cycle_id"])
+
+            db.commit()
+
+        except Exception:
+
+            db.rollback()
+            raise
+
+        finally:
+
+            db.close()
+
+        return {
+            "retired_cycles": retired,
+            "errors": []
+        }
 
     retired = []
 
