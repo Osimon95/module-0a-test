@@ -51272,6 +51272,12 @@ def unit_14_protection_plan(
     atr = references["dynamic_atr"]
     mark = market["mark_price"]
 
+    triggers = unit_14_atr_triggers(
+        cycle["direction"],
+        mark,
+        references
+    )
+
     if cycle["direction"] == "LONG":
 
         adverse_index = (entry - mark) / atr
