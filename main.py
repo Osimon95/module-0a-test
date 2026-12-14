@@ -51255,20 +51255,10 @@ def unit_14_protection_plan(
     )
 
     references = unit_14_atr_references(
-
         cycle["direction"],
-
         cycle["original_entry"],
-
         cycle["adverse_peak"],
-
         market["dynamic_atr"],
-        triggers = unit_14_atr_triggers(
-        cycle["direction"],
-        mark,
-        references
-    )
-
         thresholds
     )
 
