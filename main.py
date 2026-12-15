@@ -348,6 +348,7 @@ def fresh_reconstruction_unit_5(
             and (
                 not require_slow
                 or unit_5_v8_side_matches(
+                    
                     moves[slow], side
                 )
             )
