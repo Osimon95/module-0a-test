@@ -8359,3 +8359,1116 @@ FRESH_UNIT_11_VALIDATION_READY = True
 # UNIT 12 FOLLOWS
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# START COMPLETE UNIT 12
+# WEEX LEAN RECONSTRUCTION - 37278 MODEL
+# DEMO / LIVE INITIAL ENTRY EXECUTION
+# UNIT 11 -> UNIT 12 -> UNIT 13
+# ============================================================
+
+import os
+import re
+import json
+import time
+import hmac
+import base64
+import hashlib
+import urllib.request
+import urllib.error
+from decimal import Decimal, InvalidOperation
+
+
+# Original compatibility constants.
+
+UNIT_12_V5_BASE_URL = (
+    "https://api-contract.weex.com"
+)
+
+UNIT_12_V5_POSITION_PATH = (
+    "/capi/v3/sim/position/allPosition"
+)
+
+UNIT_12_V5_ORDER_PATH = (
+    "/capi/v3/sim/order"
+)
+
+
+# ============================================================
+# DECIMAL CONVERSION
+# ============================================================
+
+def unit_12_v5_decimal(
+    value,
+    name,
+    allow_zero=False,
+):
+
+    try:
+        number = Decimal(str(value))
+
+    except (
+        InvalidOperation,
+        TypeError,
+        ValueError
+    ) as exc:
+
+        raise ValueError(
+            name + "_INVALID"
+        ) from exc
+
+    if (
+        not number.is_finite()
+        or number < 0
+        or (number == 0 and not allow_zero)
+    ):
+
+        raise ValueError(
+            name + "_INVALID"
+        )
+
+    return number
+
+
+# ============================================================
+# CLIENT ORDER ID
+# ============================================================
+
+def unit_12_v5_client_order_id(
+    value,
+    direction,
+):
+
+    if value is None or not str(value).strip():
+
+        raise ValueError(
+            "CLIENT_ORDER_ID_MISSING"
+        )
+
+    original = str(value)
+
+    if re.fullmatch(
+        r"[.A-Za-z0-9_:/-]{1,36}",
+        original
+    ):
+
+        return original
+
+    digest = hashlib.sha256(
+        original.encode("utf-8")
+    ).hexdigest()
+
+    return (
+        "FR12"
+        + (
+            "L"
+            if direction == "LONG"
+            else "S"
+        )
+        + digest[:28]
+    )
+
+
+# ============================================================
+# DYNAMIC ACTIVE POSITION EXTRACTION
+# ============================================================
+
+def unit_12_v5_active_positions(
+    rows,
+    demo_symbol=None,
+):
+
+    active = []
+
+    if not isinstance(rows, list):
+        return active
+
+    for record in rows:
+
+        if not isinstance(record, dict):
+            continue
+
+        if demo_symbol and (
+            str(record.get("symbol", "")).upper()
+            != str(demo_symbol).upper()
+        ):
+            continue
+
+        size = record.get("size")
+
+        if size is None:
+
+            size = record.get(
+                "positionAmt",
+                record.get("quantity")
+            )
+
+        try:
+
+            number = Decimal(str(size))
+
+        except (
+            InvalidOperation,
+            TypeError,
+            ValueError
+        ):
+
+            continue
+
+        if number.is_finite() and number != 0:
+
+            active.append(record)
+
+    return active
+
+
+# ============================================================
+# ORIGINAL UNIT 13 RESULT CONTRACT
+# ============================================================
+
+def unit_12_v5_result(
+    unit_11_result,
+    status,
+    reason,
+):
+
+    upstream = unit_11_result
+
+    rows = upstream.get("positions")
+
+    if rows is None:
+
+        rows = upstream.get(
+            "open_positions", []
+        )
+
+    symbol = upstream.get(
+        "active_order_symbol"
+    )
+
+    active = unit_12_v5_active_positions(
+        rows,
+        symbol,
+    )
+
+    result = dict(upstream)
+
+    result.update({
+
+        "unit": 12,
+
+        "version": "V5",
+
+        "status": status,
+
+        "read_only": False,
+
+        "unit_11_status":
+            upstream.get("status"),
+
+        "active_mode":
+            upstream.get("active_mode"),
+
+        "direction":
+            upstream.get("direction"),
+
+        "signal_qualified":
+            upstream.get("signal_qualified") is True,
+
+        "execution_intent":
+            upstream.get("execution_intent") is True,
+
+        # Account information inherited from Unit 8.
+
+        "position_check_attempted": False,
+
+        "position_check_completed": False,
+
+        "position_endpoint_access": False,
+
+        "position_http_status": None,
+
+        "active_position_exists": bool(active),
+
+        "active_positions": active,
+
+        "initial_entry_permitted": False,
+
+        "duplicate_initial_entry_blocked": False,
+
+        # Independent management.
+
+        "management_path_permitted": True,
+
+        "tp_management_permitted": True,
+
+        "backup_management_permitted": True,
+
+        "demo_submission_attempted": False,
+
+        "demo_submission_completed": False,
+
+        "real_submission_attempted": False,
+
+        "real_submission_completed": False,
+
+        "submission_completed": False,
+
+        "authenticated_request": False,
+
+        "order_endpoint_access": False,
+
+        "exchange_write": False,
+
+        "exchange_write_unknown": False,
+
+        "replayed_submission_result": False,
+
+        "order_id": None,
+
+        "client_order_id": None,
+
+        "http_status": None,
+
+        "request_path": None,
+
+        "request_payload": None,
+
+        "weex_response": None,
+
+        "weex_error_code": None,
+
+        "weex_error_message": None,
+
+        "skip_reason": reason,
+    })
+
+    return result
+
+
+# ============================================================
+# EXECUTION ENVIRONMENT
+# ============================================================
+
+def unit_12_v5_config_check(config):
+
+    return config.get(
+        "execution_environment"
+    ) in (
+        "DEMO",
+        "LIVE",
+    )
+
+
+# ============================================================
+# DYNAMIC EXECUTION ROUTE
+# ============================================================
+
+def unit_12_v5_route(config):
+
+    environment = config.get(
+        "execution_environment"
+    )
+
+    exchange = config.get("exchange") or {}
+
+    if environment == "LIVE":
+
+        return (
+            UNIT_12_V5_BASE_URL,
+            "/capi/v3/order",
+        )
+
+    base = str(
+        exchange.get("contract_base_url")
+        or UNIT_12_V5_BASE_URL
+    ).rstrip("/")
+
+    # Preserve the working legacy demo route,
+    # unless Unit 2 selects the simulation host.
+
+    if base == "https://api-sim.weex.com":
+
+        return (
+            base,
+            "/capi/v3/order",
+        )
+
+    return (
+        UNIT_12_V5_BASE_URL,
+        UNIT_12_V5_ORDER_PATH,
+    )
+
+
+# ============================================================
+# PRESERVE UNIT 11 ORDER PAYLOAD
+# ============================================================
+
+def unit_12_v5_validate_payload(
+    config,
+    upstream,
+):
+
+    original = upstream.get(
+        "order_payload"
+    )
+
+    if not isinstance(original, dict):
+
+        raise ValueError(
+            "ORDER_PAYLOAD_MISSING"
+        )
+
+    payload = dict(original)
+
+    direction = upstream.get("direction")
+
+    expected_side = {
+        "LONG": "BUY",
+        "SHORT": "SELL",
+    }.get(direction)
+
+    symbol = upstream.get(
+        "active_order_symbol"
+    )
+
+    if (
+        not expected_side
+        or not payload.get("symbol")
+        or (
+            symbol
+            and payload["symbol"] != symbol
+        )
+        or payload.get("side") != expected_side
+        or payload.get("positionSide") != direction
+        or payload.get("type") != "MARKET"
+    ):
+
+        raise ValueError(
+            "ORDER_DATA_PENDING"
+        )
+
+    quantity = unit_12_v5_decimal(
+        payload.get("quantity"),
+        "QUANTITY",
+    )
+
+    payload["newClientOrderId"] = (
+        unit_12_v5_client_order_id(
+            payload.get("newClientOrderId"),
+            direction,
+        )
+    )
+
+    return payload, quantity
+
+
+# ============================================================
+# AUTHENTICATED WEEX REQUEST
+# REUSE UNIT 8 CREDENTIAL SELECTOR
+# ============================================================
+
+def unit_12_v5_request(
+    method,
+    path,
+    body=None,
+    config=None,
+    credentials=None,
+):
+
+    if config is None:
+
+        config = FRESH_RECONSTRUCTION_CONFIG
+
+    key, secret, phrase = (
+
+        credentials
+
+        if credentials is not None
+
+        else unit_8_credentials(config)
+    )
+
+    if not all((key, secret, phrase)):
+
+        raise ValueError(
+            "WEEX_CREDENTIALS_MISSING"
+        )
+
+    base, _ = unit_12_v5_route(config)
+
+    method = method.upper()
+
+    body_text = (
+
+        json.dumps(
+            body,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+
+        if body is not None
+
+        else ""
+    )
+
+    timestamp = str(
+        int(time.time() * 1000)
+    )
+
+    message = (
+        timestamp
+        + method
+        + path
+        + body_text
+    )
+
+    signature = base64.b64encode(
+        hmac.new(
+            secret.encode("utf-8"),
+            message.encode("utf-8"),
+            hashlib.sha256,
+        ).digest()
+    ).decode("utf-8")
+
+    request = urllib.request.Request(
+
+        base + path,
+
+        data=(
+            body_text.encode("utf-8")
+            if body is not None
+            else None
+        ),
+
+        method=method,
+
+        headers={
+
+            "ACCESS-KEY": key,
+
+            "ACCESS-SIGN": signature,
+
+            "ACCESS-TIMESTAMP": timestamp,
+
+            "ACCESS-PASSPHRASE": phrase,
+
+            "Content-Type": "application/json",
+
+            "Accept": "application/json",
+
+            "locale": "en-US",
+        },
+    )
+
+    try:
+
+        with urllib.request.urlopen(
+            request,
+            timeout=15,
+        ) as response:
+
+            status = response.getcode()
+
+            raw = response.read().decode(
+                "utf-8",
+                errors="replace",
+            )
+
+    except urllib.error.HTTPError as exc:
+
+        status = exc.code
+
+        raw = exc.read().decode(
+            "utf-8",
+            errors="replace",
+        )
+
+    try:
+
+        response_data = json.loads(raw)
+
+    except ValueError:
+
+        response_data = {
+            "error": "INVALID_RESPONSE_JSON"
+        }
+
+    return status, response_data
+
+
+# ============================================================
+# DIRECT INITIAL ENTRY EXECUTION
+# ============================================================
+
+def fresh_reconstruction_unit_12(
+    config,
+    unit_11_result,
+):
+
+    upstream = unit_11_result
+
+    environment = config.get(
+        "execution_environment"
+    )
+
+    bot_mode = str(
+
+        os.getenv("BOT_MODE")
+
+        or config.get("bot_mode")
+
+        or "PAUSE"
+
+    ).strip().upper()
+
+    result = unit_12_v5_result(
+        upstream,
+        "IDLE",
+        "NONE",
+    )
+
+    result["execution_environment"] = (
+
+        upstream.get("execution_environment")
+
+        or environment
+    )
+
+    result["bot_mode"] = bot_mode
+
+    # ========================================================
+    # RENDER LOG REPORT
+    # ========================================================
+
+    def finish(
+        status,
+        reason="NONE",
+    ):
+
+        result.update(
+            status=status,
+            skip_reason=reason,
+        )
+
+        report = {
+
+            "BOT_MODE":
+                bot_mode,
+
+            "EXECUTION ENVIRONMENT":
+                result["execution_environment"],
+
+            "ACTIVE ORDER SYMBOL":
+                result.get("active_order_symbol"),
+
+            "ENTRY MARGIN":
+                result.get("entry_margin_usdt"),
+
+            "SELECTED LEVERAGE":
+                result.get("selected_leverage"),
+
+            "QUANTITY":
+                result.get("quantity"),
+
+            "CLIENT ORDER ID":
+                result["client_order_id"],
+
+            "ORDER ID":
+                result["order_id"],
+
+            "HTTP STATUS":
+                result["http_status"],
+
+            "WEEX ERROR CODE":
+                result["weex_error_code"],
+
+            "WEEX ERROR MESSAGE":
+                result["weex_error_message"],
+
+            "DEMO SUBMISSION COMPLETED":
+                result["demo_submission_completed"],
+
+            "REAL SUBMISSION COMPLETED":
+                result["real_submission_completed"],
+
+            "MANAGEMENT INDEPENDENT":
+                True,
+
+            "STATUS":
+                status,
+
+            "SKIP REASON":
+                reason,
+        }
+
+        for key, value in report.items():
+
+            log(
+                "UNIT 12 "
+                + key
+                + " = "
+                + str(value)
+            )
+
+        return result
+
+    # ========================================================
+    # BOT_MODE CONTROLS NEW ENTRY ONLY
+    # ========================================================
+
+    if bot_mode != "RUN":
+
+        return finish(
+            "IDLE",
+            "BOT_MODE_PAUSE",
+        )
+
+    # ========================================================
+    # PRESERVE UNIT 11 DECISION
+    # ========================================================
+
+    if (
+        upstream.get("status") != "READY"
+        or not upstream.get("payload_ready")
+    ):
+
+        return finish(
+
+            upstream.get("status", "IDLE")
+
+            if upstream.get("status") != "READY"
+
+            else "IDLE",
+
+            upstream.get("skip_reason")
+
+            or "NO_ACCEPTABLE_CANDIDATE",
+        )
+
+    if (
+        not unit_12_v5_config_check(config)
+        or result["execution_environment"] != environment
+    ):
+
+        return finish(
+            "IDLE",
+            "EXECUTION_CONTEXT_PENDING",
+        )
+
+    # ========================================================
+    # ORDER PAYLOAD AND SELECTED CREDENTIALS
+    # ========================================================
+
+    try:
+
+        payload, quantity = (
+            unit_12_v5_validate_payload(
+                config,
+                upstream,
+            )
+        )
+
+        credentials = tuple(
+            unit_8_credentials(config)
+        )
+
+        if len(credentials) != 3:
+
+            raise ValueError(
+                "CREDENTIALS_INVALID"
+            )
+
+    except Exception as exc:
+
+        return finish(
+            "IDLE",
+            "ORDER_DATA_PENDING_"
+            + type(exc).__name__,
+        )
+
+    if not all(credentials):
+
+        return finish(
+            "IDLE",
+            "WEEX_CREDENTIALS_MISSING",
+        )
+
+    base, path = unit_12_v5_route(config)
+
+    client_id = payload["newClientOrderId"]
+
+    result.update({
+
+        "active_order_symbol":
+            payload["symbol"],
+
+        "quantity":
+            format(quantity, "f"),
+
+        "client_order_id":
+            client_id,
+
+        "request_path":
+            path,
+
+        "request_payload":
+            payload,
+
+        "initial_entry_permitted":
+            True,
+
+        "credential_source": (
+
+            "WEEX_DEMO"
+
+            if environment == "DEMO"
+
+            else "WEEX_LIVE"
+        ),
+    })
+
+    # ========================================================
+    # ORIGINAL EXACT CLIENT ORDER ID ATTEMPT HANDLING
+    # NO RESTRICTION ON OTHER CANDIDATES OR MANAGEMENT
+    # ========================================================
+
+    attempts = globals().setdefault(
+        "_UNIT12_V5_SUBMISSION_RESULTS",
+        {},
+    )
+
+    attempt_key = (
+        environment,
+        base,
+        payload["symbol"],
+        client_id,
+    )
+
+    pending = {
+
+        "status":
+            "ORDER_UNCERTAIN",
+
+        "skip_reason":
+            "ORDER_REQUEST_IN_PROGRESS",
+
+        "exchange_write_unknown":
+            True,
+    }
+
+    previous = attempts.setdefault(
+        attempt_key,
+        pending,
+    )
+
+    if previous is not pending:
+
+        result.update(previous)
+
+        result["demo_submission_attempted"] = False
+
+        result["real_submission_attempted"] = False
+
+        result["exchange_write"] = False
+
+        result["replayed_submission_result"] = True
+
+        return finish(
+            result["status"],
+            result["skip_reason"],
+        )
+
+    # ========================================================
+    # ACTUAL ORDER SUBMISSION
+    # ========================================================
+
+    result["demo_submission_attempted"] = (
+        environment == "DEMO"
+    )
+
+    result["real_submission_attempted"] = (
+        environment == "LIVE"
+    )
+
+    result["authenticated_request"] = True
+
+    def completed(
+        status,
+        reason,
+    ):
+
+        result.update(
+            status=status,
+            skip_reason=reason,
+        )
+
+        fields = (
+            "status",
+            "skip_reason",
+            "order_id",
+            "client_order_id",
+            "http_status",
+            "order_endpoint_access",
+            "weex_response",
+            "weex_error_code",
+            "weex_error_message",
+            "demo_submission_completed",
+            "real_submission_completed",
+            "submission_completed",
+            "exchange_write_unknown",
+        )
+
+        attempts[attempt_key] = {
+            key: result[key]
+            for key in fields
+        }
+
+        return finish(
+            status,
+            reason,
+        )
+
+    try:
+
+        http, response = unit_12_v5_request(
+            "POST",
+            path,
+            payload,
+            config,
+            credentials,
+        )
+
+    except Exception as exc:
+
+        result["exchange_write_unknown"] = True
+
+        return completed(
+            "ORDER_UNCERTAIN",
+            "ORDER_REQUEST_"
+            + type(exc).__name__,
+        )
+
+    result.update(
+
+        http_status=http,
+
+        order_endpoint_access=True,
+
+        weex_response=response,
+    )
+
+    # ========================================================
+    # EXCHANGE ERROR DETAILS
+    # ========================================================
+
+    if isinstance(response, dict):
+
+        info = response.get("data")
+
+        if not isinstance(info, dict):
+
+            info = response
+
+        result["weex_error_code"] = info.get(
+            "errorCode",
+            response.get("code"),
+        )
+
+        message = (
+
+            info.get("errorMessage")
+
+            or response.get("msg")
+
+            or response.get("message")
+
+            or response.get("error")
+        )
+
+        result["weex_error_message"] = (
+
+            str(message)[:250]
+
+            if message
+
+            else None
+        )
+
+    # ========================================================
+    # HTTP RESPONSE HANDLING
+    # ========================================================
+
+    if http >= 500 or http == 408:
+
+        result["exchange_write_unknown"] = True
+
+        return completed(
+            "ORDER_UNCERTAIN",
+            "WEEX_HTTP_" + str(http),
+        )
+
+    if not 200 <= http < 300:
+
+        return completed(
+            "ORDER_REJECTED",
+            "WEEX_HTTP_" + str(http),
+        )
+
+    if not isinstance(response, dict):
+
+        result["exchange_write_unknown"] = True
+
+        return completed(
+            "ORDER_UNCERTAIN",
+            "INVALID_ORDER_RESPONSE",
+        )
+
+    # ========================================================
+    # WEEX ORDER ACKNOWLEDGEMENT
+    # ========================================================
+
+    data = response.get("data")
+
+    if not isinstance(data, dict):
+
+        data = response
+
+    success = data.get(
+        "success",
+        response.get("success"),
+    )
+
+    code = response.get("code")
+
+    error_code = data.get(
+        "errorCode",
+        response.get("errorCode"),
+    )
+
+    if (
+        success is False
+
+        or (
+            code is not None
+            and str(code) not in (
+                "0",
+                "200",
+                "00000",
+            )
+        )
+
+        or (
+            error_code is not None
+            and str(error_code) not in (
+                "",
+                "0",
+                "00000",
+            )
+        )
+    ):
+
+        return completed(
+            "ORDER_REJECTED",
+            "WEEX_ORDER_REJECTED",
+        )
+
+    order_id = data.get("orderId")
+
+    acknowledged = (
+
+        success is True
+
+        or (
+
+            success is None
+
+            and str(code) in (
+                "0",
+                "200",
+                "00000",
+            )
+        )
+    )
+
+    if not acknowledged or not order_id:
+
+        result["exchange_write_unknown"] = True
+
+        return completed(
+            "ORDER_UNCERTAIN",
+            "ORDER_ACKNOWLEDGEMENT_PENDING",
+        )
+
+    # ========================================================
+    # SUCCESSFUL DEMO OR LIVE SUBMISSION
+    # ========================================================
+
+    result.update({
+
+        "order_id":
+            str(order_id),
+
+        "demo_submission_completed":
+            environment == "DEMO",
+
+        "real_submission_completed":
+            environment == "LIVE",
+
+        "submission_completed":
+            True,
+
+        "exchange_write":
+            True,
+    })
+
+    return completed(
+
+        "DEMO_SUBMITTED"
+
+        if environment == "DEMO"
+
+        else "LIVE_SUBMITTED",
+
+        "NONE",
+    )
+
+
+# ============================================================
+# ORIGINAL UNIT 12 HYBRID EXECUTION ADAPTER
+# ============================================================
+
+def fresh_unit_12_hybrid_execution_adapter(
+    execution_config,
+    unit_11_result,
+):
+
+    return fresh_reconstruction_unit_12(
+        execution_config,
+        unit_11_result,
+    )
+
+
+# ============================================================
+# SINGLE DIRECT EXECUTION
+# ============================================================
+
+FRESH_RECONSTRUCTION_UNIT_12_RESULT = (
+
+    fresh_unit_12_hybrid_execution_adapter(
+
+        FRESH_RECONSTRUCTION_CONFIG,
+
+        FRESH_RECONSTRUCTION_UNIT_11_RESULT,
+    )
+)
+
+FRESH_UNIT_12_VALIDATION_READY = True
+
+
+# ============================================================
+# END COMPLETE UNIT 12
+# UNIT 13 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
