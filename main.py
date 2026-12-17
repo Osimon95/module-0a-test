@@ -23036,3 +23036,858 @@ def scan_refresh_entry_pipeline(
 # PART 3 FOLLOWS
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# CONTINUOUS SCAN CONTROLLER V5
+# PART 3 OF 3
+# POSITION MANAGEMENT AND CONTINUOUS SUPERVISION
+# ============================================================
+
+
+# ============================================================
+# UNIT 13 CONFIRMED TP NOTIFICATIONS
+# ============================================================
+
+def scan_queue_unit13_notifications(unit13):
+
+    transactions = list(
+        unit13.get('tp_confirmed_transactions')
+        or []
+    )
+
+    if not transactions:
+
+        for outcome in (
+            unit13.get('position_results')
+            or [unit13]
+        ):
+
+            lots = (
+                outcome.get('virtual_position_results')
+                or [outcome]
+            )
+
+            for lot in lots:
+
+                action = lot.get('tp_action')
+
+                if isinstance(action, dict):
+
+                    transactions.append(
+                        dict(
+                            action,
+                            symbol=(
+                                lot.get('symbol')
+                                or outcome.get('symbol')
+                            ),
+                            position_side=(
+                                lot.get('position_side')
+                                or outcome.get('position_side')
+                            )
+                        )
+                    )
+
+    queued = 0
+
+    seen = set()
+
+    for record in transactions:
+
+        stage = str(
+            record.get('stage')
+            or record.get('action')
+            or ''
+        ).upper().removesuffix('-C')
+
+        if stage not in ('TP1', 'TP2'):
+            continue
+
+        order_id = (
+            record.get('exchange_order_id')
+            or record.get('order_id')
+            or record.get('orderId')
+        )
+
+        try:
+
+            filled = scan_decimal(
+                record.get('confirmed_filled')
+                or record.get('confirmed_quantity')
+                or record.get('filled_quantity')
+                or record.get('executedQty')
+                or 0
+            )
+
+        except Exception:
+            continue
+
+        if not order_id or filled <= 0:
+            continue
+
+        symbol = record.get('symbol')
+
+        side = (
+            record.get('position_side')
+            or record.get('side')
+        )
+
+        prefix = (
+            'UNIT13:'
+            if scan_scope() == 'DEMO'
+            else 'UNIT13:LIVE:'
+        )
+
+        notification_id = prefix + ':'.join(
+            map(
+                str,
+                (
+                    symbol,
+                    side,
+                    stage,
+                    order_id,
+                    scan_config_amount(filled)
+                )
+            )
+        )
+
+        if notification_id in seen:
+            continue
+
+        seen.add(notification_id)
+
+        message = (
+            f'WEEX {scan_scope()} TP EXECUTION\n'
+            f'Symbol: {symbol}\n'
+            f'Position: {side}\n'
+            f'Stage: {stage}\n'
+            f'Confirmed filled quantity: '
+            f'{scan_config_amount(filled)}\n'
+            f'Order ID: {order_id}'
+        )
+
+        try:
+
+            unit15_queue_notification(
+                notification_id,
+                message
+            )
+
+            queued += 1
+
+        except Exception as exc:
+
+            print(
+                'SCAN UNIT 13 NOTIFICATION ERROR =',
+                order_id,
+                exc,
+                flush=True
+            )
+
+    return queued
+
+
+# ============================================================
+# INDEPENDENT POSITION MANAGEMENT
+# UNITS 13, 14 AND 15
+# ============================================================
+
+def scan_manage_position(unit12_result):
+
+    global FRESH_RECONSTRUCTION_UNIT_12_RESULT
+    global FRESH_RECONSTRUCTION_UNIT_13_RESULT
+    global FRESH_RECONSTRUCTION_UNIT_14_RESULT
+    global FRESH_RECONSTRUCTION_UNIT_15_RESULT
+
+    config = FRESH_RECONSTRUCTION_CONFIG
+
+    FRESH_RECONSTRUCTION_UNIT_12_RESULT = (
+        unit12_result
+    )
+
+    # --------------------------------------------------------
+    # UNIT 13
+    # POSITION INHERITANCE
+    # INDEPENDENT VIRTUAL POSITION MANAGEMENT
+    # TP1, TP2 AND TP3
+    # --------------------------------------------------------
+
+    try:
+
+        unit13 = fresh_unit_13_hybrid_adapter(
+            config,
+            unit12_result
+        )
+
+        if not isinstance(unit13, dict):
+
+            raise RuntimeError(
+                'UNIT13_RESULT_INVALID'
+            )
+
+    except Exception as exc:
+
+        print(
+            'SCAN UNIT 13 ERROR =',
+            repr(exc),
+            flush=True
+        )
+
+        unit13 = {
+            'unit': 13,
+            'status': 'ERROR',
+            'execution_error': str(exc),
+            'position_results': [],
+            'tp_confirmed_transactions': [],
+            'exchange_write': False,
+        }
+
+    FRESH_RECONSTRUCTION_UNIT_13_RESULT = unit13
+
+    print(
+        'SCAN UNIT 13 STATUS =',
+        unit13.get('status'),
+        flush=True
+    )
+
+    # --------------------------------------------------------
+    # UNIT 14
+    # HEDGE AND RECOVERY EXECUTION
+    # H1, H2, R1, R2
+    # BACKUP B1 TO B5
+    # --------------------------------------------------------
+
+    try:
+
+        unit14 = fresh_unit_14_hybrid_adapter(
+            config,
+            unit13
+        )
+
+        if not isinstance(unit14, dict):
+
+            raise RuntimeError(
+                'UNIT14_RESULT_INVALID'
+            )
+
+    except Exception as exc:
+
+        print(
+            'SCAN UNIT 14 ERROR =',
+            repr(exc),
+            flush=True
+        )
+
+        unit14 = {
+            'unit': 14,
+            'status': 'ERROR',
+            'execution_error': str(exc),
+            'position_results': [],
+            'execution_events': [],
+            'confirmed_transactions': [],
+            'exchange_write': False,
+        }
+
+    FRESH_RECONSTRUCTION_UNIT_14_RESULT = unit14
+
+    print(
+        'SCAN UNIT 14 STATUS =',
+        unit14.get('status'),
+        flush=True
+    )
+
+    # --------------------------------------------------------
+    # CONFIRMED TP NOTIFICATIONS
+    # INDEPENDENT OF UNIT 14 EXECUTION RESULT
+    # --------------------------------------------------------
+
+    try:
+
+        print(
+            'SCAN UNIT 13 TP NOTIFICATIONS =',
+            scan_queue_unit13_notifications(unit13),
+            flush=True
+        )
+
+    except Exception as exc:
+
+        print(
+            'SCAN UNIT 13 NOTIFICATION ERROR =',
+            repr(exc),
+            flush=True
+        )
+
+    # --------------------------------------------------------
+    # UNIT 15
+    # REPORTING AND TELEGRAM HANDOVER
+    # --------------------------------------------------------
+
+    try:
+
+        unit15 = fresh_unit_15_hybrid_adapter(
+            config,
+            unit14
+        )
+
+        if not isinstance(unit15, dict):
+
+            raise RuntimeError(
+                'UNIT15_RESULT_INVALID'
+            )
+
+    except Exception as exc:
+
+        print(
+            'SCAN UNIT 15 HANDOVER ERROR =',
+            repr(exc),
+            flush=True
+        )
+
+        unit15 = {
+            'unit': 15,
+            'status': 'HANDOVER_ERROR',
+            'errors': [str(exc)],
+            'exchange_write': False,
+        }
+
+    FRESH_RECONSTRUCTION_UNIT_15_RESULT = unit15
+
+    print(
+        'SCAN UNIT 15 STATUS =',
+        unit15.get('status'),
+        'ERRORS =',
+        unit15.get('errors', []),
+        flush=True
+    )
+
+    return unit13, unit14
+
+
+# ============================================================
+# INDEPENDENT MARKET AND DYNAMIC ATR REFRESH
+# ============================================================
+
+def scan_management_market_refresh():
+
+    config = FRESH_RECONSTRUCTION_CONFIG
+
+    try:
+
+        scan_refresh_market_analysis(
+            config
+        )
+
+        print(
+            'SCAN MANAGEMENT ATR REFRESH = PASS',
+            flush=True
+        )
+
+        return True
+
+    except Exception as exc:
+
+        active = str(
+            config['exchange']['market_symbol']
+        ).upper()
+
+        print(
+            'SCAN MANAGEMENT ATR REFRESH ERROR =',
+            repr(exc),
+            'LAST ATR SYMBOL =',
+            SCAN_LAST_ATR_SYMBOL,
+            'ACTIVE SYMBOL =',
+            active,
+            flush=True
+        )
+
+        # Same-symbol management may retain its last
+        # actual market data following a refresh error.
+        # Do not reuse another symbol's ATR.
+
+        if SCAN_LAST_ATR_SYMBOL != active:
+
+            snapshot = globals().get(
+                'FRESH_RECONSTRUCTION_ANALYSIS_SNAPSHOT',
+                {}
+            )
+
+            if isinstance(snapshot, dict):
+
+                globals()[
+                    'FRESH_RECONSTRUCTION_ANALYSIS_SNAPSHOT'
+                ] = {
+                    key: value
+                    for key, value in snapshot.items()
+                    if key != 'atr14'
+                }
+
+        return False
+
+
+# ============================================================
+# INDEPENDENT REPORTING STATUS
+# ============================================================
+
+def scan_reporting_status():
+
+    result = globals().get(
+        'FRESH_RECONSTRUCTION_UNIT_15_RESULT',
+        {}
+    )
+
+    return (
+        isinstance(result, dict)
+        and not scan_result_has_error(result)
+        and not result.get('errors')
+    )
+
+
+# ============================================================
+# MANUAL DEMO CONTROLLER HANDOVER
+# ============================================================
+
+def scan_manual_position_control():
+
+    control_mode = _scan_os.getenv(
+        'DEMO_POSITION_CONTROL',
+        'OFF'
+    ).strip().upper()
+
+    if control_mode == 'OFF':
+
+        return {
+            'active': False,
+            'status': 'OFF',
+        }
+
+    try:
+
+        result = dpc_process()
+
+        print(
+            'SCAN DEMO CONTROL STATUS =',
+            result,
+            flush=True
+        )
+
+        return {
+            'active': True,
+            'status': 'MANUAL_CONTROL',
+            'result': result,
+        }
+
+    except Exception as exc:
+
+        print(
+            'SCAN DEMO CONTROL ERROR =',
+            repr(exc),
+            flush=True
+        )
+
+        return {
+            'active': True,
+            'status': 'MANUAL_CONTROL_ERROR',
+            'error': str(exc),
+        }
+
+
+# ============================================================
+# COMPLETE SINGLE SCAN EXECUTION
+# ============================================================
+
+def scan_one_cycle():
+
+    global SCAN_NUMBER
+    global SCAN_LAST_STATUS
+    global SCAN_LAST_MANAGEMENT_SUCCESS
+
+    if not SCAN_LOCK.acquire(blocking=False):
+
+        print(
+            'SCAN ALREADY RUNNING',
+            flush=True
+        )
+
+        return
+
+    SCAN_NUMBER += 1
+
+    SCAN_LAST_STATUS = 'RUNNING'
+
+    started = _scan_time.time()
+
+    entry_ok = False
+
+    management_ok = False
+
+    reporting_ok = False
+
+    manual = {
+        'active': False,
+        'status': 'OFF',
+    }
+
+    try:
+
+        submission = scan_idle_unit12_result(
+            'ENTRY_NOT_ATTEMPTED'
+        )
+
+        print(
+            '=' * 80,
+            flush=True
+        )
+
+        print(
+            'CONTINUOUS SCAN NUMBER =',
+            SCAN_NUMBER,
+            'TIME WAT =',
+            _SCAN_DT.now(SCAN_TZ).isoformat(),
+            'BOT_MODE =',
+            _scan_os.getenv('BOT_MODE', 'PAUSE'),
+            flush=True
+        )
+
+        # ----------------------------------------------------
+        # MANUAL DEMO CONTROLLER
+        # ----------------------------------------------------
+
+        # Manual entry priority does not suspend TP,
+        # hedge, recovery, backup or reporting execution.
+
+        manual = scan_manual_position_control()
+
+        # ----------------------------------------------------
+        # AUTOMATIC ENTRY PIPELINE
+        # UNITS 3 TO 12
+        # ----------------------------------------------------
+
+        try:
+
+            submission = scan_refresh_entry_pipeline(
+                allow_submission=not manual['active']
+            )
+
+            entry_ok = not scan_result_has_error(
+                submission
+            )
+
+            print(
+                'SCAN UNIT 12 STATUS =',
+                submission.get('status'),
+                'REASON =',
+                submission.get('skip_reason'),
+                flush=True
+            )
+
+        except Exception as exc:
+
+            submission = scan_error_unit12_result(
+                str(exc)
+            )
+
+            print(
+                'SCAN ENTRY PIPELINE ERROR =',
+                repr(exc),
+                flush=True
+            )
+
+        # ----------------------------------------------------
+        # REFRESH DYNAMIC ATR FOR EXISTING POSITIONS
+        # ----------------------------------------------------
+
+        try:
+
+            active = str(
+                FRESH_RECONSTRUCTION_CONFIG[
+                    'exchange'
+                ]['market_symbol']
+            ).upper()
+
+            if (
+                SCAN_LAST_ATR_SYMBOL != active
+                or SCAN_LAST_ATR_TIME is None
+                or SCAN_LAST_ATR_TIME < started
+            ):
+
+                scan_management_market_refresh()
+
+        except Exception as exc:
+
+            print(
+                'SCAN MANAGEMENT REFRESH ERROR =',
+                repr(exc),
+                flush=True
+            )
+
+        # ----------------------------------------------------
+        # EXISTING POSITION MANAGEMENT
+        # INDEPENDENT OF NEW ENTRY RESULT
+        # INDEPENDENT OF BOT_MODE
+        # ----------------------------------------------------
+
+        try:
+
+            unit13, unit14 = scan_manage_position(
+                submission
+            )
+
+            management_ok = not (
+                scan_result_has_error(unit13)
+                or scan_result_has_error(unit14)
+            )
+
+            if management_ok:
+
+                SCAN_LAST_MANAGEMENT_SUCCESS = (
+                    _scan_time.time()
+                )
+
+        except Exception as exc:
+
+            print(
+                'SCAN POSITION MANAGEMENT ERROR =',
+                repr(exc),
+                flush=True
+            )
+
+        # ----------------------------------------------------
+        # REPORTING STATUS
+        # ----------------------------------------------------
+
+        reporting_ok = scan_reporting_status()
+
+        # ----------------------------------------------------
+        # FINAL SCAN RESULT
+        # STATUS REPORTING ONLY
+        # ----------------------------------------------------
+
+        if entry_ok and management_ok:
+
+            SCAN_LAST_STATUS = (
+                'PASS'
+                if reporting_ok
+                else 'PASS_REPORTING_ERROR'
+            )
+
+        elif management_ok:
+
+            SCAN_LAST_STATUS = (
+                'MANAGEMENT_ONLY'
+                if reporting_ok
+                else 'MANAGEMENT_ONLY_REPORTING_ERROR'
+            )
+
+        elif entry_ok:
+
+            SCAN_LAST_STATUS = (
+                'POSITION_MANAGEMENT_ERROR'
+            )
+
+        else:
+
+            SCAN_LAST_STATUS = (
+                'ENTRY_AND_MANAGEMENT_ERROR'
+            )
+
+    except Exception as exc:
+
+        SCAN_LAST_STATUS = 'SCAN_EXECUTION_ERROR'
+
+        print(
+            'SCAN EXECUTION ERROR =',
+            repr(exc),
+            flush=True
+        )
+
+    finally:
+
+        try:
+
+            scan_flush_configuration_notifications()
+
+        finally:
+
+            SCAN_LOCK.release()
+
+        print(
+            'SCAN MANUAL STATUS =',
+            manual['status'],
+            'SCAN ENTRY PIPELINE SUCCESS =',
+            entry_ok,
+            'SCAN MANAGEMENT SUCCESS =',
+            management_ok,
+            'SCAN REPORTING SUCCESS =',
+            reporting_ok,
+            flush=True
+        )
+
+        print(
+            'SCAN FINAL STATUS =',
+            SCAN_LAST_STATUS,
+            'SCAN EXCHANGE ENVIRONMENT =',
+            scan_scope(),
+            flush=True
+        )
+
+        print(
+            'SCAN CONTINUES = TRUE',
+            flush=True
+        )
+
+    return {
+        'status': SCAN_LAST_STATUS,
+        'entry_success': entry_ok,
+        'management_success': management_ok,
+        'reporting_success': reporting_ok,
+        'manual_status': manual['status'],
+    }
+
+
+# ============================================================
+# OPTIONAL SCAN DIAGNOSTICS
+# NOT AUTOMATICALLY EXECUTED
+# NO STARTUP DEPENDENCY
+# ============================================================
+
+def scan_validation_v3():
+
+    tests = {
+
+        'NEGATIVE_PRECISION': (
+            scan_precision_step(-1, 'TEST')
+            == Decimal('10')
+        ),
+
+        'ZERO_PRECISION': (
+            scan_precision_step(0, 'TEST')
+            == Decimal('1')
+        ),
+
+        'POSITIVE_PRECISION': (
+            scan_precision_step(3, 'TEST')
+            == Decimal('0.001')
+        ),
+
+        'FRACTIONAL_QUANTITY': (
+            scan_floor('6.5', '0.5')
+            == Decimal('6.5')
+        ),
+
+        'TP_CONFIGURATION': (
+            scan_parse_tp_roi('TP1:20,TP2:40')
+            == {
+                'TP1': Decimal(20),
+                'TP2': Decimal(40),
+            }
+        ),
+
+        'IDLE_NOT_ERROR': (
+            not scan_result_has_error(
+                scan_idle_unit12_result('TEST')
+            )
+        ),
+
+        'ERROR_DETECTION': (
+            scan_result_has_error(
+                scan_error_unit12_result('TEST')
+            )
+        ),
+    }
+
+    for name, passed in tests.items():
+
+        print(
+            'SCAN TEST:',
+            name,
+            '=',
+            'PASS' if passed else 'FAIL',
+            flush=True
+        )
+
+    return all(tests.values())
+
+
+# ============================================================
+# CONTINUOUS SCAN SUPERVISOR
+# ============================================================
+
+def scan_forever():
+
+    global SCAN_INTERVAL_SECONDS
+
+    print(
+        'CONTINUOUS SCAN CONTROLLER V5 STARTED',
+        flush=True
+    )
+
+    print(
+        'SCAN MANAGEMENT INDEPENDENT OF '
+        'BOT_MODE AND MANUAL ENTRY MODE',
+        flush=True
+    )
+
+    try:
+
+        scan_restore_accepted_configuration(
+            FRESH_RECONSTRUCTION_CONFIG
+        )
+
+    except Exception as exc:
+
+        print(
+            'SCAN CONFIGURATION RESTORE ERROR =',
+            repr(exc),
+            flush=True
+        )
+
+    scan_flush_configuration_notifications()
+
+    while True:
+
+        started = _scan_time.monotonic()
+
+        try:
+
+            scan_one_cycle()
+
+        except Exception as exc:
+
+            print(
+                'SCAN SUPERVISOR ERROR =',
+                repr(exc),
+                flush=True
+            )
+
+        # ----------------------------------------------------
+        # CURRENT RENDER SCAN INTERVAL
+        # ----------------------------------------------------
+
+        SCAN_INTERVAL_SECONDS = scan_interval()
+
+        elapsed = (
+            _scan_time.monotonic() - started
+        )
+
+        sleep_for = max(
+            0.1,
+            SCAN_INTERVAL_SECONDS - elapsed
+        )
+
+        print(
+            'SCAN ELAPSED SECONDS =',
+            round(elapsed, 2),
+            'NEXT SLEEP SECONDS =',
+            round(sleep_for, 2),
+            flush=True
+        )
+
+        _scan_time.sleep(sleep_for)
+
+
+# ============================================================
+# END COMPLETE CONTINUOUS SCAN CONTROLLER V5
+# MANUAL DEMO CONTROLLER FOLLOWS
+# NO SCAN STARTUP CALL HERE
+# ZERO INDENTATION
+# ============================================================
