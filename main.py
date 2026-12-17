@@ -860,3 +860,236 @@ log("WEEX BOT - UNIT 2 CONFIGURATION READY")
 # END COMPLETE UNIT 2
 # UNIT 3 TO FOLLOW
 # ============================================================
+
+
+# ============================================================
+# WEEX BOT - COMPLETE UNIT 3
+# LEAN RECONSTRUCTION - 37278 MODEL BASELINE
+# UNIVERSAL MARKET PRICE DATA
+# CHECKLIST: F31, F37, F45, F74
+# ============================================================
+
+import json
+import math
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+# ============================================================
+# MARKET PAYLOAD NORMALIZATION
+# ============================================================
+
+def unit_3_validate_mark_payload(
+    payload,
+    expected_symbol,
+    received_time_ms,
+    max_age_ms=120000,
+    future_tolerance_ms=15000
+):
+
+    if not isinstance(payload, dict):
+        raise RuntimeError(
+            "UNIT 3 INVALID MARKET RESPONSE"
+        )
+
+    if isinstance(payload.get("data"), dict):
+        payload = payload["data"]
+
+    symbol = str(
+        payload.get("symbol", expected_symbol)
+    ).strip().upper()
+
+    if symbol != expected_symbol.upper():
+        raise RuntimeError(
+            "UNIT 3 RESPONSE SYMBOL MISMATCH"
+        )
+
+    price = float(payload["price"])
+
+    if not math.isfinite(price) or price <= 0:
+        raise RuntimeError(
+            "UNIT 3 INVALID MARKET PRICE"
+        )
+
+    timestamp = payload.get(
+        "time",
+        payload.get("timestamp")
+    )
+
+    exchange_time_ms = None
+    market_age_ms = None
+
+    if timestamp is not None:
+        try:
+            exchange_time_ms = int(timestamp)
+
+            if 0 < exchange_time_ms < 100000000000:
+                exchange_time_ms *= 1000
+
+            if exchange_time_ms > 0:
+                market_age_ms = (
+                    int(received_time_ms)
+                    - exchange_time_ms
+                )
+            else:
+                exchange_time_ms = None
+
+        except (TypeError, ValueError, OverflowError):
+            exchange_time_ms = None
+
+    return {
+        "price": price,
+        "exchange_time_ms": exchange_time_ms,
+        "market_age_ms": market_age_ms,
+    }
+
+
+# ============================================================
+# UNIVERSAL WEEX MARKET PRICE RETRIEVAL
+# ============================================================
+
+def fresh_reconstruction_unit_3():
+
+    config = FRESH_RECONSTRUCTION_CONFIG
+
+    exchange = config["exchange"]
+
+    base_url = exchange.get(
+        "contract_base_url",
+        "https://api-contract.weex.com"
+    ).rstrip("/")
+
+    market_symbol = str(
+        exchange["market_symbol"]
+    ).strip().upper()
+
+    price_type = "MARK"
+
+    query = urllib.parse.urlencode({
+        "symbol": market_symbol,
+        "priceType": price_type,
+    })
+
+    request_url = (
+        base_url
+        + "/capi/v3/market/symbolPrice?"
+        + query
+    )
+
+    request = urllib.request.Request(
+        request_url,
+        method="GET",
+        headers={
+            "Accept": "application/json",
+            "User-Agent": "WEEX-Hybrid-Market-Data",
+        }
+    )
+
+    request_start = time.monotonic()
+
+    with urllib.request.urlopen(
+        request,
+        timeout=15
+    ) as response:
+
+        http_status = response.getcode()
+
+        payload = json.loads(
+            response.read().decode("utf-8")
+        )
+
+    received_time_ms = int(
+        time.time() * 1000
+    )
+
+    latency_ms = round(
+        (time.monotonic() - request_start) * 1000,
+        2
+    )
+
+    normalized = unit_3_validate_mark_payload(
+        payload=payload,
+        expected_symbol=market_symbol,
+        received_time_ms=received_time_ms
+    )
+
+    market_snapshot = {
+        "exchange": "WEEX",
+        "api_version": "V3",
+        "symbol": market_symbol,
+        "price": normalized["price"],
+        "price_type": price_type,
+
+        "exchange_time_ms":
+            normalized["exchange_time_ms"],
+
+        "source": "WEEX_V3_PUBLIC_MARK_PRICE",
+        "read_only": True,
+
+        "market_age_ms":
+            normalized["market_age_ms"],
+
+        "received_time_ms": received_time_ms,
+        "request_latency_ms": latency_ms,
+        "http_status": http_status,
+
+        "execution_environment": config.get(
+            "execution_environment"
+        ),
+
+        "active_order_symbol": exchange.get(
+            "active_order_symbol",
+            market_symbol
+        ),
+    }
+
+    # --------------------------------------------------------
+    # COMPACT MARKET REPORT
+    # --------------------------------------------------------
+
+    report = {
+        "MARKET SYMBOL": market_symbol,
+
+        "ORDER SYMBOL":
+            market_snapshot["active_order_symbol"],
+
+        "EXECUTION ENVIRONMENT":
+            market_snapshot["execution_environment"],
+
+        "MARK PRICE": market_snapshot["price"],
+
+        "EXCHANGE TIMESTAMP":
+            market_snapshot["exchange_time_ms"],
+
+        "MARKET AGE MS":
+            market_snapshot["market_age_ms"],
+
+        "REQUEST LATENCY MS": latency_ms,
+
+        "HTTP STATUS": http_status,
+        "STATUS": "READY",
+    }
+
+    for name, value in report.items():
+        log("UNIT 3 " + name + " = " + str(value))
+
+    return market_snapshot
+
+
+# ============================================================
+# ORIGINAL HANDOVER INTERFACE
+# ============================================================
+
+FRESH_UNIT_3_OPTIMIZATION_READY = True
+
+FRESH_RECONSTRUCTION_MARKET_SNAPSHOT = (
+    fresh_reconstruction_unit_3()
+)
+
+
+# ============================================================
+# END COMPLETE UNIT 3
+# UNIT 4 TO FOLLOW
+# ============================================================
