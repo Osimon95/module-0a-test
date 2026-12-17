@@ -10586,6 +10586,112 @@ def unit_13_initialize_database():
 # END RESTORED UNIT 13 DEFINITIONS
 # ============================================================
 
+# ============================================================
+# RESTORE ORIGINAL UNIT 13 NET ROI TARGET CALCULATION
+# ============================================================
+
+def unit_13_v4_targets(
+    entry,
+    leverage,
+    side,
+    price_step,
+    tp1_floor,
+    tp2_floor,
+    taker_fee,
+):
+
+    from decimal import Decimal, ROUND_UP, ROUND_DOWN
+
+    D = lambda value: Decimal(str(value))
+
+    entry = D(entry)
+    leverage = D(leverage)
+    price_step = D(price_step)
+
+    tp1_floor = D(tp1_floor)
+    tp2_floor = D(tp2_floor)
+    taker_fee = D(taker_fee)
+
+    side = str(side).upper()
+
+    fee_roi = (
+        D(2)
+        * taker_fee
+        * leverage
+    )
+
+    move1 = (
+        tp1_floor + fee_roi
+    ) / leverage
+
+    move2 = (
+        tp2_floor + fee_roi
+    ) / leverage
+
+    # LONG TP TARGETS
+
+    if side == "LONG":
+
+        raw1 = entry * (
+            D(1) + move1 / D(100)
+        )
+
+        raw2 = entry * (
+            D(1) + move2 / D(100)
+        )
+
+        target1 = (
+            raw1 / price_step
+        ).to_integral_value(
+            rounding=ROUND_UP
+        ) * price_step
+
+        target2 = (
+            raw2 / price_step
+        ).to_integral_value(
+            rounding=ROUND_UP
+        ) * price_step
+
+        if target2 <= target1:
+
+            target2 = target1 + price_step
+
+    # SHORT TP TARGETS
+
+    else:
+
+        raw1 = entry * (
+            D(1) - move1 / D(100)
+        )
+
+        raw2 = entry * (
+            D(1) - move2 / D(100)
+        )
+
+        target1 = (
+            raw1 / price_step
+        ).to_integral_value(
+            rounding=ROUND_DOWN
+        ) * price_step
+
+        target2 = (
+            raw2 / price_step
+        ).to_integral_value(
+            rounding=ROUND_DOWN
+        ) * price_step
+
+        if target2 >= target1:
+
+            target2 = target1 - price_step
+
+    return target1, target2
+
+
+# ============================================================
+# END RESTORED UNIT 13 TP TARGET CALCULATION
+# ============================================================
+
+
 def fresh_reconstruction_unit_13(
     config,
     unit_12_result,
