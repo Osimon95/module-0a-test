@@ -9472,3 +9472,1430 @@ FRESH_UNIT_12_VALIDATION_READY = True
 # UNIT 13 FOLLOWS
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# COMPLETE UNIT 13 - PART 3 OF 3
+# DIRECT TP1/TP2 AND INDEPENDENT TP3 HANDOVER
+# ============================================================
+
+def unit_13_v4_base_result(
+    unit_12_result,
+    status,
+    reason,
+):
+
+    upstream = unit_12_result or {}
+
+    result = dict(upstream)
+
+    result.update({
+
+        "unit": 13,
+
+        "version": UNIT13_V9_VERSION,
+
+        "status": status,
+
+        "reason": reason,
+
+        "skip_reason": reason,
+
+        "read_only": False,
+
+        "unit_12_status":
+            upstream.get("status"),
+
+        "unit_12_order_id":
+            upstream.get("order_id"),
+
+        "active_position_exists": False,
+
+        "position_exists": False,
+
+        "active_position_count": 0,
+
+        "position_results": [],
+
+        "virtual_position_results": [],
+
+        "tp3_positions": [],
+
+        "tp_management_required": False,
+
+        "tp_execution_attempted": False,
+
+        "tp_execution_completed": False,
+
+        "tp_execution_results": [],
+
+        "tp1_completed": False,
+
+        "tp2_completed": False,
+
+        "tp3_armed": False,
+
+        "tp1_pending": False,
+
+        "tp2_pending": False,
+
+        "tp_history_unresolved": False,
+
+        "tp_legacy_closures_unattributed": False,
+
+        "tp1_verified_filled_quantity": "0",
+
+        "tp2_verified_filled_quantity": "0",
+
+        "tp_action": "NONE",
+
+        "demo_order_executed": False,
+
+        "sl_execution_attempted": False,
+
+        "backup_execution_attempted": False,
+
+        "real_submission_attempted": False,
+
+        "exchange_write": False,
+
+        "position_management_independent_of_bot_mode":
+            True,
+    })
+
+    return result
+
+
+# ============================================================
+# INDEPENDENT POSITION MANAGEMENT
+# ============================================================
+
+def unit_13_manage_position(
+    config,
+    unit_12_result,
+    position,
+    mark,
+    history=None,
+    close_addressable=True,
+):
+
+    D = unit_13_v4_D
+
+    history = (
+
+        history
+
+        if history is not None
+
+        else unit_13_v4_history(
+            position["symbol"]
+        )
+    )
+
+    symbol = position["symbol"]
+
+    side = unit_13_side(position)
+
+    identity = unit_13_inherited_position_identity(
+
+        unit_12_result,
+
+        position,
+
+        history,
+    )
+
+    parent = identity["cycle_id"]
+
+    actual_size = unit_13_size(position)
+
+    actual_entry = unit_13_position_entry(
+        position
+    )
+
+    leverage = D(position["leverage"])
+
+    unit_13_register_inherited(
+
+        position,
+
+        identity,
+
+        history,
+    )
+
+    lots = unit_13_virtual_lots(
+
+        parent,
+
+        symbol,
+
+        side,
+    )
+
+    e0 = next(
+
+        (
+            lot for lot in lots
+
+            if lot["entry_stage"] == "E0"
+        ),
+
+        {},
+    )
+
+    saved = e0.get(
+        "opening_order_ids", []
+    )
+
+    if not identity["order_id"] and len(saved) == 1:
+
+        identity["order_id"] = saved[0]
+
+    contexts = []
+
+    pending_total = D(0)
+
+    for lot in lots:
+
+        rec = unit_13_reconcile_cycle(
+
+            symbol,
+
+            side,
+
+            lot["ledger_cycle_id"],
+
+            history,
+        )
+
+        adjustments = unit_13_virtual_adjustments(
+            lot["virtual_id"]
+        )
+
+        remaining = unit_13_adjusted_remaining(
+
+            lot,
+
+            rec,
+
+            adjustments,
+        )
+
+        pending = sum(
+
+            rec["unresolved_quantity"].values(),
+
+            D(0),
+        )
+
+        pending_total += pending
+
+        contexts.append((
+
+            lot,
+
+            rec,
+
+            adjustments,
+
+            remaining,
+
+            pending,
+        ))
+
+    capacity = {
+
+        "remaining": (
+
+            max(
+                D(0),
+                actual_size - pending_total,
+            )
+
+            if close_addressable
+
+            else D(0)
+        )
+    }
+
+    virtual_results = []
+
+    executions = []
+
+    stages = []
+
+    # ========================================================
+    # E0 / B1 / B2 / B3 / B4 / B5
+    # INDEPENDENT TP EXECUTION
+    # ========================================================
+
+    for (
+        lot,
+        rec,
+        adjustments,
+        remaining,
+        pending,
+    ) in contexts:
+
+        d = unit_13_position_details(
+            config,
+            position,
+            lot,
+        )
+
+        d.update(
+
+            scan_capacity=capacity,
+
+            lot_capacity=max(
+                D(0),
+                remaining - pending,
+            ),
+        )
+
+        outcomes = []
+
+        for stage in ("TP1", "TP2"):
+
+            try:
+
+                outcome = unit_13_execute_stage(
+
+                    d,
+
+                    stage,
+
+                    mark,
+
+                    rec,
+                )
+
+                if outcome.get("execution"):
+
+                    outcome["execution"].update(
+
+                        virtual_id=
+                            lot["virtual_id"],
+
+                        entry_stage=
+                            lot["entry_stage"],
+
+                        parent_cycle_id=
+                            parent,
+                    )
+
+                    executions.append(
+                        outcome["execution"]
+                    )
+
+                    rec = unit_13_reconcile_cycle(
+
+                        symbol,
+
+                        side,
+
+                        lot["ledger_cycle_id"],
+
+                        [],
+                    )
+
+            except Exception as exc:
+
+                outcome = {
+
+                    "stage":
+                        stage,
+
+                    "status":
+                        "EXECUTION_ERROR",
+
+                    "error":
+                        str(exc),
+
+                    "attempted":
+                        False,
+                }
+
+            outcome["virtual_id"] = (
+                lot["virtual_id"]
+            )
+
+            outcome["entry_stage"] = (
+                lot["entry_stage"]
+            )
+
+            outcomes.append(outcome)
+
+        stages.extend(outcomes)
+
+        # ====================================================
+        # ACTUAL INDEPENDENT REMAINING QUANTITY
+        # ====================================================
+
+        remaining = unit_13_adjusted_remaining(
+
+            lot,
+
+            rec,
+
+            adjustments,
+        )
+
+        f1 = rec["filled"]["TP1"]
+
+        f2 = rec["filled"]["TP2"]
+
+        done1 = unit_13_stage_completed(
+            d["q1"],
+            f1,
+        )
+
+        done2 = unit_13_stage_completed(
+            d["q2"],
+            f2,
+        )
+
+        # ====================================================
+        # INDEPENDENT TP3 HANDOVER
+        # ====================================================
+
+        tp3_remaining = max(
+
+            D(0),
+
+            min(
+
+                remaining,
+
+                d["q3"]
+
+                - rec["filled"]["TP3"]
+
+                - adjustments.get(
+                    "TP3", D(0)
+                ),
+            ),
+        )
+
+        armed = bool(
+
+            close_addressable
+
+            and (
+                done1 or d["q1"] == 0
+            )
+
+            and (
+                done2 or d["q2"] == 0
+            )
+
+            and tp3_remaining >= d["minimum"]
+
+            and tp3_remaining > 0
+        )
+
+        v = {
+
+            "symbol":
+                symbol,
+
+            "position_side":
+                side,
+
+            "cycle_id":
+                lot["ledger_cycle_id"],
+
+            "parent_cycle_id":
+                parent,
+
+            "virtual_id":
+                lot["virtual_id"],
+
+            "entry_stage":
+                lot["entry_stage"],
+
+            "opening_order_ids":
+                lot["opening_order_ids"],
+
+            "opening_order_id": (
+
+                lot["opening_order_ids"][0]
+
+                if len(lot["opening_order_ids"]) == 1
+
+                else None
+            ),
+
+            "opening_source":
+                lot["source"],
+
+            "opening_quantity":
+                float(lot["opening_quantity"]),
+
+            "close_addressable":
+                close_addressable,
+
+            "position_size":
+                float(remaining),
+
+            "remaining_quantity":
+                float(remaining),
+
+            "average_entry_price":
+                float(d["entry"]),
+
+            "position_entry_price":
+                float(d["entry"]),
+
+            "position_leverage":
+                float(leverage),
+
+            "mark_price":
+                float(mark),
+
+            "position_mark_price":
+                float(mark),
+
+            "tp_target_allocation": [
+
+                float(d[k])
+
+                for k in (
+                    "pct1",
+                    "pct2",
+                    "pct3",
+                )
+            ],
+
+            "tp1_quantity":
+                float(d["q1"]),
+
+            "tp2_quantity":
+                float(d["q2"]),
+
+            "tp3_planned_quantity":
+                float(d["q3"]),
+
+            "tp3_quantity": (
+
+                float(tp3_remaining)
+
+                if armed
+
+                else 0.0
+            ),
+
+            "tp1_target_price":
+                float(d["t1"]),
+
+            "tp2_target_price":
+                float(d["t2"]),
+
+            "tp1_net_roi_floor_percent":
+                float(d["tp1_floor"]),
+
+            "tp2_net_roi_floor_percent":
+                float(d["tp2_floor"]),
+
+            "tp1_verified_filled_quantity":
+                unit_13_amount(f1),
+
+            "tp2_verified_filled_quantity":
+                unit_13_amount(f2),
+
+            "tp1_completed":
+                done1,
+
+            "tp2_completed":
+                done2,
+
+            "tp3_armed":
+                armed,
+
+            "tp1_target_reached":
+                unit_13_target_reached(
+                    side,
+                    mark,
+                    d["t1"],
+                ),
+
+            "tp2_target_reached":
+                unit_13_target_reached(
+                    side,
+                    mark,
+                    d["t2"],
+                ),
+
+            "tp1_pending":
+                rec["pending"]["TP1"],
+
+            "tp2_pending":
+                rec["pending"]["TP2"],
+
+            "tp_history_error":
+                rec["history_error"],
+
+            "tp1_unresolved_quantity":
+                unit_13_amount(
+                    rec["unresolved_quantity"]["TP1"]
+                ),
+
+            "tp2_unresolved_quantity":
+                unit_13_amount(
+                    rec["unresolved_quantity"]["TP2"]
+                ),
+
+            "tp3_trailing_percent":
+                float(d["trail_ref"]),
+
+            "tp3_trailing_reference_percent":
+                float(d["trail_ref"]),
+
+            "tp3_trailing_min_percent":
+                float(d["trail_min"]),
+
+            "tp3_trailing_max_percent":
+                float(d["trail_max"]),
+
+            "tp3_trailing_dynamic":
+                True,
+
+            "tp_stage_results":
+                outcomes,
+        }
+
+        virtual_results.append(v)
+
+        for key in (
+
+            "virtual_id",
+
+            "entry_stage",
+
+            "opening_order_id",
+
+            "opening_quantity",
+
+            "position_entry_price",
+
+            "position_size",
+
+            "tp1_quantity",
+
+            "tp2_quantity",
+
+            "tp3_quantity",
+
+            "tp1_verified_filled_quantity",
+
+            "tp2_verified_filled_quantity",
+
+            "tp3_armed",
+        ):
+
+            log(
+
+                "UNIT 13 "
+
+                + side
+
+                + " "
+
+                + lot["entry_stage"]
+
+                + " "
+
+                + key.upper()
+
+                + " = "
+
+                + str(v[key])
+            )
+
+    # ========================================================
+    # REFRESH ACTUAL POSITION AFTER EXECUTION
+    # ========================================================
+
+    if executions:
+
+        try:
+
+            current = unit_13_current_position(
+                side,
+                symbol,
+                parent,
+            )
+
+            actual_size = (
+
+                unit_13_size(current)
+
+                if current is not None
+
+                else D(0)
+            )
+
+            if current is not None:
+
+                actual_entry = (
+                    unit_13_position_entry(current)
+                )
+
+                leverage = D(
+                    current["leverage"]
+                )
+
+        except Exception as exc:
+
+            log(
+                "UNIT 13 POSITION REFRESH ERROR = "
+                + str(exc)
+            )
+
+    for v in virtual_results:
+
+        v["exchange_position_size"] = (
+            float(actual_size)
+        )
+
+        if actual_size <= 0:
+
+            v["tp3_armed"] = False
+
+            v["tp3_quantity"] = 0.0
+
+        else:
+
+            v["tp3_quantity"] = min(
+
+                v["tp3_quantity"],
+
+                float(actual_size),
+            )
+
+    # ========================================================
+    # ORIGINAL EO AND SEPARATE BACKUP HANDOVER
+    # ========================================================
+
+    primary = next(
+
+        (
+            v for v in virtual_results
+
+            if v["entry_stage"] == "E0"
+        ),
+
+        {},
+    )
+
+    armed_lots = [
+
+        v for v in virtual_results
+
+        if v["tp3_armed"]
+    ]
+
+    transactions = (
+        unit_13_parent_confirmed_transactions(
+
+            symbol,
+
+            side,
+
+            parent,
+        )
+    )
+
+    total_close = sum(
+
+        (
+            D(r["confirmed_quantity"])
+
+            for r in transactions
+        ),
+
+        D(0),
+    )
+
+    virtual_remaining = sum(
+
+        (
+            D(v["remaining_quantity"])
+
+            for v in virtual_results
+        ),
+
+        D(0),
+    )
+
+    pnl, roi = unit_13_position_profit(
+
+        side,
+
+        actual_size,
+
+        actual_entry,
+
+        mark,
+
+        leverage,
+
+        config["market_precision"].get(
+            "contract_multiplier", 1
+        ),
+    )
+
+    # ========================================================
+    # POSITION EXECUTION STATUS
+    # ========================================================
+
+    status = "MONITORING"
+
+    reason = "DYNAMIC_TP_TARGET_NOT_REACHED"
+
+    if executions:
+
+        status = (
+
+            executions[-1]["stage"]
+
+            + "_"
+
+            + executions[-1]["status"]
+        )
+
+        reason = "EXCHANGE_EXECUTION_RESPONSE"
+
+    if armed_lots:
+
+        status = "TP3_ARMED"
+
+        reason = "DYNAMIC_TP3_RUNTIME_REQUIRED"
+
+    if not close_addressable:
+
+        status = "MONITORING"
+
+        reason = (
+            "SEPARATED_POSITION_CLOSE_ADDRESS_UNAVAILABLE"
+        )
+
+    if actual_size <= 0:
+
+        status = "POSITION_CLOSED"
+
+        reason = "NO_REMAINING_CYCLE_POSITION"
+
+    result = unit_13_v4_base_result(
+
+        unit_12_result,
+
+        status,
+
+        reason,
+    )
+
+    result.update(primary)
+
+    any_write = any(
+
+        e["exchange_write"]
+
+        for e in executions
+    )
+
+    any_fill = any(
+
+        D(e["filled_quantity"]) > 0
+
+        for e in executions
+    )
+
+    # ========================================================
+    # COMPLETE UNIT 14 HANDOVER
+    # ========================================================
+
+    result.update({
+
+        "status":
+            status,
+
+        "reason":
+            reason,
+
+        "skip_reason":
+            reason,
+
+        "symbol":
+            symbol,
+
+        "cycle_id":
+            parent,
+
+        "position_id":
+            identity["position_id"],
+
+        "order_id":
+            identity["order_id"],
+
+        "close_addressable":
+            close_addressable,
+
+        "entry_order_id":
+            identity["order_id"],
+
+        "entry_client_order_id":
+            identity["client_order_id"],
+
+        "position_opened_at":
+            identity["opened_at"],
+
+        "position_side":
+            side,
+
+        "position_size":
+            float(actual_size),
+
+        "active_position_exists":
+            actual_size > 0,
+
+        "position_exists":
+            actual_size > 0,
+
+        "tp_management_required":
+            actual_size > 0,
+
+        "exchange_position_entry_price":
+            float(actual_entry),
+
+        "average_entry_price":
+            float(actual_entry),
+
+        "position_entry_price":
+            float(actual_entry),
+
+        "mark_price":
+            float(mark),
+
+        "position_mark_price":
+            float(mark),
+
+        "position_leverage":
+            float(leverage),
+
+        "position_unrealized_pnl":
+            float(pnl),
+
+        "position_roi_percent":
+            float(roi),
+
+        "position_cumulative_open_quantity":
+            float(
+                D(
+                    position.get("cumOpenSize")
+                    or unit_13_size(position)
+                )
+            ),
+
+        "position_cumulative_close_quantity":
+            float(
+                D(position.get("cumCloseSize") or 0)
+            ),
+
+        "virtual_position_results":
+            virtual_results,
+
+        "tp3_positions":
+            armed_lots,
+
+        "virtual_remaining_quantity":
+            float(virtual_remaining),
+
+        "unattributed_position_quantity":
+            float(actual_size - virtual_remaining),
+
+        "tp_legacy_closures_unattributed":
+            actual_size != virtual_remaining,
+
+        "tp_history_unresolved": any(
+
+            v["tp1_pending"]
+
+            or v["tp2_pending"]
+
+            for v in virtual_results
+        ),
+
+        "tp_action": (
+
+            "+".join(
+                e["stage"] for e in executions
+            )
+
+            or "NONE"
+        ),
+
+        "tp_execution_attempted":
+            bool(executions),
+
+        "tp_execution_completed": any(
+
+            e["completed"]
+
+            for e in executions
+        ),
+
+        "tp_execution_results":
+            executions,
+
+        "tp_stage_results":
+            stages,
+
+        "tp_confirmed_transactions":
+            transactions,
+
+        "tp_total_confirmed_close_quantity":
+            unit_13_amount(total_close),
+
+        "demo_order_executed": (
+
+            unit_13_scope() == "DEMO"
+
+            and any_fill
+        ),
+
+        "real_submission_attempted": (
+
+            unit_13_scope() == "LIVE"
+
+            and bool(executions)
+        ),
+
+        "exchange_write":
+            any_write,
+    })
+
+    # ========================================================
+    # ORIGINAL SINGLE EXECUTION REPORT
+    # ========================================================
+
+    if executions:
+
+        latest = executions[-1]
+
+        result.update(
+
+            tp_order_id=
+                latest["order_id"],
+
+            tp_client_order_id=
+                latest["client_id"],
+
+            tp_close_quantity=
+                latest["requested_quantity"],
+
+            tp_execution_status=
+                latest["status"],
+
+            tp_execution_filled_quantity=
+                latest["filled_quantity"],
+        )
+
+    # ========================================================
+    # RENDER POSITION REPORT
+    # ========================================================
+
+    for key in (
+
+        "position_id",
+
+        "entry_order_id",
+
+        "position_size",
+
+        "position_entry_price",
+
+        "mark_price",
+
+        "position_leverage",
+
+        "unattributed_position_quantity",
+
+        "tp_action",
+
+        "status",
+
+        "reason",
+    ):
+
+        log(
+
+            "UNIT 13 "
+
+            + side
+
+            + " "
+
+            + key.upper()
+
+            + " = "
+
+            + str(result.get(key))
+        )
+
+    return result
+
+
+# ============================================================
+# MAIN UNIT 13 EXECUTION
+# INDEPENDENT LONG AND SHORT MANAGEMENT
+# ============================================================
+
+def fresh_reconstruction_unit_13(
+    config,
+    unit_12_result,
+):
+
+    globals()["_UNIT13_ACTIVE_CONFIG"] = config
+
+    unit_13_initialize_database()
+
+    try:
+
+        positions = unit_13_v4_positions()
+
+    except Exception as exc:
+
+        result = unit_13_v4_base_result(
+
+            unit_12_result,
+
+            "POSITION_REQUEST_ERROR",
+
+            str(exc),
+        )
+
+        result["execution_error"] = str(exc)
+
+        return result
+
+    if not positions:
+
+        return unit_13_v4_base_result(
+
+            unit_12_result,
+
+            "IDLE_NO_POSITION",
+
+            "NO_ACTIVE_POSITION",
+        )
+
+    _, symbol = unit_13_14_active_symbols()
+
+    # ========================================================
+    # ORDER AND TRADE HISTORY
+    # ========================================================
+
+    try:
+
+        history = unit_13_v4_history(symbol)
+
+    except Exception as exc:
+
+        history = []
+
+        log(
+
+            "UNIT 13 HISTORY ERROR = "
+
+            + str(exc)
+        )
+
+    try:
+
+        history = unit_13_merge_trade_history(
+
+            history,
+
+            unit_13_v4_trades(symbol),
+        )
+
+    except Exception as exc:
+
+        log(
+
+            "UNIT 13 TRADE HISTORY ERROR = "
+
+            + str(exc)
+        )
+
+    try:
+
+        mark = unit_13_v4_mark_price()
+
+    except Exception:
+
+        mark = None
+
+    results = []
+
+    # ========================================================
+    # MANAGE EACH ACTIVE EXCHANGE POSITION
+    # ========================================================
+
+    for p in positions:
+
+        try:
+
+            same_side = sum(
+
+                1
+
+                for row in positions
+
+                if row["symbol"] == p["symbol"]
+
+                and unit_13_side(row) == unit_13_side(p)
+            )
+
+            price = (
+
+                mark
+
+                if mark is not None
+
+                else unit_13_v4_D(
+                    p["markPrice"]
+                )
+            )
+
+            row = unit_13_manage_position(
+
+                config,
+
+                unit_12_result,
+
+                p,
+
+                price,
+
+                history,
+
+                close_addressable=
+                    same_side == 1,
+            )
+
+        except Exception as exc:
+
+            row = unit_13_v4_base_result(
+
+                unit_12_result,
+
+                "ERROR",
+
+                str(exc),
+            )
+
+            row.update(
+
+                symbol=
+                    p.get("symbol"),
+
+                position_side=
+                    unit_13_side(p),
+
+                active_position_exists=True,
+
+                position_exists=True,
+
+                position_size=
+                    float(unit_13_size(p)),
+            )
+
+            log(
+
+                "UNIT 13 POSITION ERROR = "
+
+                + str(exc)
+            )
+
+        results.append(row)
+
+    # ========================================================
+    # ORIGINAL PRIMARY POSITION INTERFACE
+    # COMPLETE INDEPENDENT POSITION RESULTS
+    # ========================================================
+
+    primary = next(
+
+        (
+
+            r for r in results
+
+            if r["active_position_exists"]
+
+            and r["status"] != "ERROR"
+        ),
+
+        results[0],
+    )
+
+    output = dict(primary)
+
+    output["position_results"] = results
+
+    output["active_position_count"] = sum(
+
+        1
+
+        for r in results
+
+        if r["active_position_exists"]
+    )
+
+    output["active_position_exists"] = (
+
+        output["position_exists"]
+
+    ) = bool(output["active_position_count"])
+
+    for key in (
+
+        "exchange_write",
+
+        "tp_execution_attempted",
+
+        "tp_execution_completed",
+
+        "demo_order_executed",
+
+        "real_submission_attempted",
+    ):
+
+        output[key] = any(
+
+            r.get(key, False)
+
+            for r in results
+        )
+
+    for key in (
+
+        "tp_execution_results",
+
+        "tp_confirmed_transactions",
+
+        "virtual_position_results",
+
+        "tp3_positions",
+    ):
+
+        output[key] = [
+
+            item
+
+            for r in results
+
+            for item in r.get(key, [])
+        ]
+
+    output["tp_execution_count"] = len(
+        output["tp_execution_results"]
+    )
+
+    log(
+
+        "UNIT 13 ACTIVE POSITION COUNT = "
+
+        + str(output["active_position_count"])
+    )
+
+    log(
+
+        "UNIT 13 TOTAL TP EXECUTIONS = "
+
+        + str(output["tp_execution_count"])
+    )
+
+    return output
+
+
+# ============================================================
+# ORIGINAL HYBRID ADAPTER
+# ============================================================
+
+def fresh_unit_13_hybrid_adapter(
+    config,
+    unit_12_result,
+):
+
+    try:
+
+        return fresh_reconstruction_unit_13(
+
+            config,
+
+            unit_12_result,
+        )
+
+    except Exception as exc:
+
+        result = unit_13_v4_base_result(
+
+            unit_12_result,
+
+            "ERROR",
+
+            str(exc),
+        )
+
+        result["execution_error"] = str(exc)
+
+        log(
+
+            "UNIT 13 EXECUTION ERROR = "
+
+            + str(exc)
+        )
+
+        return result
+
+
+# ============================================================
+# SINGLE DIRECT EXECUTION
+# ============================================================
+
+FRESH_RECONSTRUCTION_UNIT_13_RESULT = (
+
+    fresh_unit_13_hybrid_adapter(
+
+        FRESH_RECONSTRUCTION_CONFIG,
+
+        FRESH_RECONSTRUCTION_UNIT_12_RESULT,
+    )
+)
+
+# Legacy compatibility marker.
+# No startup validation routine.
+
+FRESH_UNIT_13_VALIDATION_READY = {
+
+    "unit": 13,
+
+    "version": "V9",
+
+    "passed": True,
+
+    "checks": {},
+
+    "startup_validation_performed": False,
+}
+
+
+# ============================================================
+# END COMPLETE UNIT 13
+# END PART 3 OF 3
+# UNIT 14 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
