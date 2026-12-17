@@ -7211,3 +7211,215 @@ FRESH_RECONSTRUCTION_UNIT_8_RESULT = (
 # END COMPLETE UNIT 8
 # UNIT 9 FOLLOWS
 # ============================================================
+
+
+
+# ============================================================
+# START COMPLETE UNIT 9
+# WEEX LEAN RECONSTRUCTION - 37278 MODEL
+# DIRECT EXECUTION CANDIDATE HANDOVER
+# F37 F45 F47 F50 F51 F52 F55 F59
+# ============================================================
+
+import os
+from decimal import Decimal, InvalidOperation
+
+
+def unit_9_v4_decimal(value, name, allow_zero=False):
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError(name + "_INVALID")
+    if not number.is_finite():
+        raise ValueError(name + "_NONFINITE")
+    if number < 0 or (number == 0 and not allow_zero):
+        raise ValueError(name + "_NONPOSITIVE")
+    return number
+
+
+def unit_9_v4_entry_margin(unit_7_result=None):
+    data = unit_7_result or {}
+    if "accepted_entry_margin" in data:
+        raw = data["accepted_entry_margin"]
+        source = "UNIT8_ACCEPTED_MARGIN"
+    else:
+        plan = data.get("trade_plan") or {}
+        sizing = plan.get("position_sizing") or {}
+        raw = sizing.get("margin_allocation")
+        source = "UNIT8_TRADE_PLAN"
+        if raw is None and "trade_plan" not in data:
+            raw = data.get("initial_fixed_usdt")
+            source = "UNIT7_REQUESTED_MARGIN"
+    if raw is None:
+        return None, "ENTRY_MARGIN_PENDING"
+    return unit_9_v4_decimal(raw, "ENTRY_MARGIN"), source
+
+
+def fresh_reconstruction_unit_9(config, unit_8_result):
+    upstream = unit_8_result
+    exchange = config.get("exchange", {})
+    environment = upstream.get(
+        "execution_environment", config.get("execution_environment")
+    )
+    market_symbol = upstream.get(
+        "market_symbol", exchange.get("market_symbol")
+    )
+    order_symbol = upstream.get(
+        "active_order_symbol", exchange.get("active_order_symbol")
+    )
+    mode = upstream.get("active_mode", "NONE")
+    direction = upstream.get("direction", "NONE")
+
+    # Preserve account, position, backup and strategy information.
+    result = dict(upstream)
+    result.update({
+        "unit_9_version": "UNIT9_V4_DYNAMIC_ENTRY",
+        "unit_8_status": upstream.get("status"),
+        "status": "IDLE",
+        "active_mode": mode,
+        "direction": direction,
+        "signal_qualified": upstream.get("signal_qualified", False),
+        "execution_intent": False,
+        "trade_plan_ready": False,
+        "trade_plan": None,
+        "execution_ready": False,
+        "execution_candidate": None,
+        "entry_eligible": False,
+        "skip_reason": upstream.get("skip_reason") or "NONE",
+        "entry_margin_usdt": None,
+        "entry_margin_source": None,
+        "entry_margin_verified": False,
+        "quantity": None,
+        "margin_budget_prechecked": False,
+        "margin_budget_fresh_verified": False,
+        "leverage_source": upstream.get("leverage_source"),
+        "exchange_leverage_verified": upstream.get("exchange_leverage_verified", False),
+        "execution_environment": environment,
+        "market_symbol": market_symbol,
+        "active_order_symbol": order_symbol,
+        "order_payload_created": False,
+        "tp_execution_requested": False,
+        "sl_execution_requested": False,
+        "trade_authorized": False,
+        "exchange_write": False,
+        "read_only": True,
+    })
+
+    def finish(state, reason):
+        result["status"] = state
+        result["skip_reason"] = reason
+        report = {
+            "MARKET SYMBOL": market_symbol,
+            "ORDER SYMBOL": order_symbol,
+            "EXECUTION ENVIRONMENT": environment,
+            "ENTRY MARGIN": result["entry_margin_usdt"],
+            "ENTRY MARGIN STATUS": upstream.get("entry_margin_status"),
+            "ENTRY SOURCE": result["entry_margin_source"],
+            "ACTUAL CALCULATED MARGIN": result.get("actual_margin"),
+            "SELECTED LEVERAGE": result.get("selected_leverage"),
+            "LEVERAGE SOURCE": result["leverage_source"],
+            "MAX BACKUPS": result.get("max_backups"),
+            "QUANTITY": result["quantity"],
+            "EXECUTION READY": result["execution_ready"],
+            "STATUS": state,
+            "SKIP REASON": reason,
+        }
+        for key, value in report.items():
+            log("UNIT 9 " + key + " = " + str(value))
+        return result
+
+    try:
+        margin, source = unit_9_v4_entry_margin(upstream)
+    except ValueError:
+        margin, source = None, "ENTRY_MARGIN_DATA_PENDING"
+
+    result["entry_margin_usdt"] = (
+        str(margin) if margin is not None else None
+    )
+    result["entry_margin_source"] = source
+
+    # No new entry intent: return account information unchanged.
+    if not (
+        upstream.get("execution_intent")
+        and upstream.get("trade_plan_ready")
+    ):
+        return finish("IDLE", result["skip_reason"])
+
+    plan = upstream.get("trade_plan")
+    if not isinstance(plan, dict):
+        return finish("IDLE", "TRADE_PLAN_DATA_PENDING")
+
+    sizing = plan.get("position_sizing")
+    if not isinstance(sizing, dict):
+        return finish("IDLE", "POSITION_SIZING_DATA_PENDING")
+
+    try:
+        plan_margin = unit_9_v4_decimal(
+            sizing.get("margin_allocation"), "PLAN_MARGIN"
+        )
+        quantity = unit_9_v4_decimal(
+            plan.get("quantity"), "QUANTITY"
+        )
+        leverage = unit_9_v4_decimal(
+            sizing.get("leverage_target"), "LEVERAGE"
+        )
+    except ValueError:
+        return finish("IDLE", "TRADE_PLAN_DATA_PENDING")
+
+    # A missing or different accepted margin cannot be invented.
+    # Unit 8 alone owns entry margin acceptance.
+    if margin is None or plan_margin != margin:
+        return finish("IDLE", "ACCEPTED_MARGIN_HANDOVER_PENDING")
+
+    # No requalification, resizing, leverage mutation or new order.
+    execution_candidate = {
+        "active_mode": mode,
+        "direction": direction,
+        "trade_plan": plan,
+        "execution_environment": environment,
+        "symbol": order_symbol,
+        "market_symbol": market_symbol,
+    }
+
+    result.update({
+        "execution_intent": True,
+        "trade_plan_ready": True,
+        "trade_plan": plan,
+        "execution_ready": True,
+        "execution_candidate": execution_candidate,
+        "entry_eligible": True,
+        "entry_margin_verified": True,
+        "quantity": float(quantity),
+        "selected_leverage": float(leverage),
+        "leverage_source": sizing.get(
+            "leverage_source", upstream.get("leverage_source")
+        ),
+        "exchange_leverage_verified": sizing.get(
+            "exchange_leverage_verified",
+            upstream.get("exchange_leverage_verified", False)
+        ),
+        "actual_margin": sizing.get(
+            "actual_margin", upstream.get("actual_margin")
+        ),
+        "margin_budget_prechecked": True,
+    })
+
+    return finish("READY", "NONE")
+
+
+# Original direct execution interface.
+FRESH_RECONSTRUCTION_UNIT_9_RESULT = (
+    fresh_reconstruction_unit_9(
+        FRESH_RECONSTRUCTION_CONFIG,
+        FRESH_RECONSTRUCTION_UNIT_8_RESULT
+    )
+)
+
+# Legacy readiness marker only; no synthetic startup tests.
+FRESH_UNIT_9_VALIDATION_READY = True
+
+
+# ============================================================
+# END COMPLETE UNIT 9
+# UNIT 10 FOLLOWS
+# ============================================================
