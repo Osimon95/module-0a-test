@@ -7423,3 +7423,408 @@ FRESH_UNIT_9_VALIDATION_READY = True
 # END COMPLETE UNIT 9
 # UNIT 10 FOLLOWS
 # ============================================================
+
+
+# ============================================================
+# START COMPLETE UNIT 10
+# WEEX LEAN RECONSTRUCTION - 37278 MODEL
+# DYNAMIC EXECUTION BOUNDARY
+# UNIT 9 -> UNIT 10 -> UNIT 11
+# ============================================================
+
+from decimal import Decimal, InvalidOperation
+
+
+def unit_10_v3_decimal(value, name):
+    try:
+        number = Decimal(str(value))
+    except (
+        InvalidOperation,
+        TypeError,
+        ValueError
+    ) as exc:
+        raise ValueError(
+            name + "_INVALID"
+        ) from exc
+
+    if not number.is_finite() or number <= 0:
+        raise ValueError(
+            name + "_NONPOSITIVE"
+        )
+
+    return number
+
+
+def fresh_reconstruction_unit_10(
+    config,
+    unit_9_result,
+):
+    upstream = unit_9_result
+    exchange = config.get("exchange") or {}
+
+    plan = upstream.get("trade_plan")
+    candidate = upstream.get(
+        "execution_candidate"
+    )
+
+    plan_data = (
+        plan if isinstance(plan, dict)
+        else {}
+    )
+
+    candidate_data = (
+        candidate if isinstance(candidate, dict)
+        else {}
+    )
+
+    sizing = (
+        plan_data.get("position_sizing") or {}
+    )
+
+    environment = (
+        upstream.get("execution_environment")
+        or config.get("execution_environment")
+    )
+
+    market_symbol = (
+        upstream.get("market_symbol")
+        or exchange.get("market_symbol")
+    )
+
+    demo_symbol = (
+        upstream.get("demo_order_symbol")
+        or exchange.get("demo_order_symbol")
+    )
+
+    order_symbol = (
+        upstream.get("active_order_symbol")
+        or candidate_data.get("symbol")
+        or plan_data.get("symbol")
+        or exchange.get("active_order_symbol")
+        or exchange.get("order_symbol")
+    )
+
+    status = upstream.get("status", "IDLE")
+    mode = upstream.get("active_mode", "NONE")
+    direction = upstream.get("direction", "NONE")
+
+    reason = (
+        upstream.get("skip_reason") or "NONE"
+    )
+
+    # Preserve account, position and execution context.
+
+    result = dict(upstream)
+
+    result.update({
+        "unit_10_version":
+            "UNIT10_V3_DYNAMIC_BOUNDARY",
+
+        "unit_9_status": status,
+
+        "execution_environment": environment,
+        "market_symbol": market_symbol,
+        "demo_order_symbol": demo_symbol,
+        "active_order_symbol": order_symbol,
+        "order_symbol": order_symbol,
+
+        # Original Unit 11 handover.
+
+        "status": status,
+        "active_mode": mode,
+        "direction": direction,
+
+        "signal_qualified": upstream.get(
+            "signal_qualified", False
+        ),
+
+        "execution_intent": False,
+        "trade_plan_ready": False,
+        "trade_plan": None,
+        "execution_ready": False,
+        "execution_candidate": None,
+        "demo_boundary_ready": False,
+        "demo_submission_instruction": None,
+        "skip_reason": reason,
+        "order_payload_created": False,
+        "demo_submission_requested": False,
+        "real_submission_requested": False,
+        "tp_execution_requested": False,
+        "sl_execution_requested": False,
+        "backup_execution_requested": False,
+        "read_only": True,
+
+        # General DEMO and LIVE handover.
+
+        "execution_boundary_ready": False,
+        "submission_instruction": None,
+        "exchange_write": False,
+    })
+
+    def finish():
+
+        report = {
+            "EXECUTION ENVIRONMENT":
+                environment,
+
+            "MARKET SYMBOL":
+                market_symbol,
+
+            "DEMO ORDER SYMBOL":
+                demo_symbol,
+
+            "ACTIVE ORDER SYMBOL":
+                order_symbol,
+
+            "ACTIVE MODE":
+                mode,
+
+            "DIRECTION":
+                direction,
+
+            "ENTRY MARGIN":
+                result.get("entry_margin_usdt"),
+
+            "ENTRY MARGIN SOURCE":
+                result.get("entry_margin_source"),
+
+            "ACTUAL CALCULATED MARGIN":
+                result.get("actual_margin"),
+
+            "SELECTED LEVERAGE":
+                result.get("selected_leverage"),
+
+            "LEVERAGE SOURCE":
+                result.get("leverage_source"),
+
+            "QUANTITY":
+                result.get("quantity"),
+
+            "MAX BACKUPS":
+                result.get("max_backups"),
+
+            "EXECUTION READY":
+                result["execution_ready"],
+
+            "EXECUTION BOUNDARY READY":
+                result["execution_boundary_ready"],
+
+            "DEMO BOUNDARY READY":
+                result["demo_boundary_ready"],
+
+            "STATUS":
+                result["status"],
+
+            "SKIP REASON":
+                result["skip_reason"],
+
+            "ORDER PAYLOAD CREATED":
+                False,
+
+            "EXCHANGE WRITE":
+                "NONE",
+        }
+
+        for key, value in report.items():
+            log(
+                "UNIT 10 "
+                + key
+                + " = "
+                + str(value)
+            )
+
+        return result
+
+    # ========================================================
+    # PRESERVE UNIT 9 EXECUTION DECISION
+    # ========================================================
+
+    if status != "READY":
+        return finish()
+
+    if not upstream.get("execution_ready"):
+        result["status"] = "IDLE"
+        result["skip_reason"] = (
+            "UNIT9_HANDOVER_PENDING"
+        )
+        return finish()
+
+    if not plan_data or not candidate_data:
+        result["status"] = "IDLE"
+        result["skip_reason"] = (
+            "UNIT9_HANDOVER_PENDING"
+        )
+        return finish()
+
+    # ========================================================
+    # PRESERVE ACCEPTED ENTRY MARGIN
+    # NO INDEPENDENT MARGIN ADJUSTMENT
+    # ========================================================
+
+    margin = upstream.get(
+        "entry_margin_usdt"
+    )
+
+    if margin is None:
+        margin = sizing.get(
+            "margin_allocation"
+        )
+
+    # ========================================================
+    # PRESERVE EXECUTION QUANTITY AND LEVERAGE
+    # ========================================================
+
+    quantity = plan_data.get("quantity")
+
+    leverage = sizing.get(
+        "leverage_target",
+        upstream.get("selected_leverage")
+    )
+
+    leverage_source = sizing.get(
+        "leverage_source",
+        upstream.get("leverage_source")
+    )
+
+    max_backups = sizing.get(
+        "max_backups",
+        upstream.get("max_backups")
+    )
+
+    # ========================================================
+    # UNIVERSAL EXECUTION INSTRUCTION
+    # ========================================================
+
+    instruction = {
+        "exchange": exchange.get(
+            "name", "WEEX"
+        ),
+
+        "api_version": exchange.get(
+            "api_version", "V3"
+        ),
+
+        "execution_environment": environment,
+
+        "market_symbol": market_symbol,
+        "demo_order_symbol": demo_symbol,
+        "active_order_symbol": order_symbol,
+        "order_symbol": order_symbol,
+        "symbol": order_symbol,
+
+        "active_mode": mode,
+        "direction": direction,
+
+        "trade_plan": plan,
+
+        "execution_candidate":
+            candidate,
+
+        "entry_margin_usdt": margin,
+
+        "quantity": quantity,
+
+        "selected_leverage": leverage,
+
+        "leverage_source": leverage_source,
+
+        "max_backups": max_backups,
+
+        # Legacy fields without additional strategy locks.
+
+        "anti_duplicate_required": False,
+
+        "one_direction_only_required": False,
+
+        "active_trade_mode_lock_required": False,
+
+        # Unit 10 responsibilities only.
+
+        "payload_creation_allowed": False,
+        "submission_allowed": False,
+        "read_only": True,
+    }
+
+    # ========================================================
+    # COMPLETE UNIT 11 HANDOVER
+    # ========================================================
+
+    result.update({
+        "status": "READY",
+
+        "execution_intent": upstream.get(
+            "execution_intent", True
+        ),
+
+        "trade_plan_ready": True,
+
+        "trade_plan": plan,
+
+        "execution_ready": True,
+
+        "execution_candidate": candidate,
+
+        "entry_margin_usdt": margin,
+
+        "quantity": quantity,
+
+        "selected_leverage": leverage,
+
+        "leverage_source": leverage_source,
+
+        "max_backups": max_backups,
+
+        "execution_boundary_ready": True,
+
+        "submission_instruction": instruction,
+
+        # Original Unit 11 compatibility fields.
+
+        "demo_boundary_ready": True,
+
+        "demo_submission_instruction":
+            instruction,
+
+        "skip_reason": "NONE",
+    })
+
+    return finish()
+
+
+# ============================================================
+# UNIT 10 HYBRID ADAPTER
+# ORIGINAL CALL INTERFACE
+# ============================================================
+
+def fresh_unit_10_hybrid_adapter(
+    execution_config,
+    unit_9_result,
+):
+    return fresh_reconstruction_unit_10(
+        execution_config,
+        unit_9_result,
+    )
+
+
+# ============================================================
+# SINGLE DIRECT EXECUTION
+# ============================================================
+
+FRESH_RECONSTRUCTION_UNIT_10_RESULT = (
+    fresh_unit_10_hybrid_adapter(
+        FRESH_RECONSTRUCTION_CONFIG,
+        FRESH_RECONSTRUCTION_UNIT_9_RESULT,
+    )
+)
+
+# Legacy compatibility marker.
+# No startup validation routine.
+
+FRESH_UNIT_10_VALIDATION_READY = True
+
+
+# ============================================================
+# END COMPLETE UNIT 10
+# UNIT 11 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
