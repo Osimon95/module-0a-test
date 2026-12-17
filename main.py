@@ -20325,6 +20325,1247 @@ print(
 
 
 # ============================================================
+# COMPLETE UNIT 15 V8
+# PART 1 OF 3
+# REPORTING FOUNDATION AND PERSISTENCE
+# ============================================================
+
+import os as _u15_os
+import time as _u15_time
+import json as _u15_json
+import threading as _u15_thread
+import urllib.request as _u15_http
+import urllib.parse as _u15_url
+import urllib.error as _u15_error
+import sqlite3 as _u15_sql
+
+from contextlib import closing as _u15_closing
+from decimal import Decimal as _U15_D
+from datetime import datetime as _U15_DT
+from datetime import timedelta as _U15_TD
+from zoneinfo import ZoneInfo as _U15_Zone
+from collections import Counter as _U15_Counter
+
+
+# ============================================================
+# EXISTING RENDER CONFIGURATION
+# ============================================================
+
+def unit15_flag(name, default='TRUE'):
+
+    return _u15_os.getenv(
+        name, default
+    ).strip().upper() in (
+        'TRUE',
+        'YES',
+        'ON',
+        '1'
+    )
+
+
+UNIT15_ENABLED = unit15_flag(
+    'UNIT15_ENABLED'
+)
+
+UNIT15_8H_ENABLED = unit15_flag(
+    'UNIT15_8H_ENABLED'
+)
+
+UNIT15_ON_DEMAND = unit15_flag(
+    'UNIT15_ON_DEMAND_ENABLED'
+)
+
+UNIT15_STARTUP_NOTIFY = unit15_flag(
+    'UNIT15_STARTUP_NOTIFY'
+)
+
+
+# ============================================================
+# REPORTING CONSTANTS
+# ============================================================
+
+_UNIT15_TZ = _U15_Zone('Africa/Lagos')
+
+_UNIT15_HISTORY = '/capi/v3/sim/order/history'
+
+_UNIT15_BALANCE = '/capi/v3/sim/balance'
+
+_UNIT15_SLOTS = (5, 13, 21)
+
+_UNIT15_CATCHUP_MINUTES = 120
+
+_UNIT15_POLL_SECONDS = 10
+
+_UNIT15_EQUITY_POLL_SECONDS = 300
+
+_UNIT15_LOCK = _u15_thread.Lock()
+
+_UNIT15_WORKER_LOCK = _u15_thread.Lock()
+
+_UNIT15_NOTIFICATION_LOCK = _u15_thread.Lock()
+
+_UNIT15_HEALTH_LOCK = _u15_thread.Lock()
+
+_UNIT15_HEALTH = {}
+
+_UNIT15_NEXT_POLL = 0
+
+_UNIT15_LAST_EQUITY_POLL = {}
+
+_UNIT15_LAST_REPORT = None
+
+_UNIT15_THREAD = None
+
+
+# ============================================================
+# EXISTING PERSISTENT DATABASE
+# ============================================================
+
+_UNIT15_DB_PATH = (
+    '/var/data/unit15_reporting.sqlite3'
+)
+
+_UNIT15_DB_INIT_LOCK = _u15_thread.Lock()
+
+_UNIT15_DB_INITIALIZED = set()
+
+
+# ============================================================
+# DECIMAL AND DATA NORMALIZATION
+# ============================================================
+
+def unit15_num(value):
+
+    if value is None or value == '':
+
+        return None
+
+    try:
+
+        number = _U15_D(str(value))
+
+        return (
+            number
+            if number.is_finite()
+            else None
+        )
+
+    except Exception:
+
+        return None
+
+
+def unit15_value(record, *names):
+
+    if not isinstance(record, dict):
+
+        return None
+
+    for name in names:
+
+        value = record.get(name)
+
+        if value is not None and value != '':
+
+            return value
+
+    return None
+
+
+def unit15_ms(value):
+
+    try:
+
+        number = int(_U15_D(str(value)))
+
+        if number < 100000000000:
+
+            number *= 1000
+
+        return number if number > 0 else None
+
+    except Exception:
+
+        return None
+
+
+def unit15_now():
+
+    return _U15_DT.now(_UNIT15_TZ)
+
+
+def unit15_now_ms():
+
+    return int(_u15_time.time() * 1000)
+
+
+# ============================================================
+# CURRENT EXECUTION ENVIRONMENT
+# ============================================================
+
+def unit15_scope():
+
+    resolver = globals().get(
+        'unit_13_scope'
+    )
+
+    config = globals().get(
+        'FRESH_RECONSTRUCTION_CONFIG',
+        {}
+    )
+
+    exchange = config.get(
+        'exchange',
+        {}
+    )
+
+    value = (
+        resolver()
+        if callable(resolver)
+        else exchange.get('execution_environment')
+        or config.get('execution_environment')
+        or 'DEMO'
+    )
+
+    return (
+        'LIVE'
+        if str(value).upper() in (
+            'LIVE',
+            'CASH',
+            'REAL'
+        )
+        else 'DEMO'
+    )
+
+
+def unit15_asset():
+
+    return (
+        'USDT'
+        if unit15_scope() == 'LIVE'
+        else 'SUSDT'
+    )
+
+
+# ============================================================
+# UNIVERSAL ACTIVE SYMBOL INTERFACE
+# ============================================================
+
+def unit15_active_symbols():
+
+    config = globals().get(
+        'FRESH_RECONSTRUCTION_CONFIG',
+        {}
+    )
+
+    exchange = config.get(
+        'exchange',
+        {}
+    )
+
+    market = exchange.get(
+        'market_symbol'
+    )
+
+    demo = exchange.get(
+        'demo_order_symbol'
+    )
+
+    if not market:
+
+        resolver = globals().get(
+            'unit_13_14_active_symbols'
+        )
+
+        if callable(resolver):
+
+            market, demo = resolver()
+
+    return (
+        str(market or '').upper(),
+        str(demo or '').upper()
+    )
+
+
+def unit15_active_order_symbol():
+
+    config = globals().get(
+        'FRESH_RECONSTRUCTION_CONFIG',
+        {}
+    )
+
+    exchange = config.get(
+        'exchange',
+        {}
+    )
+
+    market, demo = unit15_active_symbols()
+
+    return str(
+        exchange.get('active_order_symbol')
+        or (
+            demo
+            if unit15_scope() == 'DEMO'
+            else market
+        )
+        or ''
+    ).upper()
+
+
+# ============================================================
+# CONFIGURATION STATUS
+# REPORTING ONLY
+# ============================================================
+
+def unit15_configuration_check():
+
+    market, demo = unit15_active_symbols()
+
+    print(
+        'UNIT 15 ENVIRONMENT =',
+        unit15_scope(),
+        'MARKET SYMBOL =',
+        market,
+        'DEMO SYMBOL =',
+        demo,
+        'ACTIVE ORDER SYMBOL =',
+        unit15_active_order_symbol(),
+        flush=True
+    )
+
+    return bool(
+        market
+        and unit15_active_order_symbol()
+    )
+
+
+# ============================================================
+# EXISTING AUTHENTICATED EXCHANGE READ INTERFACE
+# ============================================================
+
+def unit15_get(path, query=''):
+
+    params = (
+
+        _u15_url.parse_qsl(
+            query,
+            keep_blank_values=True
+        )
+
+        if isinstance(query, str)
+
+        else query
+    )
+
+    return unit_14_v3_signed_request(
+        'GET',
+        path,
+        query=params or []
+    )
+
+
+# ============================================================
+# DIRECT AND WRAPPED EXCHANGE RESPONSE RECORDS
+# ============================================================
+
+def unit15_response_records(response):
+
+    if isinstance(response, list):
+
+        return response
+
+    if isinstance(response, dict):
+
+        for key in (
+            'data',
+            'result',
+            'list',
+            'rows',
+            'records',
+            'orders',
+            'orderList',
+            'positions',
+            'balances'
+        ):
+
+            if isinstance(
+                response.get(key),
+                (dict, list)
+            ):
+
+                try:
+
+                    return unit15_response_records(
+                        response[key]
+                    )
+
+                except ValueError:
+
+                    continue
+
+    raise ValueError(
+        'UNIT 15 UNRECOGNIZED READ RESPONSE'
+    )
+
+
+# ============================================================
+# INDEPENDENT DEMO AND LIVE REPORTING DATABASE
+# EXISTING DEMO HISTORY PRESERVED
+# ============================================================
+
+def unit15_database_path(scope=None):
+
+    scope = scope or unit15_scope()
+
+    if scope == 'LIVE':
+
+        root, extension = (
+            _u15_os.path.splitext(
+                _UNIT15_DB_PATH
+            )
+        )
+
+        return (
+            root
+            + '_live'
+            + extension
+        )
+
+    return _UNIT15_DB_PATH
+
+
+# ============================================================
+# SQLITE CONNECTION
+# PRESERVE EXISTING TABLES AND RECORDS
+# ============================================================
+
+def unit15_db(scope=None):
+
+    path = unit15_database_path(scope)
+
+    directory = _u15_os.path.dirname(path)
+
+    if directory:
+
+        _u15_os.makedirs(
+            directory,
+            exist_ok=True
+        )
+
+    db = _u15_sql.connect(
+        path,
+        timeout=0.5,
+        isolation_level=None
+    )
+
+    db.row_factory = _u15_sql.Row
+
+    try:
+
+        if path not in _UNIT15_DB_INITIALIZED:
+
+            with _UNIT15_DB_INIT_LOCK:
+
+                if path not in _UNIT15_DB_INITIALIZED:
+
+                    db.execute(
+                        'PRAGMA journal_mode=WAL'
+                    )
+
+                    db.executescript("""
+
+                    CREATE TABLE IF NOT EXISTS
+                    unit15_runtime (
+
+                        state_key TEXT PRIMARY KEY,
+
+                        state_value TEXT,
+
+                        updated_at INTEGER NOT NULL
+
+                    );
+
+                    CREATE TABLE IF NOT EXISTS
+                    unit15_symbols (
+
+                        demo_symbol TEXT PRIMARY KEY,
+
+                        market_symbol TEXT,
+
+                        first_seen INTEGER NOT NULL,
+
+                        last_seen INTEGER NOT NULL
+
+                    );
+
+                    CREATE TABLE IF NOT EXISTS
+                    unit15_equity (
+
+                        time_ms INTEGER PRIMARY KEY,
+
+                        equity TEXT NOT NULL,
+
+                        field TEXT NOT NULL
+
+                    );
+
+                    CREATE TABLE IF NOT EXISTS
+                    unit15_report_delivery (
+
+                        report_key TEXT PRIMARY KEY,
+
+                        report_hours INTEGER NOT NULL,
+
+                        notification TEXT NOT NULL,
+
+                        window_end INTEGER NOT NULL,
+
+                        state TEXT NOT NULL,
+
+                        attempts INTEGER NOT NULL DEFAULT 0,
+
+                        message_id TEXT,
+
+                        last_error TEXT,
+
+                        created_at INTEGER NOT NULL,
+
+                        updated_at INTEGER NOT NULL
+
+                    );
+
+                    CREATE TABLE IF NOT EXISTS
+                    unit15_commands (
+
+                        update_id INTEGER PRIMARY KEY,
+
+                        command TEXT NOT NULL,
+
+                        report_hours INTEGER NOT NULL,
+
+                        state TEXT NOT NULL,
+
+                        received_at INTEGER NOT NULL,
+
+                        updated_at INTEGER NOT NULL
+
+                    );
+
+                    CREATE TABLE IF NOT EXISTS
+                    unit15_notifications (
+
+                        notification_id TEXT PRIMARY KEY,
+
+                        message TEXT NOT NULL,
+
+                        state TEXT NOT NULL,
+
+                        attempts INTEGER NOT NULL DEFAULT 0,
+
+                        message_id TEXT,
+
+                        created_at INTEGER NOT NULL,
+
+                        updated_at INTEGER NOT NULL
+
+                    );
+
+                    """)
+
+                    _UNIT15_DB_INITIALIZED.add(path)
+
+        return db
+
+    except Exception:
+
+        db.close()
+
+        raise
+
+
+# ============================================================
+# SHARED SQLITE READ AND WRITE
+# REPORTING DATABASE ONLY
+# ============================================================
+
+def unit15_rows(
+    sql,
+    params=(),
+    scope=None
+):
+
+    with _u15_closing(
+        unit15_db(scope)
+    ) as db:
+
+        return [
+
+            dict(row)
+
+            for row in db.execute(
+                sql,
+                params
+            ).fetchall()
+
+        ]
+
+
+def unit15_write(
+    sql,
+    params=(),
+    scope=None
+):
+
+    with _u15_closing(
+        unit15_db(scope)
+    ) as db:
+
+        return db.execute(
+            sql,
+            params
+        ).rowcount
+
+
+# ============================================================
+# PERSISTENT RUNTIME STATE
+# ============================================================
+
+def unit15_state_get(
+    key,
+    default=None,
+    scope=None
+):
+
+    rows = unit15_rows(
+
+        """
+        SELECT state_value
+
+        FROM unit15_runtime
+
+        WHERE state_key=?
+        """,
+
+        (key,),
+
+        scope
+    )
+
+    return (
+
+        _u15_json.loads(
+            rows[0]['state_value']
+        )
+
+        if rows
+
+        else default
+    )
+
+
+def unit15_state_set(
+    key,
+    value,
+    scope=None
+):
+
+    unit15_write(
+
+        """
+
+        INSERT INTO unit15_runtime
+
+        VALUES (?, ?, ?)
+
+        ON CONFLICT(state_key)
+
+        DO UPDATE SET
+
+            state_value=excluded.state_value,
+
+            updated_at=excluded.updated_at
+
+        """,
+
+        (
+            key,
+
+            _u15_json.dumps(
+                value,
+                default=str
+            ),
+
+            unit15_now_ms()
+        ),
+
+        scope
+    )
+
+    return value
+
+
+# ============================================================
+# PERSISTENT UNIVERSAL SYMBOL REGISTRATION
+# ============================================================
+
+def unit15_register_symbol():
+
+    market, _ = unit15_active_symbols()
+
+    symbol = unit15_active_order_symbol()
+
+    if not symbol:
+
+        return None
+
+    now = unit15_now_ms()
+
+    unit15_write(
+
+        """
+
+        INSERT INTO unit15_symbols (
+
+            demo_symbol,
+
+            market_symbol,
+
+            first_seen,
+
+            last_seen
+
+        )
+
+        VALUES (?, ?, ?, ?)
+
+        ON CONFLICT(demo_symbol)
+
+        DO UPDATE SET
+
+            market_symbol=excluded.market_symbol,
+
+            last_seen=excluded.last_seen
+
+        """,
+
+        (
+            symbol,
+            market,
+            now,
+            now
+        )
+    )
+
+    return symbol
+
+
+def unit15_registered_symbols():
+
+    unit15_register_symbol()
+
+    return [
+
+        row['demo_symbol']
+
+        for row in unit15_rows(
+
+            """
+
+            SELECT demo_symbol
+
+            FROM unit15_symbols
+
+            ORDER BY first_seen
+
+            """
+
+        )
+    ]
+
+
+# ============================================================
+# PERSISTENT EQUITY SNAPSHOTS
+# ============================================================
+
+def unit15_save_equity(
+    equity,
+    field,
+    time_ms=None
+):
+
+    equity = unit15_num(equity)
+
+    if equity is None or equity < 0:
+
+        raise ValueError(
+            'UNIT 15 INVALID EQUITY'
+        )
+
+    timestamp = int(
+
+        unit15_now_ms()
+
+        if time_ms is None
+
+        else time_ms
+    )
+
+    unit15_write(
+
+        """
+
+        INSERT OR REPLACE INTO unit15_equity (
+
+            time_ms,
+
+            equity,
+
+            field
+
+        )
+
+        VALUES (?, ?, ?)
+
+        """,
+
+        (
+            timestamp,
+            str(equity),
+            str(field)
+        )
+    )
+
+    return {
+
+        'time_ms': timestamp,
+
+        'equity': equity,
+
+        'field': str(field),
+
+    }
+
+
+def unit15_equity_boundary(
+    boundary_ms,
+    tolerance_ms=360000
+):
+
+    rows = unit15_rows(
+
+        """
+
+        SELECT time_ms, equity, field
+
+        FROM unit15_equity
+
+        WHERE time_ms BETWEEN ? AND ?
+
+        ORDER BY ABS(time_ms - ?)
+
+        LIMIT 1
+
+        """,
+
+        (
+
+            boundary_ms - tolerance_ms,
+
+            boundary_ms + tolerance_ms,
+
+            boundary_ms
+
+        )
+    )
+
+    if not rows:
+
+        return None
+
+    row = rows[0]
+
+    row['equity'] = _U15_D(
+        row['equity']
+    )
+
+    return row
+
+
+# ============================================================
+# PERSISTENT REPORT DELIVERY RECORDS
+# ============================================================
+
+def unit15_register_report(
+    report_key,
+    hours,
+    notification,
+    window_end
+):
+
+    now = unit15_now_ms()
+
+    unit15_write(
+
+        """
+
+        INSERT OR IGNORE INTO
+        unit15_report_delivery (
+
+            report_key,
+
+            report_hours,
+
+            notification,
+
+            window_end,
+
+            state,
+
+            created_at,
+
+            updated_at
+
+        )
+
+        VALUES (?, ?, ?, ?, 'PENDING', ?, ?)
+
+        """,
+
+        (
+
+            report_key,
+
+            int(hours),
+
+            notification,
+
+            int(window_end),
+
+            now,
+
+            now
+
+        )
+    )
+
+    return report_key
+
+
+def unit15_report_record(report_key):
+
+    rows = unit15_rows(
+
+        """
+
+        SELECT *
+
+        FROM unit15_report_delivery
+
+        WHERE report_key=?
+
+        """,
+
+        (report_key,)
+    )
+
+    return rows[0] if rows else None
+
+
+def unit15_report_delivered(report_key):
+
+    record = unit15_report_record(
+        report_key
+    )
+
+    return bool(
+
+        record
+
+        and record['state'] == 'DELIVERED'
+
+    )
+
+
+def unit15_update_delivery(
+    report_key,
+    delivered,
+    message_id=None,
+    error=None
+):
+
+    unit15_write(
+
+        """
+
+        UPDATE unit15_report_delivery
+
+        SET
+
+            state=?,
+
+            attempts=attempts+1,
+
+            message_id=COALESCE(?, message_id),
+
+            last_error=?,
+
+            updated_at=?
+
+        WHERE report_key=?
+
+        AND state!='DELIVERED'
+
+        """,
+
+        (
+
+            'DELIVERED'
+            if delivered
+            else 'PENDING',
+
+            message_id,
+
+            error,
+
+            unit15_now_ms(),
+
+            report_key
+
+        )
+    )
+
+
+# ============================================================
+# PERSISTENT TELEGRAM COMMAND RECORDS
+# ============================================================
+
+def unit15_store_command(
+    update_id,
+    command,
+    hours
+):
+
+    now = unit15_now_ms()
+
+    unit15_write(
+
+        """
+
+        INSERT OR IGNORE INTO unit15_commands (
+
+            update_id,
+
+            command,
+
+            report_hours,
+
+            state,
+
+            received_at,
+
+            updated_at
+
+        )
+
+        VALUES (?, ?, ?, 'PENDING', ?, ?)
+
+        """,
+
+        (
+
+            int(update_id),
+
+            command,
+
+            int(hours),
+
+            now,
+
+            now
+
+        )
+    )
+
+
+def unit15_pending_commands():
+
+    return unit15_rows(
+
+        """
+
+        SELECT *
+
+        FROM unit15_commands
+
+        WHERE state='PENDING'
+
+        ORDER BY update_id
+
+        """
+
+    )
+
+
+def unit15_complete_command(update_id):
+
+    unit15_write(
+
+        """
+
+        UPDATE unit15_commands
+
+        SET
+
+            state='DELIVERED',
+
+            updated_at=?
+
+        WHERE update_id=?
+
+        """,
+
+        (
+
+            unit15_now_ms(),
+
+            int(update_id)
+
+        )
+    )
+
+
+# ============================================================
+# SHARED NOTIFICATION QUEUE
+# COMPATIBLE WITH CONTINUOUS SCAN V5
+# ============================================================
+
+def unit15_queue_notification(
+    notification_id,
+    message
+):
+
+    now = unit15_now_ms()
+
+    unit15_write(
+
+        """
+
+        INSERT OR IGNORE INTO
+        unit15_notifications (
+
+            notification_id,
+
+            message,
+
+            state,
+
+            created_at,
+
+            updated_at
+
+        )
+
+        VALUES (?, ?, 'PENDING', ?, ?)
+
+        """,
+
+        (
+
+            str(notification_id),
+
+            str(message),
+
+            now,
+
+            now
+
+        )
+    )
+
+    return notification_id
+
+
+def unit15_pending_notifications(
+    scope=None
+):
+
+    return unit15_rows(
+
+        """
+
+        SELECT *
+
+        FROM unit15_notifications
+
+        WHERE state='PENDING'
+
+        ORDER BY created_at, notification_id
+
+        """,
+
+        scope=scope
+    )
+
+
+def unit15_update_notification(
+    notification_id,
+    delivered,
+    message_id=None,
+    scope=None
+):
+
+    unit15_write(
+
+        """
+
+        UPDATE unit15_notifications
+
+        SET
+
+            state=?,
+
+            attempts=attempts+1,
+
+            message_id=COALESCE(?, message_id),
+
+            updated_at=?
+
+        WHERE notification_id=?
+
+        AND state!='DELIVERED'
+
+        """,
+
+        (
+
+            'DELIVERED'
+            if delivered
+            else 'PENDING',
+
+            message_id,
+
+            unit15_now_ms(),
+
+            str(notification_id)
+
+        ),
+
+        scope
+    )
+
+
+# ============================================================
+# END COMPLETE UNIT 15 V8
+# PART 1 OF 3
+#
+# PART 2 FOLLOWS
+# EXCHANGE HISTORY AND PERFORMANCE REPORTS
+#
+# ZERO INDENTATION
+# ============================================================
+    
+
+# ============================================================
 # COMPLETE CONTINUOUS SCAN CONTROLLER V5
 # PART 1 OF 3
 # RUNTIME AND CONFIGURATION
