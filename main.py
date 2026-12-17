@@ -7828,3 +7828,534 @@ FRESH_UNIT_10_VALIDATION_READY = True
 # UNIT 11 FOLLOWS
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# START COMPLETE UNIT 11
+# WEEX LEAN RECONSTRUCTION - 37278 MODEL
+# DYNAMIC MARKET ORDER PAYLOAD - DEMO / LIVE
+# UNIT 10 -> UNIT 11 -> UNIT 12
+# ============================================================
+
+import time
+import uuid
+from decimal import Decimal, InvalidOperation
+
+
+UNIT_11_V3_INPUT_FIELDS = (
+    "status",
+    "active_mode",
+    "direction",
+    "signal_qualified",
+    "execution_intent",
+    "trade_plan_ready",
+    "trade_plan",
+    "execution_ready",
+    "execution_candidate",
+    "demo_boundary_ready",
+    "demo_submission_instruction",
+    "skip_reason",
+    "order_payload_created",
+    "demo_submission_requested",
+    "real_submission_requested",
+    "tp_execution_requested",
+    "sl_execution_requested",
+    "backup_execution_requested",
+    "read_only",
+)
+
+
+UNIT_11_V3_OUTPUT_FIELDS = (
+    UNIT_11_V3_INPUT_FIELDS[:11]
+    + ("payload_ready", "order_payload")
+    + UNIT_11_V3_INPUT_FIELDS[11:]
+)
+
+
+# ============================================================
+# DECIMAL CONVERSION
+# ============================================================
+
+def unit_11_v3_decimal(value, label):
+
+    try:
+        number = Decimal(str(value))
+
+    except (
+        InvalidOperation,
+        TypeError,
+        ValueError
+    ) as exc:
+
+        raise ValueError(
+            label + "_INVALID"
+        ) from exc
+
+    if not number.is_finite() or number <= 0:
+        raise ValueError(
+            label + "_NONPOSITIVE"
+        )
+
+    return number
+
+
+# ============================================================
+# ORIGINAL UNIT 12 OUTPUT CONTRACT
+# ============================================================
+
+def unit_11_v3_result(
+    status,
+    mode,
+    direction,
+    plan=None,
+    candidate=None,
+    instruction=None,
+    payload=None,
+    reason="NONE",
+):
+
+    ready = (
+        status == "READY"
+        and payload is not None
+    )
+
+    return {
+        "status": status,
+
+        "active_mode": mode,
+
+        "direction": direction,
+
+        "signal_qualified": ready,
+
+        "execution_intent": ready,
+
+        "trade_plan_ready": ready,
+
+        "trade_plan":
+            plan if ready else None,
+
+        "execution_ready": ready,
+
+        "execution_candidate":
+            candidate if ready else None,
+
+        "demo_boundary_ready": ready,
+
+        "demo_submission_instruction":
+            instruction if ready else None,
+
+        "payload_ready": ready,
+
+        "order_payload":
+            payload if ready else None,
+
+        "skip_reason": reason,
+
+        "order_payload_created": ready,
+
+        "demo_submission_requested": False,
+
+        "real_submission_requested": False,
+
+        "tp_execution_requested": False,
+
+        "sl_execution_requested": False,
+
+        "backup_execution_requested": False,
+
+        "read_only": True,
+    }
+
+
+# ============================================================
+# UNIT 11 MAIN
+# ============================================================
+
+def fresh_reconstruction_unit_11(
+    config,
+    unit_10_result,
+):
+
+    upstream = unit_10_result
+
+    exchange = config.get("exchange") or {}
+
+    status = upstream.get("status", "IDLE")
+
+    mode = upstream.get(
+        "active_mode", "NONE"
+    )
+
+    direction = str(
+        upstream.get("direction") or "NONE"
+    ).upper()
+
+    plan = upstream.get("trade_plan")
+
+    candidate = upstream.get(
+        "execution_candidate"
+    )
+
+    instruction = (
+        upstream.get("submission_instruction")
+        or upstream.get(
+            "demo_submission_instruction"
+        )
+    )
+
+    data = (
+        instruction
+        if isinstance(instruction, dict)
+        else {}
+    )
+
+    plan_data = (
+        plan
+        if isinstance(plan, dict)
+        else {}
+    )
+
+    candidate_data = (
+        candidate
+        if isinstance(candidate, dict)
+        else {}
+    )
+
+    # ========================================================
+    # DYNAMIC EXECUTION ENVIRONMENT
+    # ========================================================
+
+    environment = (
+        upstream.get("execution_environment")
+        or data.get("execution_environment")
+        or config.get("execution_environment")
+    )
+
+    market_symbol = (
+        upstream.get("market_symbol")
+        or data.get("market_symbol")
+        or exchange.get("market_symbol")
+    )
+
+    demo_symbol = (
+        upstream.get("demo_order_symbol")
+        or exchange.get("demo_order_symbol")
+    )
+
+    order_symbol = (
+        upstream.get("active_order_symbol")
+        or data.get("active_order_symbol")
+        or data.get("order_symbol")
+        or data.get("symbol")
+        or candidate_data.get("symbol")
+        or plan_data.get("symbol")
+    )
+
+    # Legacy Unit 10 handover compatibility.
+
+    if not order_symbol:
+
+        order_symbol = (
+            exchange.get("active_order_symbol")
+            or exchange.get("order_symbol")
+        )
+
+        if not order_symbol:
+
+            if environment == "DEMO":
+                order_symbol = demo_symbol
+
+            elif environment == "LIVE":
+                order_symbol = market_symbol
+
+    # ========================================================
+    # COMPLETE UNIT 12 HANDOVER
+    # ========================================================
+
+    def finish(
+        state,
+        payload=None,
+        reason="NONE",
+    ):
+
+        result = unit_11_v3_result(
+            state,
+            mode,
+            direction,
+            plan,
+            candidate,
+            instruction,
+            payload,
+            reason,
+        )
+
+        # Preserve additional upstream information.
+
+        for key, value in upstream.items():
+            result.setdefault(key, value)
+
+        ready = result["payload_ready"]
+
+        result.update({
+
+            "unit_11_version":
+                "UNIT11_V3_DYNAMIC_PAYLOAD",
+
+            "unit_10_status":
+                status,
+
+            "signal_qualified":
+                upstream.get(
+                    "signal_qualified", ready
+                ),
+
+            "execution_environment":
+                environment,
+
+            "market_symbol":
+                market_symbol,
+
+            "demo_order_symbol":
+                demo_symbol,
+
+            "active_order_symbol":
+                order_symbol,
+
+            "order_symbol":
+                order_symbol,
+
+            "execution_boundary_ready":
+                ready,
+
+            "submission_instruction":
+                instruction if ready else None,
+
+            "client_order_id": (
+                payload["newClientOrderId"]
+                if ready else None
+            ),
+
+            "exchange_write":
+                False,
+        })
+
+        # ====================================================
+        # RENDER LOG REPORT
+        # ====================================================
+
+        report = {
+
+            "EXECUTION ENVIRONMENT":
+                environment,
+
+            "MARKET SYMBOL":
+                market_symbol,
+
+            "ACTIVE ORDER SYMBOL":
+                order_symbol,
+
+            "ACTIVE MODE":
+                mode,
+
+            "DIRECTION":
+                direction,
+
+            "ENTRY MARGIN":
+                result.get("entry_margin_usdt"),
+
+            "SELECTED LEVERAGE":
+                result.get("selected_leverage"),
+
+            "LEVERAGE SOURCE":
+                result.get("leverage_source"),
+
+            "QUANTITY": (
+                payload["quantity"]
+                if ready
+                else result.get("quantity")
+            ),
+
+            "CLIENT ORDER ID":
+                result["client_order_id"],
+
+            "PAYLOAD READY":
+                ready,
+
+            "ORDER PAYLOAD CREATED":
+                result["order_payload_created"],
+
+            "STATUS":
+                state,
+
+            "SKIP REASON":
+                reason,
+
+            "EXCHANGE WRITE":
+                "NONE",
+        }
+
+        for key, value in report.items():
+
+            log(
+                "UNIT 11 "
+                + key
+                + " = "
+                + str(value)
+            )
+
+        return result
+
+    # ========================================================
+    # PRESERVE UPSTREAM EXECUTION DECISION
+    # ========================================================
+
+    if status != "READY":
+
+        return finish(
+            status,
+            reason=(
+                upstream.get("skip_reason")
+                or "NONE"
+            ),
+        )
+
+    if (
+        not upstream.get("execution_ready")
+        or not plan_data
+    ):
+
+        return finish(
+            "IDLE",
+            reason="UNIT10_HANDOVER_PENDING",
+        )
+
+    # ========================================================
+    # REQUIRED ORDER DATA
+    # ========================================================
+
+    if (
+        direction not in ("LONG", "SHORT")
+        or not order_symbol
+    ):
+
+        return finish(
+            "IDLE",
+            reason="ORDER_DATA_PENDING",
+        )
+
+    # ========================================================
+    # EXACT UPSTREAM QUANTITY
+    # NO MARGIN OR LEVERAGE RECALCULATION
+    # ========================================================
+
+    try:
+
+        quantity = unit_11_v3_decimal(
+            plan_data.get("quantity"),
+            "QUANTITY",
+        )
+
+    except ValueError:
+
+        return finish(
+            "IDLE",
+            reason="QUANTITY_DATA_PENDING",
+        )
+
+    quantity_text = format(
+        quantity, "f"
+    )
+
+    # ========================================================
+    # LONG AND SHORT ORDER MAPPING
+    # ========================================================
+
+    side = (
+        "BUY"
+        if direction == "LONG"
+        else "SELL"
+    )
+
+    # ========================================================
+    # ORIGINAL CLIENT ORDER ID GENERATION
+    # ========================================================
+
+    client_order_id = (
+        "FR11"
+        + (
+            "L"
+            if direction == "LONG"
+            else "S"
+        )
+        + uuid.uuid4().hex[:24]
+    )
+
+    # ========================================================
+    # ORIGINAL SIX-FIELD WEEX ORDER PAYLOAD
+    # ========================================================
+
+    payload = {
+
+        "symbol":
+            order_symbol,
+
+        "side":
+            side,
+
+        "positionSide":
+            direction,
+
+        "type":
+            "MARKET",
+
+        "quantity":
+            quantity_text,
+
+        "newClientOrderId":
+            client_order_id,
+    }
+
+    return finish(
+        "READY",
+        payload,
+    )
+
+
+# ============================================================
+# ORIGINAL UNIT 11 HYBRID ADAPTER
+# ============================================================
+
+def fresh_unit_11_hybrid_adapter(
+    execution_config,
+    unit_10_result,
+):
+
+    return fresh_reconstruction_unit_11(
+        execution_config,
+        unit_10_result,
+    )
+
+
+# ============================================================
+# SINGLE DIRECT EXECUTION
+# ============================================================
+
+FRESH_RECONSTRUCTION_UNIT_11_RESULT = (
+    fresh_unit_11_hybrid_adapter(
+        FRESH_RECONSTRUCTION_CONFIG,
+        FRESH_RECONSTRUCTION_UNIT_10_RESULT,
+    )
+)
+
+# Legacy compatibility marker.
+# No startup self-test.
+
+FRESH_UNIT_11_VALIDATION_READY = True
+
+
+# ============================================================
+# END COMPLETE UNIT 11
+# UNIT 12 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
