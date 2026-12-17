@@ -4894,3 +4894,701 @@ FRESH_RECONSTRUCTION_EXECUTION_CANDIDATE = (
 # END COMPLETE UNIT 6
 # UNIT 7 FOLLOWS
 # ============================================================
+
+
+# ============================================================
+# START COMPLETE UNIT 7
+# WEEX LEAN RECONSTRUCTION
+# 37278 MODEL BASELINE
+# DYNAMIC SIZING POLICY
+# F19 F22 F23 F24 F25 F26 F27
+# F37 F45 F47 F50 F52
+# ============================================================
+
+from decimal import Decimal
+
+
+# ============================================================
+# 7.1 DECIMAL CONVERSION
+# ============================================================
+
+def unit_7_v10_decimal(value, name="", allow_zero=False):
+
+    return Decimal(str(value))
+
+
+# ============================================================
+# 7.2 DYNAMIC BACKUP MARGIN
+# ============================================================
+
+def unit_7_v10_backup_margin(
+    available_balance,
+    backup_percent
+):
+
+    return (
+        Decimal(str(available_balance))
+        * Decimal(str(backup_percent))
+        / Decimal("100")
+    )
+
+
+# ============================================================
+# 7.3 SHARED LIQUIDATION BUFFER
+# ============================================================
+
+def unit_7_v10_backup_trigger(
+    liquidation_price,
+    direction,
+    buffer_percent
+):
+
+    liquidation = Decimal(str(liquidation_price))
+
+    buffer = (
+        Decimal(str(buffer_percent))
+        / Decimal("100")
+    )
+
+    direction = str(direction).upper()
+
+    if direction == "LONG":
+
+        return liquidation * (
+            Decimal("1") + buffer
+        )
+
+    if direction == "SHORT":
+
+        return liquidation * (
+            Decimal("1") - buffer
+        )
+
+    return None
+
+
+# ============================================================
+# 7.4 REMAINING EXPOSURE CAPACITY
+# ============================================================
+
+def unit_7_v10_remaining_margin_capacity(
+    account_equity,
+    committed_margin,
+    reserved_margin,
+    exposure_cap_percent
+):
+
+    maximum_margin = (
+        Decimal(str(account_equity))
+        * Decimal(str(exposure_cap_percent))
+        / Decimal("100")
+    )
+
+    remaining = (
+        maximum_margin
+        - Decimal(str(committed_margin))
+        - Decimal(str(reserved_margin))
+    )
+
+    return max(Decimal("0"), remaining)
+
+
+# ============================================================
+# 7.5 MAIN DYNAMIC SIZING POLICY
+# ============================================================
+
+def fresh_reconstruction_unit_7(
+    unit_2_config,
+    unit_6_candidate
+):
+
+    config = unit_2_config
+    signal = unit_6_candidate
+
+    strategy = config.get("strategy", {})
+    exchange = config.get("exchange", {})
+    precision = config.get("market_precision", {})
+    hedge = config.get("hedge", {})
+
+    # --------------------------------------------------------
+    # UNIT 6 DIRECT HANDOVER
+    # --------------------------------------------------------
+
+    intent = bool(
+        signal.get("execution_intent", False)
+    )
+
+    qualified = bool(
+        signal.get("signal_qualified", False)
+    )
+
+    mode = signal.get("active_mode", "NONE")
+
+    direction = signal.get("direction", "NONE")
+
+    admission = signal.get(
+        "admission_reason",
+        "NO_QUALIFIED_ENTRY_SIGNAL"
+    )
+
+    # --------------------------------------------------------
+    # UNIVERSAL SYMBOL HANDOVER
+    # --------------------------------------------------------
+
+    market_symbol = exchange.get(
+        "market_symbol",
+        signal.get("symbol")
+    )
+
+    demo_symbol = exchange.get(
+        "demo_order_symbol"
+    )
+
+    environment = config.get(
+        "execution_environment",
+        exchange.get("execution_environment")
+    )
+
+    order_symbol = exchange.get(
+        "active_order_symbol",
+        signal.get("active_order_symbol")
+    )
+
+    if not order_symbol:
+
+        order_symbol = (
+            demo_symbol
+            if environment == "DEMO"
+            else market_symbol
+        )
+
+    # --------------------------------------------------------
+    # EXACT CONFIGURED E0 MARGIN
+    # --------------------------------------------------------
+
+    initial_margin = float(
+        strategy.get(
+            "initial_fixed_usdt",
+            config.get("initial_usdt", 0.5)
+        )
+    )
+
+    # No multiplier.
+    # No automatic increase.
+    # No automatic reduction.
+    # Unit 8 handles acceptance of Render entry margin.
+
+    # --------------------------------------------------------
+    # DYNAMIC BACKUP POLICY
+    # --------------------------------------------------------
+
+    backup_count = int(
+        strategy.get("max_backups", 5)
+    )
+
+    backup_percent = float(
+        strategy.get("backup_margin_percent", 0.5)
+    )
+
+    buffer_percent = float(
+        strategy.get("backup_buffer_percent", 0.3)
+    )
+
+    backup_enabled = strategy.get(
+        "backup_execution_enabled", True
+    )
+
+    buffer_fraction = (
+        Decimal(str(buffer_percent))
+        / Decimal("100")
+    )
+
+    long_factor = float(
+        Decimal("1") + buffer_fraction
+    )
+
+    short_factor = float(
+        Decimal("1") - buffer_fraction
+    )
+
+    # --------------------------------------------------------
+    # EXPOSURE CONFIGURATION
+    # --------------------------------------------------------
+
+    exposure_cap = float(
+        strategy.get("exposure_cap_percent", 35)
+    )
+
+    exposure_max = float(
+        strategy.get("exposure_cap_max_percent", 100)
+    )
+
+    # --------------------------------------------------------
+    # CURRENT LEVERAGE HANDOVER
+    # --------------------------------------------------------
+
+    leverage_target = signal.get("leverage_target")
+
+    long_leverage = strategy.get(
+        "long_leverage",
+        config.get("long_leverage")
+    )
+
+    short_leverage = strategy.get(
+        "short_leverage",
+        config.get("short_leverage")
+    )
+
+    exchange_leverage = signal.get(
+        "exchange_leverage"
+    )
+
+    # Actual operating exchange leverage takes precedence
+    # whenever supplied by the exchange account mechanism.
+
+    if exchange_leverage is not None:
+
+        leverage_target = exchange_leverage
+
+    elif leverage_target is None:
+
+        if direction == "LONG":
+
+            leverage_target = long_leverage
+
+        elif direction == "SHORT":
+
+            leverage_target = short_leverage
+
+    # --------------------------------------------------------
+    # HEDGE AND RECOVERY POLICY HANDOVER
+    # --------------------------------------------------------
+
+    h1_atr = hedge.get(
+        "h1_atr_multiplier",
+        strategy.get("h1_atr_multiplier", 1.0)
+    )
+
+    h2_atr = hedge.get(
+        "h2_atr_multiplier",
+        strategy.get("h2_atr_multiplier", 2.0)
+    )
+
+    r1_atr = hedge.get(
+        "r1_atr_multiplier",
+        strategy.get("r1_atr_multiplier", -1.0)
+    )
+
+    r2_atr = hedge.get(
+        "r2_atr_multiplier",
+        strategy.get("r2_atr_multiplier", -2.0)
+    )
+
+    hedge_cycles = hedge.get(
+        "hedge_cycles",
+        strategy.get("hedge_cycles")
+    )
+
+    # --------------------------------------------------------
+    # ORIGINAL UNIT 8 OUTPUT CONTRACT
+    # --------------------------------------------------------
+
+    output = {
+
+        "unit_7_version":
+            "UNIT7_V10_DYNAMIC",
+
+        "status":
+            "READY_FOR_BALANCE" if intent else "IDLE",
+
+        "skip_reason":
+            None if intent else admission,
+
+        "active_mode":
+            mode if intent else "NONE",
+
+        "direction":
+            direction if intent else "NONE",
+
+        "execution_intent":
+            intent,
+
+        "signal_qualified":
+            qualified,
+
+        "unit_5_reason":
+            signal.get("unit_5_reason"),
+
+        "admission_reason":
+            admission,
+
+        "candidate_stage":
+            signal.get("candidate_stage", "NONE"),
+
+        "candidate_age_seconds":
+            signal.get("candidate_age_seconds"),
+
+        # SYMBOL AND ENVIRONMENT
+
+        "symbol":
+            market_symbol,
+
+        "market_symbol":
+            market_symbol,
+
+        "demo_order_symbol":
+            demo_symbol,
+
+        "active_order_symbol":
+            order_symbol,
+
+        "execution_environment":
+            environment,
+
+        # E0 ENTRY
+
+        "initial_fixed_usdt":
+            initial_margin,
+
+        "initial_usdt":
+            initial_margin,
+
+        "initial_margin_percent":
+            strategy.get("initial_margin_percent", 5),
+
+        # BACKUP POLICY
+
+        "max_backups":
+            backup_count,
+
+        "backup_execution_enabled":
+            backup_enabled,
+
+        "backup_margin_percent":
+            backup_percent,
+
+        "backup_buffer_percent":
+            buffer_percent,
+
+        "backup_sizing_mode":
+            "PERCENT_AVAILABLE_BALANCE",
+
+        "backup_trigger_reference":
+            "FRESH_WEEX_LIQUIDATION_PRICE",
+
+        "backup_trigger_recalculation":
+            "AFTER_PRECEDING_CONFIRMED_FILL",
+
+        "backup_long_liquidation_factor":
+            long_factor,
+
+        "backup_short_liquidation_factor":
+            short_factor,
+
+        "backup_margin_usdt":
+            None,
+
+        "full_ladder_margin_usdt":
+            None,
+
+        "progressive_backup_funding":
+            True,
+
+        "full_ladder_reservation_required":
+            False,
+
+        # EXPOSURE POLICY
+
+        "exposure_cap_percent":
+            exposure_cap,
+
+        "exposure_cap_max_percent":
+            exposure_max,
+
+        "exposure_cap_basis":
+            "TRADING_ACCOUNT_EQUITY",
+
+        "exposure_includes_initial":
+            True,
+
+        "exposure_includes_filled_backups":
+            True,
+
+        "exposure_includes_pending_margin":
+            True,
+
+        # CONTRACT PRECISION
+
+        "quantity_step":
+            precision.get("quantity_step"),
+
+        "minimum_quantity":
+            precision.get("minimum_quantity"),
+
+        "price_step":
+            precision.get("price_step"),
+
+        "contract_multiplier":
+            precision.get("contract_multiplier"),
+
+        # LEVERAGE
+
+        "leverage_target":
+            leverage_target,
+
+        "leverage_source":
+            "WEEX_EXCHANGE_SETTING",
+
+        "long_leverage":
+            long_leverage,
+
+        "short_leverage":
+            short_leverage,
+
+        "exchange_leverage":
+            exchange_leverage,
+
+        "exchange_leverage_verified":
+            exchange_leverage is not None,
+
+        # HEDGE POLICY HANDOVER
+
+        "hedge_mode":
+            "REVERSIBLE_ATR_TWO_STAGE",
+
+        "hedge_cycles":
+            hedge_cycles,
+
+        "h1_atr_multiplier":
+            h1_atr,
+
+        "h2_atr_multiplier":
+            h2_atr,
+
+        "r1_atr_multiplier":
+            r1_atr,
+
+        "r2_atr_multiplier":
+            r2_atr,
+
+        "dynamic_atr":
+            True,
+
+        "recovery_reference":
+            "ADVERSE_PEAK_PRICE",
+
+        "backup_after":
+            "R2",
+
+        "shared_liquidation_buffer_percent":
+            buffer_percent,
+
+        # INDEPENDENT BACKUP TP POLICY
+
+        "independent_backup_tp":
+            True,
+
+        "tp_allocation":
+            strategy.get("tp_allocation"),
+
+        "tp1_allocation_percent":
+            strategy.get("tp1_allocation_percent"),
+
+        "tp2_allocation_percent":
+            strategy.get("tp2_allocation_percent"),
+
+        "tp3_allocation_percent":
+            strategy.get("tp3_allocation_percent"),
+
+        "tp1_net_roi_floor_percent":
+            strategy.get("tp1_net_roi_floor_percent"),
+
+        "tp2_net_roi_floor_percent":
+            strategy.get("tp2_net_roi_floor_percent"),
+
+        # MARKET DATA HANDOVER
+
+        "latest_close":
+            signal.get("latest_close"),
+
+        "live_mark_price":
+            signal.get("live_mark_price"),
+
+        "atr14":
+            signal.get("atr14"),
+
+        # ORIGINAL EXECUTION STATE FIELDS
+
+        "account_balance_required":
+            intent,
+
+        "position_sizing_performed":
+            False,
+
+        "quantity_calculated":
+            False,
+
+        "proposed_quantity":
+            None,
+
+        "backup_margin_calculated":
+            False,
+
+        "backup_trigger_calculated":
+            False,
+
+        "trade_authorized":
+            False,
+
+        "order_payload_created":
+            False,
+
+        "exchange_write":
+            False,
+
+        "read_only":
+            True,
+
+        "source_unit_6":
+            signal.get("classification_version"),
+
+    }
+
+    # ========================================================
+    # 7.6 COMPACT RENDER REPORT
+    # ========================================================
+
+    report = {
+
+        "MARKET_SYMBOL":
+            market_symbol,
+
+        "DEMO_ORDER_SYMBOL":
+            demo_symbol,
+
+        "ACTIVE_ORDER_SYMBOL":
+            order_symbol,
+
+        "EXECUTION_ENV":
+            environment,
+
+        "LONG LEVERAGE":
+            long_leverage,
+
+        "SHORT LEVERAGE":
+            short_leverage,
+
+        "EXCHANGE LEVERAGE":
+            exchange_leverage,
+
+        "LEVERAGE TARGET":
+            leverage_target,
+
+        "LEVERAGE SOURCE":
+            output["leverage_source"],
+
+        "E0 INITIAL USDT":
+            initial_margin,
+
+        "MAX BACKUPS":
+            backup_count,
+
+        "BACKUP ENABLED":
+            backup_enabled,
+
+        "BACKUP AVAILABLE BALANCE %":
+            backup_percent,
+
+        "BACKUP AFTER":
+            "R2",
+
+        "HEDGE CYCLES":
+            hedge_cycles,
+
+        "H1 ATR":
+            h1_atr,
+
+        "H2 ATR":
+            h2_atr,
+
+        "R1 ATR":
+            r1_atr,
+
+        "R2 ATR":
+            r2_atr,
+
+        "SHARED LIQUIDATION BUFFER %":
+            buffer_percent,
+
+        "LONG TRIGGER FACTOR":
+            long_factor,
+
+        "SHORT TRIGGER FACTOR":
+            short_factor,
+
+        "EXPOSURE CAP %":
+            exposure_cap,
+
+        "PROGRESSIVE BACKUP FUNDING":
+            True,
+
+        "FULL LADDER RESERVATION":
+            False,
+
+        "INDEPENDENT BACKUP TP":
+            True,
+
+        "ACTIVE MODE":
+            output["active_mode"],
+
+        "DIRECTION":
+            output["direction"],
+
+        "EXECUTION INTENT":
+            intent,
+
+        "SKIP REASON":
+            output["skip_reason"],
+
+        "STATUS":
+            output["status"],
+
+    }
+
+    for name, value in report.items():
+
+        log(
+            "UNIT 7 "
+            + name
+            + " = "
+            + str(value)
+        )
+
+    return output
+
+
+# ============================================================
+# 7.7 DIRECT EXECUTION
+# ============================================================
+
+FRESH_RECONSTRUCTION_SIZING_CANDIDATE = (
+
+    fresh_reconstruction_unit_7(
+
+        FRESH_RECONSTRUCTION_CONFIG,
+
+        FRESH_RECONSTRUCTION_EXECUTION_CANDIDATE
+
+    )
+)
+
+# Legacy compatibility marker.
+# No mandatory validation or synthetic execution.
+
+FRESH_UNIT_7_VALIDATION_READY = True
+
+
+# ============================================================
+# END COMPLETE UNIT 7
+# UNIT 8 FOLLOWS
+# ============================================================
