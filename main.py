@@ -20322,3 +20322,1413 @@ print(
 # UNIT 15 FOLLOWS
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# COMPLETE CONTINUOUS SCAN CONTROLLER V5
+# PART 1 OF 3
+# RUNTIME AND CONFIGURATION
+# ZERO INDENTATION
+# ============================================================
+
+import os as _scan_os
+import time as _scan_time
+import threading as _scan_thread
+import traceback as _scan_traceback
+import urllib.request as _scan_http
+import urllib.parse as _scan_url
+import json
+
+from datetime import datetime as _SCAN_DT, timezone
+from zoneinfo import ZoneInfo as _SCAN_Zone
+from decimal import Decimal, ROUND_DOWN, ROUND_CEILING, ROUND_FLOOR
+
+
+SCAN_TZ = _SCAN_Zone('Africa/Lagos')
+SCAN_LOCK = _scan_thread.Lock()
+SCAN_NUMBER = 0
+SCAN_LAST_MARKET_SUCCESS = None
+SCAN_LAST_MANAGEMENT_SUCCESS = None
+SCAN_LAST_STATUS = 'NOT_STARTED'
+SCAN_LAST_ATR_SYMBOL = None
+SCAN_LAST_ATR_TIME = None
+
+
+# ============================================================
+# ADJUSTABLE SCAN INTERVAL
+# ============================================================
+
+def scan_interval():
+
+    raw = _scan_os.getenv(
+        'SCAN_INTERVAL_SECONDS',
+        '30'
+    )
+
+    try:
+
+        value = float(raw)
+
+        if not (0 < value < float('inf')):
+            raise ValueError('INVALID_INTERVAL')
+
+        return value
+
+    except (
+        TypeError,
+        ValueError,
+        OverflowError
+    ):
+
+        print(
+            'SCAN INTERVAL INVALID; USING 30 SECONDS:',
+            raw,
+            flush=True
+        )
+
+        return 30.0
+
+
+SCAN_INTERVAL_SECONDS = scan_interval()
+
+
+# ============================================================
+# DECIMAL AND PRECISION HELPERS
+# ============================================================
+
+def scan_decimal(value):
+
+    number = Decimal(str(value))
+
+    if not number.is_finite():
+        raise ValueError('NONFINITE_DECIMAL')
+
+    return number
+
+
+def scan_positive_decimal(value, name):
+
+    number = scan_decimal(value)
+
+    if number <= 0:
+        raise ValueError('INVALID_' + name)
+
+    return number
+
+
+def scan_floor(value, step):
+
+    step = scan_positive_decimal(
+        step,
+        'STEP'
+    )
+
+    return (
+        scan_decimal(value) / step
+    ).to_integral_value(
+        rounding=ROUND_DOWN
+    ) * step
+
+
+def scan_ceil(value, step):
+
+    step = scan_positive_decimal(
+        step,
+        'STEP'
+    )
+
+    return (
+        scan_decimal(value) / step
+    ).to_integral_value(
+        rounding=ROUND_CEILING
+    ) * step
+
+
+def scan_config_amount(value):
+
+    return format(
+        scan_decimal(value).normalize(),
+        'f'
+    )
+
+
+def scan_config_timestamp():
+
+    return _SCAN_DT.now(
+        timezone.utc
+    ).isoformat()
+
+
+# ============================================================
+# DEMO AND LIVE EXECUTION ENVIRONMENT
+# ============================================================
+
+def scan_scope(config=None):
+
+    config = config or globals().get(
+        'FRESH_RECONSTRUCTION_CONFIG',
+        {}
+    )
+
+    if callable(
+        globals().get('unit_13_scope')
+    ):
+
+        return str(
+            unit_13_scope()
+        ).upper()
+
+    return str(
+        config.get(
+            'exchange',
+            {}
+        ).get(
+            'execution_environment'
+        )
+        or config.get(
+            'execution_environment'
+        )
+        or 'DEMO'
+    ).upper()
+
+
+# ============================================================
+# INDEPENDENT UNIT 12 IDLE AND ERROR HANDOVER
+# ============================================================
+
+def scan_idle_unit12_result(reason):
+
+    return {
+        'unit': 12,
+        'status': 'IDLE',
+        'skip_reason': str(reason),
+        'active_mode': 'NONE',
+        'direction': 'NONE',
+        'signal_qualified': False,
+        'execution_intent': False,
+        'execution_authorized': False,
+        'position_exists': False,
+        'demo_submission_attempted': False,
+        'demo_submission_completed': False,
+        'real_submission_attempted': False,
+        'exchange_write': False,
+        'management_path_permitted': True,
+        'execution_environment': scan_scope()
+    }
+
+
+def scan_error_unit12_result(reason):
+
+    result = scan_idle_unit12_result(
+        reason
+    )
+
+    result.update(
+        status='ERROR',
+        execution_error=str(reason)
+    )
+
+    return result
+
+
+# ============================================================
+# UNIVERSAL PRECISION INDEX CONVERSION
+# POSITIVE, ZERO AND NEGATIVE PRECISION
+# ============================================================
+
+def scan_precision_step(value, name):
+
+    if value is None or isinstance(
+        value,
+        bool
+    ):
+
+        raise ValueError(
+            'INVALID_' + name
+        )
+
+    number = scan_decimal(value)
+
+    if (
+        number != number.to_integral_value()
+        or not -18 <= number <= 18
+    ):
+
+        raise ValueError(
+            'INVALID_' + name
+        )
+
+    return Decimal('1').scaleb(
+        -int(number)
+    )
+
+
+# ============================================================
+# UNIVERSAL EXCHANGE CONTRACT INFORMATION
+# ============================================================
+
+def scan_public_contract_information(
+    config,
+    symbol
+):
+
+    symbol = str(symbol).strip().upper()
+
+    exchange = config.get(
+        'exchange',
+        {}
+    )
+
+    base = str(
+        exchange.get('contract_base_url')
+        or 'https://api-contract.weex.com'
+    ).rstrip('/')
+
+    url = (
+        base
+        + '/capi/v3/market/exchangeInfo?'
+        + _scan_url.urlencode({
+            'symbol': symbol
+        })
+    )
+
+    request = _scan_http.Request(
+        url,
+        method='GET',
+        headers={
+            'Accept': 'application/json',
+            'User-Agent': 'WEEX-Contract-Specs-V5'
+        }
+    )
+
+    with _scan_http.urlopen(
+        request,
+        timeout=15
+    ) as response:
+
+        payload = json.loads(
+            response.read().decode('utf-8')
+        )
+
+    if (
+
+        isinstance(payload, dict)
+
+        and isinstance(
+            payload.get('data'),
+            dict
+        )
+    ):
+
+        payload = payload['data']
+
+    rows = (
+        payload.get('symbols', [])
+        if isinstance(payload, dict)
+        else payload
+    )
+
+    if not isinstance(rows, list):
+
+        raise ValueError(
+            'CONTRACT_SYMBOL_LIST_MISSING'
+        )
+
+    selected = next(
+
+        (
+            row
+
+            for row in rows
+
+            if isinstance(row, dict)
+
+            and str(
+                row.get('symbol', '')
+            ).upper() == symbol
+        ),
+
+        None
+    )
+
+    if selected is None:
+
+        raise ValueError(
+            'SYMBOL_NOT_IN_EXCHANGE_INFO: '
+            + symbol
+        )
+
+    return selected
+
+
+# ============================================================
+# UNIVERSAL CONTRACT NORMALIZATION
+# ============================================================
+
+def scan_normalize_contract(
+    symbol,
+    selected
+):
+
+    if str(
+        selected.get(
+            'quoteAsset',
+            'USDT'
+        )
+    ).upper() != 'USDT':
+
+        raise ValueError(
+            'NOT_USDT_QUOTED'
+        )
+
+    quantity_step = (
+
+        scan_positive_decimal(
+            selected['size_increment'],
+            'QUANTITY_STEP'
+        )
+
+        if selected.get('size_increment') is not None
+
+        else scan_precision_step(
+            selected['quantityPrecision'],
+            'QUANTITY_PRECISION'
+        )
+    )
+
+    price_step = (
+
+        scan_positive_decimal(
+            selected['tick_size'],
+            'PRICE_STEP'
+        )
+
+        if selected.get('tick_size') is not None
+
+        else scan_precision_step(
+            selected['pricePrecision'],
+            'PRICE_PRECISION'
+        )
+    )
+
+    minimum = scan_positive_decimal(
+        selected['minOrderSize'],
+        'MINIMUM_ORDER_SIZE'
+    )
+
+    contract_value = scan_positive_decimal(
+        selected.get('contractVal', 1),
+        'CONTRACT_VALUE'
+    )
+
+    return {
+
+        'quantity_step':
+            float(quantity_step),
+
+        'minimum_quantity':
+            float(minimum),
+
+        'price_step':
+            float(price_step),
+
+        'contract_multiplier':
+            1.0,
+
+        'contract_value':
+            float(contract_value),
+
+        'specifications_symbol':
+            symbol,
+
+        'symbol_specifications_confirmed':
+            True
+    }
+
+
+# ============================================================
+# UNIVERSAL SYMBOL SPECIFICATION LOADER
+# ============================================================
+
+def scan_load_symbol_specifications(
+    config,
+    symbol
+):
+
+    symbol = str(symbol).strip().upper()
+
+    precision = config.setdefault(
+        'market_precision',
+        {}
+    )
+
+    previous_symbol = str(
+        precision.get(
+            'specifications_symbol',
+            ''
+        )
+    ).upper()
+
+    if previous_symbol != symbol:
+
+        for key in (
+            'quantity_step',
+            'minimum_quantity',
+            'price_step',
+            'contract_multiplier',
+            'contract_value',
+            'specifications_symbol'
+        ):
+
+            precision.pop(key, None)
+
+        precision[
+            'symbol_specifications_confirmed'
+        ] = False
+
+    try:
+
+        selected = scan_public_contract_information(
+            config,
+            symbol
+        )
+
+        precision.update(
+            scan_normalize_contract(
+                symbol,
+                selected
+            )
+        )
+
+        for key in (
+            'specifications_symbol',
+            'quantity_step',
+            'minimum_quantity',
+            'price_step',
+            'contract_value',
+            'contract_multiplier'
+        ):
+
+            print(
+                'UNIT 9',
+                key.upper(),
+                '=',
+                precision[key],
+                flush=True
+            )
+
+        print(
+            'UNIT 9 CONTRACT SPECIFICATIONS = LOADED',
+            flush=True
+        )
+
+        return True
+
+    except Exception as exc:
+
+        retained = (
+
+            previous_symbol == symbol
+
+            and all(
+                key in precision
+                for key in (
+                    'quantity_step',
+                    'minimum_quantity',
+                    'price_step'
+                )
+            )
+
+            and bool(
+                precision.get(
+                    'symbol_specifications_confirmed'
+                )
+            )
+        )
+
+        print(
+            'UNIT 9 CONTRACT SPECIFICATIONS ERROR =',
+            symbol,
+            str(exc),
+            'RETAINED SAME SYMBOL =',
+            retained,
+            flush=True
+        )
+
+        return retained
+
+
+# Preserve the already reconstructed Unit 9 interface.
+
+if not callable(
+    globals().get(
+        'unit_9_load_symbol_specifications'
+    )
+):
+
+    unit_9_load_symbol_specifications = (
+        scan_load_symbol_specifications
+    )
+
+
+def scan_contract_details(config):
+
+    precision = config.get(
+        'market_precision',
+        {}
+    )
+
+    symbol = str(
+        config['exchange']['market_symbol']
+    ).upper()
+
+    if str(
+        precision.get(
+            'specifications_symbol',
+            ''
+        )
+    ).upper() != symbol:
+
+        raise RuntimeError(
+            'CONTRACT_SYMBOL_MISMATCH'
+        )
+
+    return {
+
+        'symbol':
+            symbol,
+
+        'quantity_step':
+            scan_positive_decimal(
+                precision['quantity_step'],
+                'QUANTITY_STEP'
+            ),
+
+        'minimum_quantity':
+            scan_positive_decimal(
+                precision['minimum_quantity'],
+                'MINIMUM_QUANTITY'
+            ),
+
+        'price_step':
+            scan_positive_decimal(
+                precision['price_step'],
+                'PRICE_STEP'
+            ),
+
+        'contract_multiplier':
+            scan_positive_decimal(
+                precision.get(
+                    'contract_multiplier',
+                    1
+                ),
+                'CONTRACT_MULTIPLIER'
+            ),
+
+        'confirmed':
+            bool(
+                precision.get(
+                    'symbol_specifications_confirmed'
+                )
+            )
+    }
+
+
+# ============================================================
+# RESULT ERROR REPORTING
+# DIAGNOSTIC ONLY
+# ============================================================
+
+def scan_result_has_error(result):
+
+    if not isinstance(result, dict):
+
+        return True
+
+    status = str(
+        result.get('status', '')
+    ).upper()
+
+    if (
+
+        'ERROR' in status
+
+        or status in ('FAIL', 'FAILED')
+
+        or result.get('execution_error')
+    ):
+
+        return True
+
+    return any(
+
+        scan_result_has_error(item)
+
+        for item in result.get(
+            'position_results',
+            []
+        ) or []
+
+        if isinstance(item, dict)
+    )
+
+
+# ============================================================
+# PRESERVE EXISTING CONFIGURATION SQLITE DATABASE
+# ============================================================
+
+def scan_configuration_db():
+
+    db = unit_8_symbol_switch_db()
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS
+            scan_configuration_v3 (
+            setting TEXT PRIMARY KEY,
+            decision_key TEXT NOT NULL,
+            status TEXT NOT NULL,
+            requested TEXT,
+            accepted TEXT,
+            minimum TEXT,
+            reason TEXT,
+            updated_at TEXT NOT NULL
+        )
+    """)
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS
+            scan_configuration_history_v3 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            setting TEXT NOT NULL,
+            decision_key TEXT NOT NULL,
+            status TEXT NOT NULL,
+            requested TEXT,
+            accepted TEXT,
+            minimum TEXT,
+            reason TEXT,
+            created_at TEXT NOT NULL
+        )
+    """)
+
+    db.commit()
+
+    return db
+
+
+def scan_configuration_read(setting):
+
+    db = scan_configuration_db()
+
+    try:
+
+        row = db.execute("""
+            SELECT
+                decision_key,
+                status,
+                requested,
+                accepted,
+                minimum,
+                reason
+            FROM scan_configuration_v3
+            WHERE setting = ?
+        """, (
+            setting,
+        )).fetchone()
+
+        if row is None:
+
+            return None
+
+        return {
+
+            'decision_key':
+                row[0],
+
+            'status':
+                row[1],
+
+            'requested':
+                json.loads(row[2])
+                if row[2] is not None
+                else None,
+
+            'accepted':
+                json.loads(row[3])
+                if row[3] is not None
+                else None,
+
+            'minimum':
+                json.loads(row[4])
+                if row[4] is not None
+                else None,
+
+            'reason':
+                row[5]
+        }
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# CONFIGURATION DECISION PERSISTENCE
+# RECEIVE / CHECK / DECIDE / PERSIST / NOTIFY
+# ============================================================
+
+def scan_configuration_commit(
+    setting,
+    decision_key,
+    status,
+    requested,
+    accepted,
+    minimum,
+    reason,
+    message=None
+):
+
+    db = scan_configuration_db()
+
+    try:
+
+        db.execute('BEGIN IMMEDIATE')
+
+        previous = db.execute("""
+            SELECT decision_key, status
+            FROM scan_configuration_v3
+            WHERE setting = ?
+        """, (
+            setting,
+        )).fetchone()
+
+        changed = (
+
+            previous is None
+
+            or previous[0] != decision_key
+
+            or previous[1] != status
+        )
+
+        already_notified = db.execute("""
+            SELECT 1
+            FROM scan_configuration_history_v3
+            WHERE setting = ?
+            AND decision_key = ?
+            AND status = ?
+            LIMIT 1
+        """, (
+            setting,
+            decision_key,
+            status
+        )).fetchone()
+
+        notify = (
+            changed
+            and already_notified is None
+        )
+
+        values = (
+            setting,
+            decision_key,
+            status,
+            json.dumps(
+                requested,
+                default=str
+            ),
+            json.dumps(
+                accepted,
+                default=str
+            ),
+            json.dumps(
+                minimum,
+                default=str
+            ),
+            reason,
+            scan_config_timestamp()
+        )
+
+        db.execute("""
+            INSERT INTO scan_configuration_v3 (
+                setting,
+                decision_key,
+                status,
+                requested,
+                accepted,
+                minimum,
+                reason,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(setting)
+            DO UPDATE SET
+                decision_key = excluded.decision_key,
+                status = excluded.status,
+                requested = excluded.requested,
+                accepted = excluded.accepted,
+                minimum = excluded.minimum,
+                reason = excluded.reason,
+                updated_at = excluded.updated_at
+        """, values)
+
+        if changed:
+
+            db.execute("""
+                INSERT INTO
+                    scan_configuration_history_v3 (
+                    setting,
+                    decision_key,
+                    status,
+                    requested,
+                    accepted,
+                    minimum,
+                    reason,
+                    created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, values)
+
+        if message and notify:
+
+            try:
+
+                unit_8_symbol_event(
+                    db,
+                    setting + '_' + status,
+                    message
+                )
+
+            except Exception as exc:
+
+                print(
+                    'SCAN CONFIGURATION NOTIFICATION QUEUE ERROR =',
+                    str(exc),
+                    flush=True
+                )
+
+        db.commit()
+
+        return changed
+
+    except Exception:
+
+        db.rollback()
+
+        raise
+
+    finally:
+
+        db.close()
+
+
+# ============================================================
+# RESTORE PREVIOUSLY ACCEPTED TP CONFIGURATION
+# ============================================================
+
+def scan_previous_tp_values(config):
+
+    previous = scan_configuration_read(
+        'TP_NET_ROI'
+    )
+
+    if previous and isinstance(
+        previous.get('accepted'),
+        dict
+    ):
+
+        accepted = previous['accepted']
+
+        if (
+            accepted.get('TP1') is not None
+            and accepted.get('TP2') is not None
+        ):
+
+            return {
+
+                key: scan_decimal(
+                    accepted[key]
+                )
+
+                for key in ('TP1', 'TP2')
+            }
+
+    db = scan_configuration_db()
+
+    try:
+
+        exists = db.execute("""
+            SELECT name
+            FROM sqlite_master
+            WHERE type = 'table'
+            AND name = 'tp_net_roi_state'
+        """).fetchone()
+
+        if exists:
+
+            row = db.execute("""
+                SELECT
+                    accepted_tp1,
+                    accepted_tp2
+                FROM tp_net_roi_state
+                WHERE id = 1
+            """).fetchone()
+
+            if row:
+
+                return {
+                    'TP1': scan_decimal(row[0]),
+                    'TP2': scan_decimal(row[1])
+                }
+
+    finally:
+
+        db.close()
+
+    return None
+
+
+def scan_publish_tp_values(
+    config,
+    accepted
+):
+
+    if accepted is None:
+        return False
+
+    strategy = config['strategy']
+
+    tp1 = scan_decimal(
+        accepted['TP1']
+    )
+
+    tp2 = scan_decimal(
+        accepted['TP2']
+    )
+
+    strategy.update(
+
+        tp1_net_roi_floor_percent=
+            float(tp1),
+
+        tp2_net_roi_floor_percent=
+            float(tp2),
+
+        tp1_tp2_min_roi_separation_percent=
+            float(tp2 - tp1)
+    )
+
+    return True
+
+
+# ============================================================
+# CONSOLIDATED RENDER TP ROI INPUT
+# ============================================================
+
+def scan_parse_tp_roi(raw):
+
+    requested = {}
+
+    for item in str(raw).split(','):
+
+        key, value = item.strip().split(
+            ':',
+            1
+        )
+
+        key = key.strip().upper()
+
+        if key in requested:
+
+            raise ValueError(
+                'DUPLICATE_TP_KEY'
+            )
+
+        requested[key] = scan_positive_decimal(
+            value.strip(),
+            key
+        )
+
+    if set(requested) != {'TP1', 'TP2'}:
+
+        raise ValueError(
+            'TP1_AND_TP2_REQUIRED'
+        )
+
+    return requested
+
+
+# ============================================================
+# CURRENT MARKET PRICE
+# ============================================================
+
+def scan_market_price(market):
+
+    for key in (
+        'price',
+        'latest_close',
+        'mark_price',
+        'last_price',
+        'close'
+    ):
+
+        if market.get(key) is not None:
+
+            return scan_positive_decimal(
+                market[key],
+                'MARKET_PRICE'
+            )
+
+    raise ValueError(
+        'MARKET_PRICE_MISSING'
+    )
+
+
+# ============================================================
+# CURRENT OPERATING EXCHANGE LEVERAGE
+# NO HARDCODED BTC OR 20X LEVERAGE
+# ============================================================
+
+def scan_leverage(
+    config,
+    account,
+    side
+):
+
+    side = side.upper()
+
+    exchange = config.get(
+        'exchange',
+        {}
+    )
+
+    active = (
+        exchange.get('active_order_symbol')
+        or exchange.get('demo_order_symbol')
+        or exchange.get('market_symbol')
+    )
+
+    for position in account.get(
+        'positions',
+        []
+    ) or []:
+
+        if (
+            position.get('symbol')
+            and active
+            and str(
+                position['symbol']
+            ).upper() != str(active).upper()
+        ):
+
+            continue
+
+        position_side = str(
+            position.get('side')
+            or position.get('positionSide')
+            or ''
+        ).upper()
+
+        if position_side == side:
+
+            if scan_decimal(
+                position.get('size')
+                or position.get('positionAmt')
+                or 0
+            ) != 0:
+
+                if position.get(
+                    'leverage'
+                ) is not None:
+
+                    return scan_positive_decimal(
+                        position['leverage'],
+                        side + '_LEVERAGE'
+                    )
+
+    key = side.lower() + '_leverage'
+
+    value = (
+
+        account.get(key)
+
+        or account.get(
+            'exchange_' + key
+        )
+
+        or config['exchange'].get(
+            'leverage_' + side.lower()
+        )
+
+        or config['strategy'].get(
+            'leverage_' + side.lower()
+        )
+    )
+
+    return scan_positive_decimal(
+        value,
+        side + '_LEVERAGE'
+    )
+
+
+# ============================================================
+# TP NET ROI EXECUTABLE MINIMUMS
+# ============================================================
+
+def scan_tp_minimums(
+    config,
+    account,
+    market
+):
+
+    contract = scan_contract_details(
+        config
+    )
+
+    if not contract['confirmed']:
+
+        raise RuntimeError(
+            'CONTRACT_SPECS_UNAVAILABLE'
+        )
+
+    price = scan_market_price(market)
+
+    tick = contract['price_step']
+
+    long_lev = scan_leverage(
+        config,
+        account,
+        'LONG'
+    )
+
+    short_lev = scan_leverage(
+        config,
+        account,
+        'SHORT'
+    )
+
+    fee = scan_decimal(
+
+        config['strategy'].get(
+
+            'estimated_taker_fee_percent',
+
+            config['strategy'].get(
+                'futures_taker_fee_percent',
+                '0.08'
+            )
+        )
+    )
+
+    if fee < 0 or fee >= 50:
+
+        raise ValueError(
+            'INVALID_TRADING_FEE'
+        )
+
+    fee_move = 2 * fee / 100
+
+    long_be = price * (1 + fee_move)
+
+    short_be = price * (1 - fee_move)
+
+    long_first = (
+
+        (long_be / tick).to_integral_value(
+            rounding=ROUND_FLOOR
+        )
+
+        + 1
+
+    ) * tick
+
+    short_first = (
+
+        (short_be / tick).to_integral_value(
+            rounding=ROUND_CEILING
+        )
+
+        - 1
+
+    ) * tick
+
+    if short_first - tick <= 0:
+
+        raise RuntimeError(
+            'SHORT_TP_PRICE_UNAVAILABLE'
+        )
+
+    long_min_roi = (
+
+        (long_first - price)
+
+        / price
+
+        * 100
+
+        * long_lev
+
+        - 2 * fee * long_lev
+    )
+
+    short_min_roi = (
+
+        (price - short_first)
+
+        / price
+
+        * 100
+
+        * short_lev
+
+        - 2 * fee * short_lev
+    )
+
+    long_roi_tick = (
+        tick / price * 100 * long_lev
+    )
+
+    short_roi_tick = (
+        tick / price * 100 * short_lev
+    )
+
+    minimum_tp1 = max(
+        long_min_roi,
+        short_min_roi
+    ).quantize(
+
+        Decimal('0.000001'),
+
+        rounding=ROUND_CEILING
+    )
+
+    minimum_tp2 = max(
+        long_min_roi + long_roi_tick,
+        short_min_roi + short_roi_tick
+    ).quantize(
+
+        Decimal('0.000001'),
+
+        rounding=ROUND_CEILING
+    )
+
+    return {
+        'price': price,
+        'price_step': tick,
+        'fee': fee,
+        'long_leverage': long_lev,
+        'short_leverage': short_lev,
+        'long_first': long_first,
+        'short_first': short_first,
+        'long_minimum_roi': long_min_roi,
+        'short_minimum_roi': short_min_roi,
+        'minimum_tp1': minimum_tp1,
+        'minimum_tp2': minimum_tp2,
+        'source': 'EXCHANGE_SPECS_ESTIMATED_FEES',
+        'fill_verified': False
+    }
+
+
+# ============================================================
+# CHECK REQUESTED TP TARGETS USING EXISTING UNIT 13
+# ============================================================
+
+def scan_validate_tp_targets(
+    requested,
+    minimums
+):
+
+    tp1 = requested['TP1']
+
+    tp2 = requested['TP2']
+
+    if tp1 < minimums['minimum_tp1']:
+
+        raise ValueError(
+
+            'TP1 below calculated executable minimum '
+
+            + scan_config_amount(
+                minimums['minimum_tp1']
+            )
+        )
+
+    if tp2 <= tp1:
+
+        raise ValueError(
+            'TP2 must exceed TP1'
+        )
+
+    if tp2 < minimums['minimum_tp2']:
+
+        raise ValueError(
+
+            'TP2 below calculated executable minimum '
+
+            + scan_config_amount(
+                minimums['minimum_tp2']
+            )
+        )
+
+    targets = {}
+
+    for side, leverage in (
+
+        (
+            'LONG',
+            minimums['long_leverage']
+        ),
+
+        (
+            'SHORT',
+            minimums['short_leverage']
+        )
+    ):
+
+        t1, t2 = unit_13_v4_targets(
+            minimums['price'],
+            leverage,
+            side,
+            minimums['price_step'],
+            tp1,
+            tp2,
+            minimums['fee']
+        )
+
+        t1 = scan_decimal(t1)
+
+        t2 = scan_decimal(t2)
+
+        valid = (
+
+            t2 > t1 > minimums['price']
+
+            if side == 'LONG'
+
+            else (
+                0 < t2 < t1 < minimums['price']
+            )
+        )
+
+        if not valid:
+
+            raise ValueError(
+                side
+                + '_TP_TARGETS_NOT_EXECUTABLE'
+            )
+
+        targets[side] = {
+
+            'TP1': str(t1),
+
+            'TP2': str(t2)
+        }
+
+    return targets
+
+
+# ============================================================
+# END CONTINUOUS SCAN CONTROLLER V5
+# END PART 1 OF 3
+# PART 2 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
