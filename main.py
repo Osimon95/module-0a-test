@@ -9475,6 +9475,700 @@ FRESH_UNIT_12_VALIDATION_READY = True
 
 
 # ============================================================
+# COMPLETE UNIT 13 V9 - REPLACEMENT - PART 1 OF 3
+# POSITION, ACCOUNT, SQLITE AND TRANSACTION FOUNDATION
+# ============================================================
+
+import os
+import json
+import time
+import hashlib
+import sqlite3
+import uuid
+import urllib.parse
+import urllib.request
+
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_UP
+from contextlib import closing
+
+UNIT13_V9_VERSION = 'V9'
+
+UNIT13_V4_BASE = 'https://api-contract.weex.com'
+
+UNIT13_V4_POSITION = '/capi/v3/sim/position/allPosition'
+
+UNIT13_V4_ORDER = '/capi/v3/sim/order'
+
+UNIT13_V4_HISTORY = '/capi/v3/sim/order/history'
+
+UNIT13_V9_DB_PATH = '/var/data/unit13_execution_v8.sqlite3'
+
+
+def unit_13_v4_D(value, name='NUMBER', allow_zero=False):
+    number = Decimal(str(value))
+    if not number.is_finite():
+        raise ValueError(name)
+    return number
+
+
+def unit_13_amount(value):
+    return format(unit_13_v4_D(value), 'f')
+
+
+def unit_13_floor(quantity, step):
+    D = unit_13_v4_D
+    return (D(quantity) / D(step)).to_integral_value(rounding=ROUND_DOWN) * D(step)
+
+
+def unit_13_v4_allocation(total, step, pct1=10, pct2=20, minimum=None):
+    D = unit_13_v4_D
+    total, step = (D(total), D(step))
+    minimum = D(minimum if minimum is not None else step)
+    n = int(total / step)
+    m = max(1, int((minimum / step).to_integral_value(rounding=ROUND_UP)))
+    a = b = 0
+    c = n
+    if n >= 3 * m:
+        a = min(max(m, int(D(n) * D(pct1) / 100)), n - 2 * m)
+        b = min(max(m, int(D(n) * D(pct2) / 100)), n - a - m)
+        c = n - a - b
+    elif n >= 2 * m:
+        a, b, c = (m, n - m, 0)
+    elif n >= m:
+        a, b, c = (n, 0, 0)
+    return (D(a) * step, D(b) * step, D(c) * step)
+
+
+def unit_13_v4_targets(entry, leverage, side, price_step, tp1_floor, tp2_floor, taker_fee):
+    D = unit_13_v4_D
+    entry, leverage, step = (D(entry), D(leverage), D(price_step))
+    fee_roi = 2 * D(taker_fee) * leverage
+    sign = D(1) if side.upper() == 'LONG' else D(-1)
+    rounding = ROUND_UP if sign > 0 else ROUND_DOWN
+    targets = []
+    for floor in (tp1_floor, tp2_floor):
+        raw = entry * (1 + sign * (D(floor) + fee_roi) / leverage / 100)
+        targets.append((raw / step).to_integral_value(rounding=rounding) * step)
+    t1, t2 = targets
+    if sign * (t2 - t1) <= 0:
+        t2 = t1 + sign * step
+    return (t1, t2)
+
+
+def unit_13_target_reached(side, mark, target):
+    D = unit_13_v4_D
+    return D(mark) >= D(target) if side.upper() == 'LONG' else D(mark) <= D(target)
+
+
+def unit_13_config(config=None):
+    return config if config is not None else globals().get('_UNIT13_ACTIVE_CONFIG', globals().get('FRESH_RECONSTRUCTION_CONFIG', {}))
+
+
+def unit_13_scope():
+    return unit_13_config().get('execution_environment', 'DEMO')
+
+
+def unit_13_14_active_symbols():
+    config = unit_13_config()
+    exchange = config.get('exchange', {})
+    market = exchange.get('market_symbol')
+    order = exchange.get('active_order_symbol') or exchange.get('order_symbol')
+    if not order:
+        order = exchange.get('demo_order_symbol') if unit_13_scope() == 'DEMO' else market
+    return (market, order)
+
+
+def unit_13_v4_signed_request(method, path, payload=None, config=None):
+    config = unit_13_config(config)
+    _, order_path = unit_12_v5_route(config)
+
+    if order_path != UNIT13_V4_ORDER:
+        path = {
+            UNIT13_V4_POSITION: '/capi/v3/account/position/allPosition',
+            UNIT13_V4_ORDER: order_path,
+            UNIT13_V4_HISTORY: '/capi/v3/order/history'
+        }.get(path, path)
+
+    method = method.upper()
+
+    if method == 'GET' and payload:
+        path += '?' + urllib.parse.urlencode(payload)
+
+    http, response = unit_12_v5_request(
+        method, path, payload if method == 'POST' else None, config
+    )
+
+    if not 200 <= http < 300:
+        error = RuntimeError('UNIT 13 WEEX HTTP ' + str(http))
+        error.http_status = http
+        error.exchange_response = response
+        raise error
+
+    if method == 'GET' and isinstance(response, dict):
+        code = response.get('code')
+        if response.get('success') is False or (code is not None and str(code) not in ('0', '200', '00000')):
+            raise RuntimeError('WEEX_READ_REJECTED')
+
+    return response
+
+
+def unit_13_response_records(response):
+    if isinstance(response, list):
+        return response
+    if isinstance(response, dict):
+        for key in ('data', 'list', 'rows', 'records', 'positions', 'orders', 'orderList', 'items'):
+            value = response.get(key)
+            if isinstance(value, (list, dict)):
+                try:
+                    return unit_13_response_records(value)
+                except ValueError:
+                    pass
+    raise ValueError('UNRECOGNIZED_EXCHANGE_RECORDS')
+
+
+def unit_13_side(position):
+    return str(position.get('positionSide') or position.get('side') or '').upper()
+
+
+def unit_13_size(position):
+    return abs(unit_13_v4_D(position.get('size') or position.get('positionAmt') or 0))
+
+
+def unit_13_v4_positions():
+    _, symbol = unit_13_14_active_symbols()
+    records = unit_13_response_records(unit_13_v4_signed_request('GET', UNIT13_V4_POSITION))
+    return [
+        p for p in records
+        if str(p.get('symbol', '')).upper() == str(symbol).upper()
+        and unit_13_size(p) > 0
+        and (unit_13_side(p) in ('LONG', 'SHORT'))
+    ]
+
+
+def unit_13_cycle_id(position):
+    symbol = str(position.get('symbol') or '').upper()
+    side = unit_13_side(position)
+    pid = str(position.get('id') or position.get('positionId') or '')
+    opened = str(position.get('createdTime') or position.get('openTime') or '')
+
+    if not pid and (not opened):
+        pid = str(position.get('separatedOpenOrderId') or position.get('createdMatchSequenceId') or '')
+
+    if not pid and (not opened):
+        raise ValueError('POSITION_IDENTITY_UNAVAILABLE')
+
+    identity = symbol + ':' + side + ':' + pid + ':' + opened
+    return hashlib.sha256(identity.encode()).hexdigest()[:32]
+
+
+def unit_13_current_position(side, symbol=None, cycle_id=None):
+    positions = unit_13_v4_positions()
+    matches = [
+        p for p in positions
+        if unit_13_side(p) == side.upper()
+        and (not symbol or p.get('symbol') == symbol)
+    ]
+    if cycle_id is not None:
+        matches = [p for p in matches if unit_13_cycle_id(p) == cycle_id]
+
+    return matches[0] if len(matches) == 1 else None
+
+
+def unit_13_active_size(side, cycle_id=None):
+    p = unit_13_current_position(side, cycle_id=cycle_id)
+    return unit_13_size(p) if p is not None else Decimal(0)
+
+
+def unit_13_v4_mark_price():
+    market, _ = unit_13_14_active_symbols()
+    query = urllib.parse.urlencode({'symbol': market, 'priceType': 'MARK'})
+
+    with urllib.request.urlopen(
+        UNIT13_V4_BASE + '/capi/v3/market/symbolPrice?' + query,
+        timeout=15
+    ) as response:
+        data = json.loads(response.read().decode('utf-8'))
+
+    return unit_13_v4_D(data['price'])
+
+
+def unit_13_v4_history(symbol):
+    return unit_13_response_records(
+        unit_13_v4_signed_request(
+            'GET', UNIT13_V4_HISTORY,
+            {'symbol': symbol, 'limit': 500, 'page': 0}
+        )
+    )
+
+
+def unit_13_v4_trades(symbol):
+    _, order_path = unit_12_v5_route(unit_13_config())
+    if order_path == UNIT13_V4_ORDER:
+        return []
+    return unit_13_response_records(
+        unit_13_v4_signed_request(
+            'GET', '/capi/v3/userTrades',
+            {'symbol': symbol, 'limit': 100}
+        )
+    )
+
+
+def unit_13_new_client_id(stage):
+    return ('FR13-' + str(stage)[:6] + '-' + uuid.uuid4().hex[:24])[:36]
+
+
+def unit_13_submit_close(symbol, side, quantity, client_id):
+    return unit_13_v4_signed_request(
+        'POST', UNIT13_V4_ORDER,
+        {
+            'symbol': symbol,
+            'side': 'SELL' if side == 'LONG' else 'BUY',
+            'positionSide': side,
+            'type': 'MARKET',
+            'quantity': unit_13_amount(quantity),
+            'newClientOrderId': client_id
+        }
+    )
+
+
+def unit_13_response_details(response):
+    record = dict(response) if isinstance(response, dict) else {}
+
+    if isinstance(record.get('data'), dict):
+        record.update(record['data'])
+
+    exchange_id = record.get('orderId') or record.get('order_id')
+    status = str(record.get('status') or record.get('orderStatus') or '').upper()
+    fill = unit_13_v4_D(record.get('executedQty') or record.get('filledQty') or 0)
+    code = record.get('errorCode')
+
+    if record.get('success') is False or status == 'REJECTED' or (code is not None and str(code) not in ('', '0', '00000')):
+        state = 'REJECTED'
+    elif status in ('CANCELED', 'CANCELLED', 'EXPIRED'):
+        state = status
+    elif status == 'FILLED':
+        state = 'FILLED' if fill > 0 else 'FILL_QUANTITY_UNREPORTED'
+    elif fill > 0:
+        state = 'PARTIALLY_FILLED'
+    elif exchange_id:
+        state = 'ACKNOWLEDGED'
+    else:
+        state = 'SUBMISSION_UNCERTAIN'
+
+    return {
+        'order_id': str(exchange_id) if exchange_id else None,
+        'status': state,
+        'filled_quantity': unit_13_amount(fill),
+        'exchange_status': status,
+        'exchange_response': response
+    }
+
+
+# ============================================================
+# SQLITE DATABASE FOUNDATION
+# ============================================================
+
+def unit_13_db():
+    directory = os.path.dirname(UNIT13_V9_DB_PATH)
+
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+
+    db = sqlite3.connect(UNIT13_V9_DB_PATH, timeout=30)
+    db.row_factory = sqlite3.Row
+    db.execute('PRAGMA journal_mode=WAL')
+
+    db.executescript("""
+
+        CREATE TABLE IF NOT EXISTS unit13_tp_orders (
+            client_id TEXT PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            position_side TEXT NOT NULL,
+            cycle_id TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            quantity TEXT NOT NULL,
+            filled_quantity TEXT NOT NULL DEFAULT '0',
+            exchange_order_id TEXT,
+            status TEXT NOT NULL,
+            exchange_response TEXT,
+            execution_error TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS unit13_tp_cycle_index
+        ON unit13_tp_orders(
+            symbol,position_side,cycle_id,stage
+        );
+
+        CREATE TABLE IF NOT EXISTS unit13_tp_activation (
+            symbol TEXT NOT NULL,
+            side TEXT NOT NULL,
+            cycle_id TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            PRIMARY KEY(symbol,side,cycle_id,stage)
+        );
+
+        CREATE TABLE IF NOT EXISTS unit13_virtual_openings (
+            environment TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            order_key TEXT NOT NULL,
+            parent_cycle_id TEXT NOT NULL,
+            position_side TEXT NOT NULL,
+            entry_stage TEXT NOT NULL,
+            virtual_id TEXT NOT NULL,
+            exchange_order_id TEXT,
+            confirmed_quantity TEXT NOT NULL,
+            confirmed_value TEXT NOT NULL,
+            source TEXT NOT NULL,
+            superseded INTEGER DEFAULT 0,
+            PRIMARY KEY(environment,symbol,order_key)
+        );
+
+        CREATE TABLE IF NOT EXISTS unit13_virtual_adjustments (
+            environment TEXT NOT NULL,
+            virtual_id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            exchange_order_id TEXT NOT NULL,
+            confirmed_quantity TEXT NOT NULL,
+            PRIMARY KEY(
+                environment,
+                virtual_id,
+                action,
+                exchange_order_id
+            )
+        );
+
+    """)
+
+    columns = {
+        r['name']
+        for r in db.execute('PRAGMA table_info(unit13_tp_orders)')
+    }
+
+    if 'environment' not in columns:
+        db.execute("""
+            ALTER TABLE unit13_tp_orders
+            ADD COLUMN environment TEXT
+            NOT NULL DEFAULT 'DEMO'
+        """)
+
+    db.commit()
+    return db
+
+
+def unit_13_initialize_database():
+    with closing(unit_13_db()):
+        pass
+    return True
+
+
+def unit_13_record_order(symbol, side, cycle_id, stage, quantity, client_id):
+    now = int(time.time() * 1000)
+
+    with closing(unit_13_db()) as db, db:
+        db.execute("""
+
+            INSERT INTO unit13_tp_orders (
+                client_id,
+                symbol,
+                position_side,
+                cycle_id,
+                stage,
+                quantity,
+                status,
+                created_at,
+                updated_at,
+                environment
+            )
+
+            VALUES (?,?,?,?,?,?,?,?,?,?)
+
+        """, (
+            client_id, symbol, side, cycle_id, stage,
+            unit_13_amount(quantity), 'SUBMITTING',
+            now, now, unit_13_scope()
+        ))
+
+    return client_id
+
+
+def unit_13_read_transaction(client_id):
+    with closing(unit_13_db()) as db, db:
+        row = db.execute("""
+
+            SELECT * FROM unit13_tp_orders
+            WHERE client_id=?
+
+        """, (client_id,)).fetchone()
+
+    return dict(row) if row else None
+
+
+def unit_13_read_orders(symbol, side, cycle_id, stage=None):
+    sql = """
+
+        SELECT * FROM unit13_tp_orders
+        WHERE environment=?
+        AND symbol=?
+        AND position_side=?
+        AND cycle_id=?
+
+    """
+
+    args = [unit_13_scope(), symbol, side, cycle_id]
+
+    if stage is not None:
+        sql += ' AND stage=?'
+        args.append(stage)
+
+    with closing(unit_13_db()) as db, db:
+        rows = db.execute(
+            sql + ' ORDER BY created_at,client_id', args
+        ).fetchall()
+
+    return [dict(row) for row in rows]
+
+
+def unit_13_update_order(client_id, status, exchange_order_id=None, filled_quantity=None, exchange_response=None, execution_error=None):
+    D = unit_13_v4_D
+
+    with closing(unit_13_db()) as db, db:
+        row = db.execute("""
+
+            SELECT * FROM unit13_tp_orders
+            WHERE client_id=?
+
+        """, (client_id,)).fetchone()
+
+        if row is None:
+            raise ValueError('TRANSACTION_NOT_FOUND')
+
+        previous = D(row['filled_quantity'])
+
+        fill = previous if filled_quantity is None else max(previous, D(filled_quantity))
+
+        if fill >= D(row['quantity']):
+            status = 'FILLED'
+        elif status == 'FILLED':
+            status = 'FILL_QUANTITY_UNREPORTED'
+
+        if unit_13_terminal_status(row['status']) and fill == previous and (not unit_13_terminal_status(status)):
+            status = row['status']
+
+        changed = fill != previous or status != row['status']
+
+        db.execute("""
+
+            UPDATE unit13_tp_orders
+            SET status=?,
+                filled_quantity=?,
+                exchange_order_id=COALESCE(
+                    ?,exchange_order_id
+                ),
+                exchange_response=COALESCE(
+                    ?,exchange_response
+                ),
+                execution_error=?,
+                updated_at=?
+            WHERE client_id=?
+
+        """, (
+            status,
+            unit_13_amount(fill),
+            str(exchange_order_id) if exchange_order_id else None,
+            json.dumps(exchange_response, default=str) if exchange_response is not None else None,
+            execution_error,
+            int(time.time() * 1000) if changed else row['updated_at'],
+            client_id
+        ))
+
+
+def unit_13_terminal_status(status):
+    return str(status).upper() in (
+        'FILLED', 'CANCELED', 'CANCELLED',
+        'EXPIRED', 'REJECTED', 'PARTIAL_TERMINAL',
+        'TERMINAL_UNFILLED'
+    )
+
+
+def unit_13_find_history_order(order, history):
+    matches = []
+
+    for r in history:
+        cid = str(r.get('clientOrderId') or r.get('newClientOrderId') or '')
+        oid = str(r.get('orderId') or '')
+        expected_id = str(order.get('exchange_order_id') or '')
+
+        if not (cid and cid == order['client_id'] or (expected_id and oid == expected_id)):
+            continue
+
+        if expected_id and oid and (oid != expected_id):
+            continue
+
+        if cid and cid != order['client_id']:
+            continue
+
+        if r.get('symbol') and r['symbol'] != order['symbol']:
+            continue
+
+        if r.get('positionSide') and r['positionSide'] != order['position_side']:
+            continue
+
+        matches.append(r)
+
+    return max(
+        matches,
+        key=lambda r: (
+            unit_13_v4_D(r.get('executedQty') or r.get('filledQty') or 0),
+            int(r.get('updateTime') or r.get('time') or 0)
+        ),
+        default=None
+    )
+
+
+def unit_13_reconcile_order(order, history):
+    record = unit_13_find_history_order(order, history)
+
+    if record is not None:
+        d = unit_13_response_details(record)
+        unit_13_update_order(
+            order['client_id'],
+            d['status'],
+            d['order_id'],
+            d['filled_quantity'],
+            exchange_response=record
+        )
+        return unit_13_read_transaction(order['client_id'])
+
+    return order
+
+
+def unit_13_reconcile_cycle(symbol, side, cycle_id, history=None):
+    D = unit_13_v4_D
+    error = None
+
+    if history is None:
+        try:
+            history = unit_13_v4_history(symbol)
+        except Exception as exc:
+            history, error = ([], str(exc))
+
+    totals = {s: D(0) for s in ('TP1', 'TP2', 'TP3')}
+    unresolved = dict(totals)
+    orders = []
+    counted = set()
+
+    for order in unit_13_read_orders(symbol, side, cycle_id):
+        try:
+            order = unit_13_reconcile_order(order, history)
+        except Exception as exc:
+            error = str(exc)
+
+        orders.append(order)
+
+        stage = order['stage']
+        identity = order.get('exchange_order_id') or order['client_id']
+
+        if stage not in totals or identity in counted:
+            continue
+
+        counted.add(identity)
+        fill = D(order['filled_quantity'])
+        totals[stage] += fill
+
+        if not unit_13_terminal_status(order['status']):
+            unresolved[stage] += max(D(0), D(order['quantity']) - fill)
+
+    return {
+        'filled': totals,
+        'pending': {s: q > 0 for s, q in unresolved.items()},
+        'unresolved_quantity': unresolved,
+        'orders': orders,
+        'history_error': error
+    }
+
+
+def unit_13_submission_error(exc):
+    http = getattr(exc, 'http_status', None)
+
+    return {
+        'status': 'REJECTED' if http in (400, 401, 403, 404, 405, 422, 429) else 'SUBMISSION_UNCERTAIN',
+        'http_status': http,
+        'exchange_response': getattr(exc, 'exchange_response', None),
+        'error': str(exc)
+    }
+
+
+def unit_13_execute_tp(symbol, side, cycle_id, stage, quantity):
+    D = unit_13_v4_D
+    cid = unit_13_new_client_id(stage)
+
+    unit_13_record_order(
+        symbol, side, cycle_id, stage, quantity, cid
+    )
+
+    try:
+        response = unit_13_submit_close(symbol, side, quantity, cid)
+        details = unit_13_response_details(response)
+
+        unit_13_update_order(
+            cid, details['status'], details['order_id'],
+            details['filled_quantity'], exchange_response=response
+        )
+
+    except Exception as exc:
+        failure = unit_13_submission_error(exc)
+
+        unit_13_update_order(
+            cid, failure['status'],
+            exchange_response=failure['exchange_response'],
+            execution_error=failure['error']
+        )
+
+    order = unit_13_read_transaction(cid)
+
+    try:
+        order = unit_13_reconcile_order(
+            order, unit_13_v4_history(symbol)
+        )
+    except Exception:
+        pass
+
+    fill = D(order['filled_quantity'])
+    remaining = max(D(0), D(quantity) - fill)
+
+    return {
+        'symbol': symbol,
+        'position_side': side,
+        'cycle_id': cycle_id,
+        'stage': stage,
+        'client_id': cid,
+        'order_id': order['exchange_order_id'],
+        'status': order['status'],
+        'attempted': True,
+        'completed': remaining == 0,
+        'requested_quantity': unit_13_amount(quantity),
+        'filled_quantity': unit_13_amount(fill),
+        'remaining_quantity': unit_13_amount(remaining),
+        'exchange_write': bool(fill > 0 or (order['exchange_order_id'] and order['status'] != 'REJECTED')),
+        'submission_uncertain': not unit_13_terminal_status(order['status']) and remaining > 0,
+        'retry_available': remaining > 0 and unit_13_terminal_status(order['status']),
+        'exchange_response': order['exchange_response'],
+        'error': order['execution_error']
+    }
+
+
+# ============================================================
+# END PART 1 OF 3
+# PART 2 FOLLOWS
+# ============================================================
+
+
+
+    
+
+# ============================================================
 # COMPLETE UNIT 13 - PART 3 OF 3
 # DIRECT TP1/TP2 AND INDEPENDENT TP3 HANDOVER
 # ============================================================
