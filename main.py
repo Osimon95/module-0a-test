@@ -23681,6 +23681,2398 @@ def unit15_report(
 # ZERO INDENTATION
 # ============================================================
     
+
+
+# ============================================================
+# COMPLETE UNIT 15 V8
+# PART 3 OF 3
+# TELEGRAM, WORKER, SCHEDULER AND SCAN HANDOVER
+# ============================================================
+
+import queue as _u15_queue
+
+_UNIT15_HANDOVER_QUEUE = _u15_queue.SimpleQueue()
+
+
+# ============================================================
+# INDEPENDENT REPORTING HEALTH
+# ============================================================
+
+def unit15_health_set(component, error=None):
+
+    with _UNIT15_HEALTH_LOCK:
+
+        _UNIT15_HEALTH[component] = {
+
+            'error': (
+                str(error)[:250]
+                if error
+                else None
+            ),
+
+            'updated_at': unit15_now_ms(),
+
+        }
+
+
+def unit15_health_errors():
+
+    with _UNIT15_HEALTH_LOCK:
+
+        return [
+
+            name + ':' + item['error']
+
+            for name, item in _UNIT15_HEALTH.items()
+
+            if item.get('error')
+
+        ]
+
+
+# ============================================================
+# TELEGRAM API
+# ============================================================
+
+def unit15_telegram_api(method, values):
+
+    token = _u15_os.getenv(
+        'TELEGRAM_BOT_TOKEN',
+        ''
+    ).strip()
+
+    if not token:
+
+        raise RuntimeError(
+            'TELEGRAM_TOKEN_MISSING'
+        )
+
+    request = _u15_http.Request(
+
+        'https://api.telegram.org/bot'
+        + token
+        + '/'
+        + method,
+
+        data=_u15_url.urlencode(
+            values
+        ).encode('utf-8'),
+
+        method='POST'
+
+    )
+
+    try:
+
+        with _u15_http.urlopen(
+            request,
+            timeout=20
+        ) as response:
+
+            reply = _u15_json.loads(
+                response.read().decode('utf-8')
+            )
+
+    except _u15_error.HTTPError as exc:
+
+        description = ''
+
+        try:
+
+            description = str(
+
+                _u15_json.loads(
+                    exc.read().decode('utf-8')
+                ).get('description', '')
+
+            )
+
+        except Exception:
+
+            pass
+
+        raise RuntimeError(
+
+            f'TELEGRAM HTTP {exc.code} '
+
+            + description.replace(
+                token,
+                '[REDACTED]'
+            )[:200]
+
+        ) from None
+
+    except Exception as exc:
+
+        raise RuntimeError(
+
+            'TELEGRAM CONNECTION '
+
+            + type(exc).__name__
+
+        ) from None
+
+    if not isinstance(reply, dict):
+
+        raise RuntimeError(
+            'TELEGRAM INVALID RESPONSE'
+        )
+
+    if reply.get('ok') is not True:
+
+        description = str(
+            reply.get('description', '')
+        ).replace(
+            token,
+            '[REDACTED]'
+        )
+
+        raise RuntimeError(
+
+            f"TELEGRAM API "
+            f"{reply.get('error_code', 'UNKNOWN')} "
+            f"{description[:200]}"
+
+        )
+
+    return reply
+
+
+# ============================================================
+# TELEGRAM MESSAGE DELIVERY
+# ============================================================
+
+def unit15_send_message(
+    message,
+    attempts=3
+):
+
+    chat_id = _u15_os.getenv(
+        'TELEGRAM_CHAT_ID',
+        ''
+    ).strip()
+
+    if not chat_id:
+
+        error = 'TELEGRAM_CHAT_ID_MISSING'
+
+        unit15_health_set(
+            'TELEGRAM_SEND',
+            error
+        )
+
+        return {
+
+            'delivered': False,
+
+            'message_id': None,
+
+            'error': error,
+
+        }
+
+    last_error = None
+
+    for attempt in range(
+        1,
+        attempts + 1
+    ):
+
+        try:
+
+            reply = unit15_telegram_api(
+
+                'sendMessage',
+
+                {
+
+                    'chat_id': chat_id,
+
+                    'text': str(message),
+
+                }
+
+            )
+
+            mid = reply.get(
+                'result',
+                {}
+            ).get('message_id')
+
+            if mid is None:
+
+                raise RuntimeError(
+                    'TELEGRAM MESSAGE ID MISSING'
+                )
+
+            unit15_health_set(
+                'TELEGRAM_SEND'
+            )
+
+            return {
+
+                'delivered': True,
+
+                'message_id': str(mid),
+
+                'error': None,
+
+            }
+
+        except Exception as exc:
+
+            last_error = str(exc)[:250]
+
+            unit15_health_set(
+                'TELEGRAM_SEND',
+                last_error
+            )
+
+            print(
+
+                'UNIT 15 TELEGRAM ERROR =',
+
+                last_error,
+
+                flush=True
+
+            )
+
+            if any(
+
+                code in last_error
+
+                for code in (
+
+                    'HTTP 400',
+
+                    'HTTP 401',
+
+                    'HTTP 403',
+
+                    'HTTP 429',
+
+                    'API 400',
+
+                    'API 401',
+
+                    'API 403',
+
+                    'API 429',
+
+                    'TOKEN_MISSING',
+
+                )
+
+            ):
+
+                break
+
+            if attempt < attempts:
+
+                _u15_time.sleep(
+                    3 * attempt
+                )
+
+    return {
+
+        'delivered': False,
+
+        'message_id': None,
+
+        'error': last_error,
+
+    }
+
+
+def unit15_telegram(message):
+
+    return bool(
+
+        unit15_send_message(
+            message
+        )['delivered']
+
+    )
+
+
+# ============================================================
+# PERSISTENT NOTIFICATION DELIVERY
+# DEMO AND LIVE REPORTING DATABASES
+# ============================================================
+
+def unit15_flush_notifications():
+
+    if not _UNIT15_NOTIFICATION_LOCK.acquire(
+        blocking=False
+    ):
+
+        return 0
+
+    count = 0
+
+    try:
+
+        for scope in (
+            'DEMO',
+            'LIVE'
+        ):
+
+            if not _u15_os.path.exists(
+                unit15_database_path(scope)
+            ):
+
+                continue
+
+            for record in (
+                unit15_pending_notifications(scope)[:20]
+            ):
+
+                delivery = unit15_send_message(
+
+                    record['message'],
+
+                    attempts=1
+
+                )
+
+                unit15_update_notification(
+
+                    record['notification_id'],
+
+                    delivery['delivered'],
+
+                    delivery.get('message_id'),
+
+                    scope
+
+                )
+
+                if delivery['delivered']:
+
+                    count += 1
+
+                else:
+
+                    return count
+
+        return count
+
+    finally:
+
+        _UNIT15_NOTIFICATION_LOCK.release()
+
+
+# ============================================================
+# INDEPENDENT FIVE-MINUTE EQUITY POLLING
+# ============================================================
+
+def unit15_poll_equity():
+
+    scope = unit15_scope()
+
+    now = _u15_time.monotonic()
+
+    last = _UNIT15_LAST_EQUITY_POLL.get(
+        scope
+    )
+
+    if (
+
+        last is not None
+
+        and now - last < _UNIT15_EQUITY_POLL_SECONDS
+
+    ):
+
+        return None
+
+    _UNIT15_LAST_EQUITY_POLL[scope] = now
+
+    try:
+
+        snapshot = unit15_equity_snapshot()
+
+        unit15_health_set('EQUITY')
+
+        print(
+
+            'UNIT 15 EQUITY SNAPSHOT =',
+
+            snapshot['equity'],
+
+            unit15_asset(),
+
+            flush=True
+
+        )
+
+        return snapshot
+
+    except Exception as exc:
+
+        unit15_health_set(
+            'EQUITY',
+            str(exc)
+        )
+
+        print(
+
+            'UNIT 15 EQUITY ERROR =',
+
+            type(exc).__name__,
+
+            flush=True
+
+        )
+
+        return None
+
+
+# ============================================================
+# ON-DEMAND TELEGRAM REPORT COMMANDS
+# ============================================================
+
+def unit15_poll_commands():
+
+    global _UNIT15_NEXT_POLL
+
+    if not UNIT15_ON_DEMAND:
+
+        return []
+
+    now = _u15_time.monotonic()
+
+    if now < _UNIT15_NEXT_POLL:
+
+        return []
+
+    chat_id = _u15_os.getenv(
+        'TELEGRAM_CHAT_ID',
+        ''
+    ).strip()
+
+    if not chat_id or not _u15_os.getenv(
+        'TELEGRAM_BOT_TOKEN',
+        ''
+    ).strip():
+
+        unit15_health_set(
+
+            'TELEGRAM_POLL',
+
+            'TELEGRAM CONFIGURATION MISSING'
+
+        )
+
+        _UNIT15_NEXT_POLL = now + 60
+
+        return []
+
+    # Telegram offset is shared between demo and live.
+
+    offset = unit15_state_get(
+
+        'TELEGRAM_OFFSET',
+
+        None,
+
+        'DEMO'
+
+    )
+
+    params = {
+
+        'timeout': 0,
+
+        'limit': 100,
+
+    }
+
+    if offset is not None:
+
+        params['offset'] = int(offset)
+
+    try:
+
+        updates = unit15_telegram_api(
+
+            'getUpdates',
+
+            params
+
+        ).get(
+            'result',
+            []
+        )
+
+        if not isinstance(updates, list):
+
+            raise RuntimeError(
+                'TELEGRAM INVALID UPDATES'
+            )
+
+        aliases = {
+
+            '/report': 8,
+
+            '/report1h': 1,
+
+            '/report8h': 8,
+
+            '/report24h': 24,
+
+        }
+
+        received = []
+
+        for update in sorted(
+
+            updates,
+
+            key=lambda item: item.get(
+                'update_id',
+                0
+            )
+
+        ):
+
+            uid = update.get('update_id')
+
+            if uid is None:
+
+                continue
+
+            uid = int(uid)
+
+            message = (
+
+                update.get('message')
+
+                or update.get('edited_message')
+
+                or {}
+
+            )
+
+            sender = str(
+
+                (
+                    message.get('chat')
+                    or {}
+                ).get('id')
+
+            )
+
+            if sender == chat_id:
+
+                text = str(
+                    message.get('text')
+                    or ''
+                ).strip()
+
+                command = (
+
+                    text.split(' ', 1)[0]
+
+                    .split('@', 1)[0]
+
+                    .lower()
+
+                )
+
+                hours = aliases.get(command)
+
+                if hours is not None:
+
+                    unit15_store_command(
+
+                        uid,
+
+                        command,
+
+                        hours
+
+                    )
+
+                    received.append(hours)
+
+                    print(
+
+                        'UNIT 15 COMMAND RECEIVED =',
+
+                        command,
+
+                        flush=True
+
+                    )
+
+            offset = max(
+
+                int(offset or 0),
+
+                uid + 1
+
+            )
+
+            unit15_state_set(
+
+                'TELEGRAM_OFFSET',
+
+                offset,
+
+                'DEMO'
+
+            )
+
+        unit15_health_set('TELEGRAM_POLL')
+
+        _UNIT15_NEXT_POLL = (
+
+            _u15_time.monotonic()
+
+            + _UNIT15_POLL_SECONDS
+
+        )
+
+        return received
+
+    except Exception as exc:
+
+        unit15_health_set(
+
+            'TELEGRAM_POLL',
+
+            str(exc)
+
+        )
+
+        _UNIT15_NEXT_POLL = (
+
+            _u15_time.monotonic()
+
+            + 60
+
+        )
+
+        print(
+
+            'UNIT 15 TELEGRAM POLL ERROR =',
+
+            str(exc)[:200],
+
+            flush=True
+
+        )
+
+        return []
+
+
+# ============================================================
+# PERSISTENT ON-DEMAND COMMAND EXECUTION
+# ============================================================
+
+def unit15_process_commands():
+
+    if not UNIT15_ON_DEMAND:
+
+        return 0
+
+    count = 0
+
+    scope = unit15_scope()
+
+    for record in (
+        unit15_pending_commands()[:10]
+    ):
+
+        if unit15_scope() != scope:
+
+            break
+
+        uid = int(record['update_id'])
+
+        key = 'COMMAND:' + str(uid)
+
+        end = _U15_DT.fromtimestamp(
+
+            record['received_at'] / 1000,
+
+            tz=_UNIT15_TZ
+
+        )
+
+        if unit15_report_delivered(key) or unit15_report(
+
+            hours=record['report_hours'],
+
+            notification='ON_DEMAND',
+
+            end=end,
+
+            report_key=key
+
+        ):
+
+            if unit15_scope() != scope:
+
+                break
+
+            unit15_complete_command(uid)
+
+            count += 1
+
+    return count
+
+
+# ============================================================
+# AUTOMATIC 8-HOUR REPORT SCHEDULING
+# 05:00 / 13:00 / 21:00 WAT
+# ============================================================
+
+def unit15_due_slots(now):
+
+    slots = []
+
+    for days_back in (1, 0):
+
+        day = (
+
+            now
+
+            - _U15_TD(days=days_back)
+
+        ).date()
+
+        for hour in _UNIT15_SLOTS:
+
+            slot = _U15_DT(
+
+                day.year,
+
+                day.month,
+
+                day.day,
+
+                hour,
+
+                tzinfo=_UNIT15_TZ
+
+            )
+
+            minutes = (
+
+                now - slot
+
+            ).total_seconds() / 60
+
+            if 0 <= minutes <= _UNIT15_CATCHUP_MINUTES:
+
+                slots.append(slot)
+
+    return sorted(slots)
+
+
+def unit15_register_due_reports():
+
+    if not UNIT15_8H_ENABLED:
+
+        return 0
+
+    count = 0
+
+    for slot in unit15_due_slots(
+        unit15_now()
+    ):
+
+        key = (
+
+            'SCHEDULED:'
+
+            + slot.strftime('%Y-%m-%d %H:%M')
+
+        )
+
+        if unit15_report_record(key) is None:
+
+            unit15_register_report(
+
+                key,
+
+                8,
+
+                'SCHEDULED_8H',
+
+                int(slot.timestamp() * 1000)
+
+            )
+
+            count += 1
+
+    return count
+
+
+def unit15_pending_scheduled_reports():
+
+    return unit15_rows(
+
+        """
+
+        SELECT *
+
+        FROM unit15_report_delivery
+
+        WHERE state='PENDING'
+
+        AND notification='SCHEDULED_8H'
+
+        ORDER BY window_end
+
+        """
+
+    )
+
+
+def unit15_process_scheduled_reports():
+
+    if not UNIT15_8H_ENABLED:
+
+        return 0
+
+    unit15_register_due_reports()
+
+    count = 0
+
+    scope = unit15_scope()
+
+    for record in (
+        unit15_pending_scheduled_reports()[:3]
+    ):
+
+        if unit15_scope() != scope:
+
+            break
+
+        end = _U15_DT.fromtimestamp(
+
+            record['window_end'] / 1000,
+
+            tz=_UNIT15_TZ
+
+        )
+
+        if unit15_report(
+
+            8,
+
+            'SCHEDULED_8H',
+
+            end,
+
+            record['report_key']
+
+        ):
+
+            count += 1
+
+    return count
+
+
+# ============================================================
+# MANUAL DEMO CONTROLLER STATUS
+# REPORTING ONLY
+# ============================================================
+
+def unit15_manual_controller_status():
+
+    command = _u15_os.getenv(
+
+        'DEMO_POSITION_CONTROL',
+
+        'OFF'
+
+    ).strip().upper()
+
+    valid = {
+
+        'OFF',
+
+        'INSPECT',
+
+        'STATUS',
+
+        'CLOSE_LONG',
+
+        'CLOSE_SHORT',
+
+        'CLOSE_ALL',
+
+    }
+
+    return {
+
+        'manual_controller_available': callable(
+            globals().get('dpc_process')
+        ),
+
+        'manual_command': command,
+
+        'manual_command_valid': command in valid,
+
+        'manual_close_armed': unit15_flag(
+            'DEMO_CONTROL_ARM',
+            'NO'
+        ),
+
+        'manual_control_active': command != 'OFF',
+
+        'reporting_independent': True,
+
+        'exchange_write': False,
+
+    }
+
+
+# ============================================================
+# PERSISTENT CONFIRMED EXECUTION NOTIFICATION QUEUE
+# ============================================================
+
+def unit15_queue_scoped_notification(
+    notification_id,
+    message,
+    scope
+):
+
+    now = unit15_now_ms()
+
+    return unit15_write(
+
+        """
+
+        INSERT OR IGNORE INTO
+        unit15_notifications (
+
+            notification_id,
+
+            message,
+
+            state,
+
+            created_at,
+
+            updated_at
+
+        )
+
+        VALUES (?, ?, 'PENDING', ?, ?)
+
+        """,
+
+        (
+
+            str(notification_id),
+
+            str(message),
+
+            now,
+
+            now
+
+        ),
+
+        scope
+
+    ) > 0
+
+
+def unit15_confirmed_quantity(execution):
+
+    value = execution.get(
+        'attempt_confirmed_filled'
+    )
+
+    if value is None:
+
+        value = unit15_value(
+
+            execution,
+
+            'confirmed_filled',
+
+            'confirmed_quantity',
+
+            'filled_quantity',
+
+            'executedQty',
+
+            'filledQty'
+
+        )
+
+    return unit15_num(value)
+
+
+def unit15_quantity_text(value):
+
+    return format(
+
+        _U15_D(str(value)).normalize(),
+
+        'f'
+
+    )
+
+
+# ============================================================
+# CONFIRMED EXECUTION NOTIFICATIONS
+# ============================================================
+
+def unit15_queue_execution_notice(
+    symbol,
+    side,
+    action,
+    execution,
+    scope=None
+):
+
+    if not isinstance(execution, dict):
+
+        return False
+
+    scope = scope or unit15_scope()
+
+    filled = unit15_confirmed_quantity(
+        execution
+    )
+
+    order_id = unit15_value(
+
+        execution,
+
+        'exchange_order_id',
+
+        'order_id',
+
+        'orderId'
+
+    )
+
+    if filled is None or filled <= 0 or not order_id:
+
+        return False
+
+    symbol = str(
+
+        execution.get('symbol')
+
+        or symbol
+
+        or ''
+
+    ).upper()
+
+    side = str(
+
+        execution.get('position_side')
+
+        or side
+
+        or ''
+
+    ).upper()
+
+    action = str(
+
+        action
+
+        or execution.get('action')
+
+        or ''
+
+    ).upper()
+
+    if not symbol or not action:
+
+        return False
+
+    quantity = unit15_quantity_text(filled)
+
+    legacy = (
+        f'EXECUTION:{symbol}:{action}:{order_id}'
+    )
+
+    # Preserve notification records generated
+    # by the previous Unit 15.
+
+    old = unit15_rows(
+
+        """
+
+        SELECT message
+
+        FROM unit15_notifications
+
+        WHERE notification_id=?
+
+        """,
+
+        (legacy,),
+
+        scope
+
+    )
+
+    for row in old:
+
+        for line in row['message'].splitlines():
+
+            if line.startswith(
+                'Confirmed quantity:'
+            ):
+
+                old_qty = unit15_num(
+
+                    line.split(':', 1)[1].strip()
+
+                )
+
+                if old_qty is not None and old_qty >= filled:
+
+                    return False
+
+    notification_id = (
+
+        legacy
+
+        + ':'
+
+        + quantity
+
+    )
+
+    message = (
+
+        f'WEEX {scope} EXECUTION\n'
+
+        f'Symbol: {symbol}\n'
+
+        f'Position: {side}\n'
+
+        f'Action: {action}\n'
+
+        f'Confirmed quantity: {quantity}\n'
+
+        f'Order ID: {order_id}'
+
+    )
+
+    if execution.get('cycle_id'):
+
+        message += (
+
+            '\nCycle ID: '
+
+            + str(execution['cycle_id'])
+
+        )
+
+    return unit15_queue_scoped_notification(
+
+        notification_id,
+
+        message,
+
+        scope
+
+    )
+
+
+# ============================================================
+# UNIT 14 V7 CONFIRMED TRANSACTION HANDOVER
+# H1, H2, R1, R2, B1-B5, BREAK-EVEN AND TP3
+# ============================================================
+
+def unit15_process_unit14_result(
+    unit_14_result,
+    scope=None
+):
+
+    if not isinstance(unit_14_result, dict):
+
+        return {
+
+            'received': False,
+
+            'notifications': 0,
+
+        }
+
+    scope = scope or unit15_scope()
+
+    symbol = (
+
+        unit_14_result.get('symbol')
+
+        or unit15_active_order_symbol()
+
+    )
+
+    count = 0
+
+    records = {}
+
+    authoritative = set()
+
+    # --------------------------------------------------------
+    # NORMALIZE ACTUAL CONFIRMED ORDER RECORDS
+    # --------------------------------------------------------
+
+    def collect(
+        record,
+        fallback_symbol=None,
+        side=None,
+        action=None,
+        persisted=False
+    ):
+
+        if not isinstance(record, dict):
+
+            return
+
+        row = dict(record)
+
+        row['symbol'] = (
+
+            row.get('symbol')
+
+            or fallback_symbol
+
+            or symbol
+
+        )
+
+        row['position_side'] = (
+
+            row.get('position_side')
+
+            or row.get('side')
+
+            or side
+
+        )
+
+        row['action'] = (
+
+            row.get('action')
+
+            or action
+
+            or row.get('stage')
+
+        )
+
+        oid = unit15_value(
+
+            row,
+
+            'exchange_order_id',
+
+            'order_id',
+
+            'orderId'
+
+        )
+
+        qty = unit15_confirmed_quantity(row)
+
+        if not oid or qty is None or qty <= 0:
+
+            return
+
+        key = (
+
+            row['symbol'],
+
+            str(oid),
+
+            str(row['action']).upper()
+
+        )
+
+        old = records.get(key)
+
+        if key in authoritative and not persisted:
+
+            return
+
+        if (
+
+            old is None
+
+            or persisted
+
+            or qty > unit15_confirmed_quantity(old)
+
+        ):
+
+            records[key] = row
+
+        if persisted:
+
+            authoritative.add(key)
+
+    # --------------------------------------------------------
+    # UNIT 14 V7 PERSISTENT CONFIRMED TRANSACTIONS
+    # --------------------------------------------------------
+
+    for row in (
+
+        unit_14_result.get('confirmed_transactions')
+
+        or []
+
+    ):
+
+        collect(
+            row,
+            persisted=True
+        )
+
+    # --------------------------------------------------------
+    # CURRENT EXECUTION EVENTS
+    # --------------------------------------------------------
+
+    for row in (
+
+        unit_14_result.get('execution_events')
+
+        or []
+
+    ):
+
+        collect(row)
+
+    # --------------------------------------------------------
+    # EXISTING AND LEGACY POSITION RESULTS
+    # --------------------------------------------------------
+
+    for outcome in (
+
+        unit_14_result.get('position_results')
+
+        or [unit_14_result]
+
+    ):
+
+        if not isinstance(outcome, dict):
+
+            continue
+
+        sym = (
+
+            outcome.get('symbol')
+
+            or symbol
+
+        )
+
+        side = str(
+
+            outcome.get('position_side')
+
+            or outcome.get('original_side')
+
+            or ''
+
+        ).upper()
+
+        other = {
+
+            'LONG': 'SHORT',
+
+            'SHORT': 'LONG',
+
+        }.get(side, '')
+
+        for row in (
+
+            outcome.get('execution_events')
+
+            or []
+
+        ):
+
+            collect(
+                row,
+                sym,
+                side
+            )
+
+        stage = str(
+
+            outcome.get('stage')
+
+            or ''
+
+        ).upper()
+
+        # ----------------------------------------------------
+        # HEDGE AND RECOVERY
+        # ----------------------------------------------------
+
+        if stage in (
+            'H1',
+            'H2',
+            'R1',
+            'R2'
+        ):
+
+            hedge = stage.startswith('H')
+
+            collect(
+
+                outcome.get('close_record'),
+
+                sym,
+
+                side if hedge else other,
+
+                stage + '-C'
+
+            )
+
+            collect(
+
+                outcome.get('open_record'),
+
+                sym,
+
+                other if hedge else side,
+
+                stage + (
+                    '-H'
+                    if hedge
+                    else '-O'
+                )
+
+            )
+
+        # ----------------------------------------------------
+        # BACKUP EXECUTIONS
+        # ----------------------------------------------------
+
+        backup = outcome.get(
+            'backup_execution'
+        )
+
+        if isinstance(backup, dict):
+
+            backup_stage = str(
+
+                outcome.get('backup_submitted_stage')
+
+                or ''
+
+            )
+
+            action = (
+
+                backup.get('action')
+
+                or (
+
+                    backup_stage
+
+                    if backup_stage.startswith('B')
+
+                    else 'B' + backup_stage
+
+                )
+
+            )
+
+            collect(
+
+                backup,
+
+                sym,
+
+                side,
+
+                action
+
+            )
+
+        # ----------------------------------------------------
+        # BREAK-EVEN AND TP3
+        # ----------------------------------------------------
+
+        collect(
+
+            outcome.get('breakeven_execution'),
+
+            sym,
+
+            side,
+
+            'BE-C'
+
+        )
+
+        collect(
+
+            outcome.get('tp3_execution'),
+
+            sym,
+
+            side,
+
+            'TP3-C'
+
+        )
+
+    for row in records.values():
+
+        count += int(
+
+            unit15_queue_execution_notice(
+
+                row['symbol'],
+
+                row.get('position_side'),
+
+                row.get('action'),
+
+                row,
+
+                scope
+
+            )
+
+        )
+
+    return {
+
+        'received': True,
+
+        'notifications': count,
+
+    }
+
+
+# ============================================================
+# UNIT 13 CONFIRMED TP NOTIFICATIONS
+# SAME NOTIFICATION IDs AS CONTINUOUS SCAN V5
+# ============================================================
+
+def unit15_process_unit13_result(
+    unit13,
+    scope=None
+):
+
+    if not isinstance(unit13, dict):
+
+        return 0
+
+    scope = scope or unit15_scope()
+
+    count = 0
+
+    for row in (
+
+        unit13.get('tp_confirmed_transactions')
+
+        or []
+
+    ):
+
+        if not isinstance(row, dict):
+
+            continue
+
+        stage = str(
+
+            row.get('stage')
+
+            or row.get('action')
+
+            or ''
+
+        ).upper().removesuffix('-C')
+
+        if stage not in (
+            'TP1',
+            'TP2'
+        ):
+
+            continue
+
+        filled = unit15_confirmed_quantity(row)
+
+        oid = unit15_value(
+
+            row,
+
+            'exchange_order_id',
+
+            'order_id',
+
+            'orderId'
+
+        )
+
+        if filled is None or filled <= 0 or not oid:
+
+            continue
+
+        symbol = row.get('symbol')
+
+        side = (
+
+            row.get('position_side')
+
+            or row.get('side')
+
+        )
+
+        quantity = unit15_quantity_text(filled)
+
+        prefix = (
+
+            'UNIT13:'
+
+            if scope == 'DEMO'
+
+            else 'UNIT13:LIVE:'
+
+        )
+
+        notification_id = prefix + ':'.join(
+
+            map(
+
+                str,
+
+                (
+
+                    symbol,
+
+                    side,
+
+                    stage,
+
+                    oid,
+
+                    quantity
+
+                )
+
+            )
+
+        )
+
+        message = (
+
+            f'WEEX {scope} TP EXECUTION\n'
+
+            f'Symbol: {symbol}\n'
+
+            f'Position: {side}\n'
+
+            f'Stage: {stage}\n'
+
+            f'Confirmed filled quantity: {quantity}\n'
+
+            f'Order ID: {oid}'
+
+        )
+
+        count += int(
+
+            unit15_queue_scoped_notification(
+
+                notification_id,
+
+                message,
+
+                scope
+
+            )
+
+        )
+
+    return count
+
+
+# ============================================================
+# BACKGROUND EXECUTION NOTIFICATION HANDOVER
+# ============================================================
+
+def unit15_drain_handover():
+
+    count = 0
+
+    for _ in range(50):
+
+        try:
+
+            scope, unit13, unit14 = (
+                _UNIT15_HANDOVER_QUEUE.get_nowait()
+            )
+
+        except _u15_queue.Empty:
+
+            break
+
+        try:
+
+            count += unit15_process_unit13_result(
+
+                unit13,
+
+                scope
+
+            )
+
+            count += unit15_process_unit14_result(
+
+                unit14,
+
+                scope
+
+            )['notifications']
+
+        except Exception:
+
+            _UNIT15_HANDOVER_QUEUE.put(
+
+                (
+                    scope,
+                    unit13,
+                    unit14
+                )
+
+            )
+
+            raise
+
+    return count
+
+
+# ============================================================
+# PERSISTENT STARTUP NOTIFICATION
+# ============================================================
+
+def unit15_startup_notification():
+
+    if not UNIT15_STARTUP_NOTIFY:
+
+        return False
+
+    scope = unit15_scope()
+
+    market, demo = unit15_active_symbols()
+
+    message = (
+
+        f'WEEX {scope} UNIT 15 V8\n'
+
+        'Reporting worker started\n'
+
+        f'Market symbol: {market}\n'
+
+        f'Active order symbol: '
+        f'{unit15_active_order_symbol()}\n'
+
+        'Schedule: 05:00 / 13:00 / 21:00 WAT\n'
+
+        'Commands: /report, /report1h, '
+        '/report8h, /report24h\n'
+
+        'Reporting independent of BOT_MODE\n'
+
+        f'Startup time: '
+        f'{unit15_now():%Y-%m-%d %H:%M:%S} WAT'
+
+    )
+
+    return unit15_queue_scoped_notification(
+
+        'UNIT15:STARTUP:V8:' + scope,
+
+        message,
+
+        scope
+
+    )
+
+
+# ============================================================
+# INDEPENDENT REPORTING WORKER TASKS
+# ============================================================
+
+def unit15_worker_task(
+    component,
+    function,
+    clear_health=True
+):
+
+    try:
+
+        result = function()
+
+        if clear_health:
+
+            unit15_health_set(component)
+
+        return result
+
+    except Exception as exc:
+
+        unit15_health_set(
+
+            component,
+
+            str(exc)
+
+        )
+
+        print(
+
+            'UNIT 15',
+
+            component,
+
+            'ERROR =',
+
+            type(exc).__name__,
+
+            flush=True
+
+        )
+
+        return None
+
+
+def unit15_worker_symbol():
+
+    symbol = unit15_register_symbol()
+
+    if symbol:
+
+        unit15_contract_multiplier(
+            symbol
+        )
+
+    return symbol
+
+
+# ============================================================
+# INDEPENDENT REPORTING WORKER
+# ============================================================
+
+def unit15_worker():
+
+    print(
+
+        'UNIT 15 V8 REPORTING WORKER STARTED',
+
+        flush=True
+
+    )
+
+    print(
+
+        'UNIT 15 SCHEDULE = '
+        '05:00 / 13:00 / 21:00 WAT',
+
+        flush=True
+
+    )
+
+    print(
+
+        'UNIT 15 EXCHANGE WRITE = NONE',
+
+        flush=True
+
+    )
+
+    seen_scopes = set()
+
+    while True:
+
+        scope = unit15_worker_task(
+
+            'SCOPE',
+
+            unit15_scope
+
+        )
+
+        # ----------------------------------------------------
+        # STARTUP NOTIFICATIONS
+        # ----------------------------------------------------
+
+        if scope is not None and scope not in seen_scopes:
+
+            started = unit15_worker_task(
+
+                'STARTUP',
+
+                unit15_startup_notification
+
+            )
+
+            if started is not None:
+
+                seen_scopes.add(scope)
+
+        # ----------------------------------------------------
+        # SYMBOL REGISTRATION
+        # ----------------------------------------------------
+
+        unit15_worker_task(
+
+            'SYMBOL',
+
+            unit15_worker_symbol
+
+        )
+
+        # ----------------------------------------------------
+        # UNIT 13 AND UNIT 14 HANDOVER
+        # ----------------------------------------------------
+
+        unit15_worker_task(
+
+            'HANDOVER',
+
+            unit15_drain_handover
+
+        )
+
+        # ----------------------------------------------------
+        # EQUITY SNAPSHOTS
+        # ----------------------------------------------------
+
+        unit15_worker_task(
+
+            'EQUITY',
+
+            unit15_poll_equity,
+
+            False
+
+        )
+
+        # ----------------------------------------------------
+        # PERSISTENT NOTIFICATION DELIVERY
+        # ----------------------------------------------------
+
+        unit15_worker_task(
+
+            'NOTIFICATIONS',
+
+            unit15_flush_notifications
+
+        )
+
+        # ----------------------------------------------------
+        # ON-DEMAND TELEGRAM COMMANDS
+        # ----------------------------------------------------
+
+        if UNIT15_ON_DEMAND:
+
+            unit15_worker_task(
+
+                'TELEGRAM_POLL',
+
+                unit15_poll_commands,
+
+                False
+
+            )
+
+            unit15_worker_task(
+
+                'COMMAND_EXECUTION',
+
+                unit15_process_commands
+
+            )
+
+        # ----------------------------------------------------
+        # AUTOMATIC REPORTS
+        # ----------------------------------------------------
+
+        if UNIT15_8H_ENABLED:
+
+            unit15_worker_task(
+
+                'SCHEDULER',
+
+                unit15_process_scheduled_reports
+
+            )
+
+        _u15_time.sleep(
+            _UNIT15_POLL_SECONDS
+        )
+
+
+# ============================================================
+# SINGLE INDEPENDENT REPORTING WORKER
+# ============================================================
+
+def unit15_start_worker():
+
+    global _UNIT15_THREAD
+
+    if not UNIT15_ENABLED:
+
+        return 'DISABLED'
+
+    with _UNIT15_WORKER_LOCK:
+
+        if (
+
+            _UNIT15_THREAD is not None
+
+            and _UNIT15_THREAD.is_alive()
+
+        ):
+
+            return 'RUNNING'
+
+        _UNIT15_THREAD = _u15_thread.Thread(
+
+            target=unit15_worker,
+
+            name='WEEX-UNIT15-REPORTING',
+
+            daemon=True
+
+        )
+
+        _UNIT15_THREAD.start()
+
+    return 'RUNNING'
+
+
+# ============================================================
+# CONTINUOUS SCAN V5 HANDOVER
+# NO EXCHANGE READ OR WRITE IN THIS ADAPTER
+# ============================================================
+
+def fresh_unit_15_hybrid_adapter(
+    config,
+    unit_14_result
+):
+
+    received = (
+
+        unit_14_result
+
+        if isinstance(unit_14_result, dict)
+
+        else {}
+
+    )
+
+    scope = unit15_scope()
+
+    errors = []
+
+    status = 'DISABLED'
+
+    notification_result = {
+
+        'received': isinstance(
+            unit_14_result,
+            dict
+        ),
+
+        'queued': False,
+
+        'notifications': 0,
+
+        'asynchronous': True,
+
+    }
+
+    if UNIT15_ENABLED:
+
+        try:
+
+            unit13 = globals().get(
+
+                'FRESH_RECONSTRUCTION_UNIT_13_RESULT',
+
+                {}
+
+            )
+
+            handover_scope = str(
+
+                received.get('exchange_environment')
+
+                or scope
+
+            ).upper()
+
+            handover_scope = (
+
+                'LIVE'
+
+                if handover_scope in (
+                    'LIVE',
+                    'REAL',
+                    'CASH'
+                )
+
+                else 'DEMO'
+
+            )
+
+            _UNIT15_HANDOVER_QUEUE.put(
+
+                (
+
+                    handover_scope,
+
+                    unit13,
+
+                    received
+
+                )
+
+            )
+
+            notification_result['queued'] = True
+
+            status = unit15_start_worker()
+
+        except Exception as exc:
+
+            status = 'WORKER_START_ERROR'
+
+            errors.append(
+
+                'WORKER:'
+
+                + type(exc).__name__
+
+            )
+
+        errors.extend(
+
+            unit15_health_errors()
+
+        )
+
+    manual_status = unit15_manual_controller_status()
+
+    reporting_health = (
+
+        'DISABLED'
+
+        if status == 'DISABLED'
+
+        else 'DEGRADED'
+
+        if errors
+
+        else 'NO_KNOWN_ERRORS'
+
+    )
+
+    print(
+
+        'UNIT 15 HYBRID ADAPTER STATUS =',
+
+        status,
+
+        flush=True
+
+    )
+
+    print(
+
+        'UNIT 15 MANUAL CONTROLLER =',
+
+        manual_status['manual_command'],
+
+        flush=True
+
+    )
+
+    print(
+
+        'UNIT 15 REPORTING HEALTH =',
+
+        reporting_health,
+
+        flush=True
+
+    )
+
+    return {
+
+        'unit': 15,
+
+        'version': 'V8',
+
+        'status': status,
+
+        'unit_14_status': received.get('status'),
+
+        'unit_14_position_results': received.get(
+
+            'position_results',
+
+            []
+
+        ),
+
+        'unit_14_exchange_write': bool(
+
+            received.get(
+                'exchange_write',
+                False
+            )
+
+        ),
+
+        'exchange_write': False,
+
+        'real_cash_execution': False,
+
+        'exchange_environment': scope,
+
+        'scheduled_8h_enabled': UNIT15_8H_ENABLED,
+
+        'on_demand_enabled': UNIT15_ON_DEMAND,
+
+        'performance_report_hours': (
+
+            1,
+
+            8,
+
+            24
+
+        ),
+
+        'timezone': 'Africa/Lagos',
+
+        'manual_controller': manual_status,
+
+        'notification_result': notification_result,
+
+        'reporting_independent': True,
+
+        'reporting_health': reporting_health,
+
+        'errors': errors,
+
+    }
+
+
+# ============================================================
+# UNIT 15 INITIALIZATION
+# NO MANDATORY DATABASE OR EXCHANGE VALIDATION
+# ============================================================
+
+# Legacy compatibility field indicates definitions
+# loaded, not live exchange validation.
+
+FRESH_UNIT_15_VALIDATION_READY = True
+
+FRESH_RECONSTRUCTION_UNIT_15_RESULT = {
+
+    'unit': 15,
+
+    'version': 'V8',
+
+    'status': 'READY',
+
+    'reporting_independent': True,
+
+    'exchange_write': False,
+
+    'errors': [],
+
+}
+
+try:
+
+    FRESH_RECONSTRUCTION_UNIT_15_RESULT = (
+
+        fresh_unit_15_hybrid_adapter(
+
+            globals().get(
+
+                'FRESH_RECONSTRUCTION_CONFIG',
+
+                {}
+
+            ),
+
+            globals().get(
+
+                'FRESH_RECONSTRUCTION_UNIT_14_RESULT',
+
+                {}
+
+            )
+
+        )
+
+    )
+
+except Exception as _u15_init_error:
+
+    FRESH_RECONSTRUCTION_UNIT_15_RESULT.update(
+
+        status='REPORTING_START_ERROR',
+
+        errors=[
+            str(_u15_init_error)
+        ]
+
+    )
+
+    print(
+
+        'UNIT 15 STARTUP ERROR =',
+
+        type(_u15_init_error).__name__,
+
+        flush=True
+
+    )
+
+print(
+
+    'FRESH RECONSTRUCTION UNIT 15 V8 STATUS =',
+
+    FRESH_RECONSTRUCTION_UNIT_15_RESULT.get(
+        'status'
+    ),
+
+    flush=True
+
+)
+
+
+# ============================================================
+# END COMPLETE UNIT 15 V8
+# CONTINUOUS SCAN CONTROLLER V5 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
+
+
 # ============================================================
 # COMPLETE CONTINUOUS SCAN CONTROLLER V5
 # PART 1 OF 3
