@@ -19446,3 +19446,879 @@ def fresh_reconstruction_unit_14(
 # PART 5 FOLLOWS
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# COMPLETE UNIT 14 V7
+# PART 5 OF 5
+# VIRTUAL POSITION ACCOUNTING AND FINAL HANDOVER
+# ZERO INDENTATION
+# ============================================================
+
+def fresh_unit_14_hybrid_adapter(
+    config,
+    unit_13_result
+):
+
+    try:
+
+        return fresh_reconstruction_unit_14(
+            config,
+            unit_13_result
+        )
+
+    except Exception as exc:
+
+        result = unit_14_v3_result(
+            unit_13_result
+        )
+
+        result.update({
+
+            'status':
+                'UNIT14_EXECUTION_ERROR',
+
+            'execution_error':
+                str(exc),
+
+            'management_error':
+                True,
+
+            'skip_reason':
+                str(exc)
+        })
+
+        print(
+            'UNIT 14 EXECUTION ERROR =',
+            str(exc),
+            flush=True
+        )
+
+        return result
+
+
+# ============================================================
+# EXCHANGE SUBMISSION ERROR CLASSIFICATION
+# ============================================================
+
+def unit_14_submission_error_state(exc):
+
+    code = (
+        getattr(
+            exc,
+            'http_status',
+            None
+        )
+        or getattr(
+            exc,
+            'code',
+            None
+        )
+    )
+
+    try:
+
+        code = int(code)
+
+    except (
+        TypeError,
+        ValueError
+    ):
+
+        code = None
+
+    if code in (
+        400,
+        401,
+        403,
+        404,
+        422,
+        429
+    ):
+
+        return 'REJECTED'
+
+    return 'SUBMISSION_UNCERTAIN'
+
+
+# ============================================================
+# NONBLOCKING LOCAL DIAGNOSTICS
+# NO EXECUTION AUTHORIZATION DEPENDENCY
+# ============================================================
+
+def unit_14_validation_v3():
+
+    tests = {}
+
+    try:
+
+        unit_14_initialize_databases()
+
+        tests['FRESH_DATABASES'] = True
+
+    except Exception as exc:
+
+        tests['FRESH_DATABASES'] = False
+
+        print(
+            'UNIT 14 DATABASE ERROR =',
+            str(exc),
+            flush=True
+        )
+
+    try:
+
+        diagnostics = (
+            unit_14_stage_diagnostics()
+        )
+
+        for name, value in diagnostics.items():
+
+            tests[name] = value == 'PASS'
+
+    except Exception as exc:
+
+        tests['STAGE_DIAGNOSTICS'] = False
+
+        print(
+            'UNIT 14 DIAGNOSTIC ERROR =',
+            str(exc),
+            flush=True
+        )
+
+    tests['INDEPENDENT_BE_DATABASE'] = (
+
+        unit_14_table_database(
+            unit_14_order_table('BE-C')
+        )
+
+        == UNIT14_BE_DB_PATH
+    )
+
+    tests['INDEPENDENT_TP3_DATABASE'] = (
+
+        unit_14_table_database(
+            unit_14_order_table('TP3-C')
+        )
+
+        == UNIT14_TP3_DB_PATH
+    )
+
+    tests['INDEPENDENT_BACKUP_DATABASE'] = (
+
+        unit_14_table_database(
+            unit_14_order_table('B1')
+        )
+
+        == UNIT14_BACKUP_DB_PATH
+    )
+
+    for name, passed in tests.items():
+
+        print(
+            'UNIT 14 TEST:',
+            name,
+            '=',
+            'PASS' if passed else 'FAIL',
+            flush=True
+        )
+
+    passed = all(
+        tests.values()
+    )
+
+    print(
+        'UNIT 14 VALIDATION RESULT =',
+        'PASS' if passed else 'FAIL',
+        flush=True
+    )
+
+    return passed
+
+
+# ============================================================
+# PRESERVE EXISTING DEMO DATABASE PATHS
+# ============================================================
+
+_UNIT14_ORIGINAL_PATHS = (
+    UNIT14_DB_PATH,
+    UNIT14_BACKUP_DB_PATH,
+    UNIT14_BE_DB_PATH,
+    UNIT14_TP3_DB_PATH
+)
+
+
+# ============================================================
+# DEMO AND LIVE EXECUTION CONTEXT
+# ============================================================
+
+_UNIT14_CONFIG = None
+
+
+def unit_14_scope():
+
+    if 'unit_13_scope' in globals():
+
+        return str(
+            unit_13_scope()
+        ).upper()
+
+    config = (
+        _UNIT14_CONFIG
+        or globals().get(
+            'FRESH_RECONSTRUCTION_CONFIG',
+            {}
+        )
+    )
+
+    exchange = config.get(
+        'exchange',
+        {}
+    )
+
+    return str(
+        exchange.get(
+            'execution_environment'
+        )
+        or config.get(
+            'execution_environment'
+        )
+        or 'DEMO'
+    ).upper()
+
+
+def unit_14_legacy_demo(config=None):
+
+    config = (
+        config
+        or _UNIT14_CONFIG
+        or globals().get(
+            'FRESH_RECONSTRUCTION_CONFIG',
+            {}
+        )
+    )
+
+    if 'unit_12_v5_route' in globals():
+
+        _, order_path = unit_12_v5_route(
+            config
+        )
+
+        return '/sim/' in order_path
+
+    return unit_14_scope() == 'DEMO'
+
+
+# ============================================================
+# INDEPENDENT DEMO AND LIVE DATABASE SELECTION
+# ============================================================
+
+def unit_14_set_context(config):
+
+    global _UNIT14_CONFIG
+
+    global UNIT14_DB_PATH
+
+    global UNIT14_BACKUP_DB_PATH
+
+    global UNIT14_BE_DB_PATH
+
+    global UNIT14_TP3_DB_PATH
+
+    _UNIT14_CONFIG = config
+
+    suffix = (
+        '_live'
+        if unit_14_scope() == 'LIVE'
+        else ''
+    )
+
+    paths = _UNIT14_ORIGINAL_PATHS
+
+    (
+        UNIT14_DB_PATH,
+        UNIT14_BACKUP_DB_PATH,
+        UNIT14_BE_DB_PATH,
+        UNIT14_TP3_DB_PATH
+    ) = (
+
+        path.replace(
+            '.sqlite3',
+            suffix + '.sqlite3'
+        )
+
+        for path in paths
+    )
+
+
+# ============================================================
+# INDEPENDENT ORDER CONTEXT REGISTRATION
+# ============================================================
+
+def unit_14_record_order_context(
+    cycle_id,
+    action,
+    client_id,
+    position
+):
+
+    parent = (
+        unit_14_v3_trade_key(position)
+        if position
+        else None
+    )
+
+    context = {
+
+        'parent_cycle_id':
+            parent
+    }
+
+    if action in UNIT14_PROFIT_ACTIONS:
+
+        context.update({
+
+            'parent_cycle_id':
+                unit_14_state_get(
+                    cycle_id,
+                    'PROFIT_PARENT_CYCLE',
+                    parent
+                ),
+
+            'virtual_id':
+                unit_14_state_get(
+                    cycle_id,
+                    'PROFIT_VIRTUAL_ID'
+                )
+        })
+
+    unit_14_state_set(
+        cycle_id,
+        'ORDER_CONTEXT_' + client_id,
+        context
+    )
+
+
+# ============================================================
+# ACTUAL CONFIRMED EXECUTION PRICE
+# ============================================================
+
+def unit_14_fill_price(row):
+
+    response = row.get('response')
+
+    if isinstance(response, str):
+
+        try:
+
+            response = json.loads(
+                response
+            )
+
+        except (
+            TypeError,
+            ValueError
+        ):
+
+            response = {}
+
+    if not isinstance(response, dict):
+
+        return Decimal(0)
+
+    order = (
+
+        response.get('data')
+
+        if isinstance(
+            response.get('data'),
+            dict
+        )
+
+        else response
+    )
+
+    qty = Decimal(
+        str(
+            row.get('confirmed_filled')
+            or 0
+        )
+    )
+
+    price = (
+        order.get('avgPrice')
+        or order.get('averagePrice')
+        or order.get('avgFillPrice')
+    )
+
+    if (
+        not price
+        and qty > 0
+        and order.get('cumQuote')
+    ):
+
+        price = Decimal(
+            str(order['cumQuote'])
+        ) / qty
+
+    return Decimal(
+        str(price or 0)
+    )
+
+
+# ============================================================
+# CONFIRMED VIRTUAL POSITION SYNCHRONIZATION
+# E0 AND B1-B5 INDEPENDENT ACCOUNTING
+# ============================================================
+
+def unit_14_sync_attempt_virtual(
+    cycle_id,
+    action,
+    row
+):
+
+    if not row or not row.get(
+        'exchange_order_id'
+    ):
+
+        return False
+
+    quantity = Decimal(
+        str(
+            row.get('confirmed_filled')
+            or 0
+        )
+    )
+
+    if quantity <= 0:
+
+        return False
+
+    if 'unit_13_virtual_id' not in globals():
+
+        return False
+
+    oid = str(
+        row['exchange_order_id']
+    )
+
+    side = row['position_side']
+
+    symbol = row['symbol']
+
+    context = unit_14_state_get(
+        cycle_id,
+        'ORDER_CONTEXT_' + row['client_id'],
+        {}
+    )
+
+    parent = context.get(
+        'parent_cycle_id'
+    )
+
+    virtual = context.get(
+        'virtual_id'
+    )
+
+    # --------------------------------------------------------
+    # INDEPENDENT BREAKEVEN AND TP3 CONFIRMED CLOSURES
+    # --------------------------------------------------------
+
+    if action in UNIT14_PROFIT_ACTIONS:
+
+        virtual = (
+
+            virtual
+
+            or unit_14_state_get(
+                cycle_id,
+                'PROFIT_VIRTUAL_ID'
+            )
+        )
+
+        if not virtual:
+
+            return False
+
+        unit_13_virtual_register_close(
+            virtual,
+            action,
+            oid,
+            quantity
+        )
+
+        return True
+
+    # --------------------------------------------------------
+    # INDEPENDENT BACKUP B1-B5 OPENING REGISTRATION
+    # --------------------------------------------------------
+
+    if action in UNIT14_BACKUP_ACTIONS:
+
+        if not parent:
+
+            parent = unit_14_state_get(
+                cycle_id,
+                'BACKUP_PARENT_' + action
+            )
+
+        if not parent:
+
+            cycle = unit_14_stage_read(
+                cycle_id
+            )
+
+            current = unit_14_v3_position(
+                side
+            )
+
+            known = unit_14_state_get(
+                cycle_id,
+                'ASSOCIATED_POSITION_CYCLES',
+                [cycle_id]
+            )
+
+            if (
+                cycle
+                and current
+                and unit_14_v3_trade_key(
+                    current
+                ) in known
+            ):
+
+                parent = unit_14_v3_trade_key(
+                    current
+                )
+
+        if (
+            not parent
+            or unit_14_fill_price(row) <= 0
+        ):
+
+            return False
+
+        unit_14_state_set(
+            cycle_id,
+            'BACKUP_PARENT_' + action,
+            parent
+        )
+
+        unit_13_virtual_register_opening(
+            parent,
+            symbol,
+            side,
+            action,
+            oid,
+            quantity,
+            unit_14_fill_price(row)
+        )
+
+        return True
+
+    # --------------------------------------------------------
+    # ACTUAL HEDGE AND RECOVERY CLOSE REGISTRATION
+    # --------------------------------------------------------
+
+    if (
+
+        action in (
+            'H1-C',
+            'H2-C',
+            'R1-C',
+            'R2-C'
+        )
+
+        and parent
+    ):
+
+        virtual = unit_13_virtual_id(
+            parent,
+            symbol,
+            side,
+            'E0'
+        )
+
+        unit_13_virtual_register_close(
+            virtual,
+            action,
+            oid,
+            quantity
+        )
+
+        return True
+
+    # --------------------------------------------------------
+    # ORIGINAL POSITION RECOVERY REGISTRATION
+    # --------------------------------------------------------
+
+    if action in (
+        'R1-O',
+        'R2-O'
+    ):
+
+        if not parent:
+
+            parent = unit_14_state_get(
+                cycle_id,
+                'RECOVERY_PARENT_'
+                + row['client_id']
+            )
+
+            if not parent:
+
+                current = (
+                    unit_14_v3_position(side)
+                )
+
+                if not current:
+
+                    return False
+
+                known = unit_14_state_get(
+                    cycle_id,
+                    'ASSOCIATED_POSITION_CYCLES',
+                    [cycle_id]
+                )
+
+                if (
+                    not context
+                    and unit_14_v3_trade_key(
+                        current
+                    ) not in known
+                ):
+
+                    return False
+
+                parent = unit_14_v3_trade_key(
+                    current
+                )
+
+                unit_14_state_set(
+                    cycle_id,
+                    'RECOVERY_PARENT_'
+                    + row['client_id'],
+                    parent
+                )
+
+                unit_14_state_set(
+                    cycle_id,
+                    'RECOVERY_NEW_PARENT',
+                    parent
+                )
+
+            price = unit_14_fill_price(row)
+
+            if price > 0:
+
+                unit_13_virtual_register_opening(
+                    parent,
+                    symbol,
+                    side,
+                    'E0',
+                    oid,
+                    quantity,
+                    price
+                )
+
+                return True
+
+            return False
+
+        if parent == unit_14_state_get(
+            cycle_id,
+            'RECOVERY_NEW_PARENT'
+        ):
+
+            price = unit_14_fill_price(row)
+
+            if price <= 0:
+
+                return False
+
+            unit_13_virtual_register_opening(
+                parent,
+                symbol,
+                side,
+                'E0',
+                oid,
+                quantity,
+                price
+            )
+
+            return True
+
+        virtual = unit_13_virtual_id(
+            parent,
+            symbol,
+            side,
+            'E0'
+        )
+
+        unit_13_virtual_register_recovery(
+            virtual,
+            oid,
+            quantity
+        )
+
+        return True
+
+    return False
+
+
+# ============================================================
+# DELAYED CONFIRMATION AND VIRTUAL HISTORY RESTORATION
+# ============================================================
+
+def unit_14_sync_virtual_history(symbol):
+
+    if 'unit_13_virtual_id' not in globals():
+
+        return
+
+    records = unit_14_confirmed_transaction_records(
+        symbol
+    )
+
+    history = None
+
+    for row in records:
+
+        action = row['action']
+
+        cycle_id = row['cycle_id']
+
+        if action in (
+            'H1-H',
+            'H2-H'
+        ):
+
+            continue
+
+        if unit_14_state_get(
+            cycle_id,
+            'VIRTUAL_SYNC_' + row['client_id']
+        ) == row['confirmed_filled']:
+
+            continue
+
+        try:
+
+            if (
+
+                (
+                    action in UNIT14_BACKUP_ACTIONS
+                    or action in (
+                        'R1-O',
+                        'R2-O'
+                    )
+                )
+
+                and unit_14_fill_price(row) <= 0
+            ):
+
+                if history is None:
+
+                    history = unit_14_v3_history(
+                        symbol
+                    )
+
+                row = unit_14_reconcile_attempt(
+                    row,
+                    history,
+                    symbol
+                )
+
+                latest = unit_14_stage_orders(
+                    cycle_id,
+                    action
+                )
+
+                row = next(
+
+                    (
+                        r
+                        for r in latest
+                        if r['client_id']
+                        == row['client_id']
+                    ),
+
+                    row
+                )
+
+            if unit_14_sync_attempt_virtual(
+                cycle_id,
+                action,
+                row
+            ):
+
+                unit_14_state_set(
+                    cycle_id,
+                    'VIRTUAL_SYNC_'
+                    + row['client_id'],
+                    row['confirmed_filled']
+                )
+
+        except Exception as exc:
+
+            print(
+                'UNIT 14 VIRTUAL ACCOUNTING ERROR',
+                action,
+                row.get('exchange_order_id'),
+                exc,
+                flush=True
+            )
+
+
+# ============================================================
+# FINAL UNIT 14 INITIALIZATION
+# DIAGNOSTICS DO NOT AUTHORIZE OR BLOCK EXECUTION
+# ============================================================
+
+try:
+
+    unit_14_set_context(
+        FRESH_RECONSTRUCTION_CONFIG
+    )
+
+    FRESH_UNIT_14_VALIDATION_READY = (
+        unit_14_validation_v3()
+    )
+
+except Exception as exc:
+
+    FRESH_UNIT_14_VALIDATION_READY = False
+
+    print(
+        'UNIT 14 STARTUP DIAGNOSTIC:',
+        exc,
+        flush=True
+    )
+
+
+# ============================================================
+# UNIT 13 -> UNIT 14 -> UNIT 15
+# ============================================================
+
+FRESH_RECONSTRUCTION_UNIT_14_RESULT = (
+
+    fresh_unit_14_hybrid_adapter(
+        FRESH_RECONSTRUCTION_CONFIG,
+        FRESH_RECONSTRUCTION_UNIT_13_RESULT
+    )
+
+)
+
+
+print(
+    'FRESH RECONSTRUCTION UNIT 14 V7 READY =',
+    FRESH_UNIT_14_VALIDATION_READY,
+    flush=True
+)
+
+
+# ============================================================
+# END COMPLETE UNIT 14 V7
+# END PART 5 OF 5
+# UNIT 15 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
