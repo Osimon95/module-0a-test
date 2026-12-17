@@ -10165,6 +10165,1381 @@ def unit_13_execute_tp(symbol, side, cycle_id, stage, quantity):
 # ============================================================
 
 
+# ============================================================
+# COMPLETE UNIT 13 V9 - PART 2 OF 3
+# INDEPENDENT VIRTUAL POSITION MANAGEMENT
+# ============================================================
+
+def unit_13_virtual_id(parent_cycle_id, symbol, side, stage):
+    identity = json.dumps(
+        [parent_cycle_id, symbol, side, stage],
+        separators=(',', ':')
+    )
+    return 'VP-' + stage + '-' + hashlib.sha256(
+        identity.encode()
+    ).hexdigest()[:24]
+
+
+def unit_13_virtual_register_opening(
+    parent_cycle_id,
+    symbol,
+    side,
+    entry_stage,
+    exchange_order_id,
+    confirmed_quantity,
+    confirmed_average_price
+):
+    D = unit_13_v4_D
+
+    symbol, side, stage = (
+        symbol.upper(),
+        side.upper(),
+        entry_stage.upper()
+    )
+
+    qty = D(confirmed_quantity)
+    price = D(confirmed_average_price)
+
+    if not exchange_order_id or qty <= 0 or price <= 0:
+        raise ValueError('CONFIRMED_OPENING_DATA_REQUIRED')
+
+    vid = unit_13_virtual_id(
+        parent_cycle_id, symbol, side, stage
+    )
+
+    oid = str(exchange_order_id)
+    env = unit_13_scope()
+
+    with closing(unit_13_db()) as db, db:
+
+        old = db.execute("""
+
+            SELECT * FROM unit13_virtual_openings
+
+            WHERE environment=?
+            AND symbol=?
+            AND order_key=?
+
+        """, (env, symbol, oid)).fetchone()
+
+        if old and old['virtual_id'] != vid:
+            raise ValueError('OPENING_ORDER_ALREADY_ATTRIBUTED')
+
+        if old is None or qty >= D(old['confirmed_quantity']):
+
+            db.execute("""
+
+                INSERT OR REPLACE INTO
+                unit13_virtual_openings
+
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,0)
+
+            """, (
+                env,
+                symbol,
+                oid,
+                parent_cycle_id,
+                side,
+                stage,
+                vid,
+                oid,
+                unit_13_amount(qty),
+                unit_13_amount(qty * price),
+                'CONFIRMED_ORDER_FILL'
+            ))
+
+        if stage == 'E0':
+
+            db.execute("""
+
+                UPDATE unit13_virtual_openings
+                SET superseded=1
+
+                WHERE environment=?
+                AND virtual_id=?
+                AND source='EXCHANGE_SNAPSHOT'
+
+            """, (env, vid))
+
+    return vid
+
+
+def unit_13_virtual_register_close(
+    virtual_id,
+    action,
+    exchange_order_id,
+    confirmed_quantity
+):
+    D = unit_13_v4_D
+    qty = D(confirmed_quantity)
+
+    if not exchange_order_id or qty <= 0:
+        raise ValueError('CONFIRMED_CLOSING_DATA_REQUIRED')
+
+    key = (
+        unit_13_scope(),
+        virtual_id,
+        action.upper(),
+        str(exchange_order_id)
+    )
+
+    with closing(unit_13_db()) as db, db:
+
+        old = db.execute("""
+
+            SELECT confirmed_quantity
+            FROM unit13_virtual_adjustments
+            WHERE environment=?
+            AND virtual_id=?
+            AND action=?
+            AND exchange_order_id=?
+
+        """, key).fetchone()
+
+        if old:
+            qty = max(qty, D(old['confirmed_quantity']))
+
+        db.execute("""
+
+            INSERT OR REPLACE INTO
+            unit13_virtual_adjustments
+
+            VALUES (?,?,?,?,?)
+
+        """, key + (unit_13_amount(qty),))
+
+    return unit_13_amount(qty)
+
+
+def unit_13_virtual_register_recovery(
+    virtual_id,
+    exchange_order_id,
+    confirmed_quantity
+):
+    return unit_13_virtual_register_close(
+        virtual_id,
+        'RECOVERY_OPEN',
+        exchange_order_id,
+        confirmed_quantity
+    )
+
+
+def unit_13_virtual_adjustments(virtual_id):
+    D = unit_13_v4_D
+
+    with closing(unit_13_db()) as db, db:
+
+        rows = db.execute("""
+
+            SELECT * FROM unit13_virtual_adjustments
+            WHERE environment=?
+            AND virtual_id=?
+
+        """, (
+            unit_13_scope(),
+            virtual_id
+        )).fetchall()
+
+    totals = {}
+
+    for row in rows:
+
+        action = row['action']
+
+        totals[action] = (
+            totals.get(action, D(0))
+            + D(row['confirmed_quantity'])
+        )
+
+    return totals
+
+
+# ============================================================
+# INDEPENDENT E0 AND B1-B5 VIRTUAL LOTS
+# ============================================================
+
+def unit_13_virtual_lots(parent_cycle_id, symbol, side):
+    D = unit_13_v4_D
+
+    with closing(unit_13_db()) as db, db:
+
+        rows = db.execute("""
+
+            SELECT * FROM unit13_virtual_openings
+
+            WHERE environment=?
+            AND parent_cycle_id=?
+            AND symbol=?
+            AND position_side=?
+            AND superseded=0
+
+            ORDER BY entry_stage,order_key
+
+        """, (
+            unit_13_scope(),
+            parent_cycle_id,
+            symbol,
+            side
+        )).fetchall()
+
+    lots = {}
+
+    for r in rows:
+
+        vid = r['virtual_id']
+
+        lot = lots.setdefault(
+            vid,
+            {
+                'virtual_id': vid,
+                'entry_stage': r['entry_stage'],
+                'parent_cycle_id': parent_cycle_id,
+
+                'ledger_cycle_id': (
+                    parent_cycle_id
+                    if r['entry_stage'] == 'E0'
+                    else vid
+                ),
+
+                'opening_quantity': D(0),
+                'opening_value': D(0),
+                'opening_order_ids': [],
+                'source': r['source']
+            }
+        )
+
+        lot['opening_quantity'] += D(
+            r['confirmed_quantity']
+        )
+
+        lot['opening_value'] += D(
+            r['confirmed_value']
+        )
+
+        if r['exchange_order_id']:
+
+            lot['opening_order_ids'].append(
+                r['exchange_order_id']
+            )
+
+    for lot in lots.values():
+
+        lot['entry_price'] = (
+            lot['opening_value']
+            / lot['opening_quantity']
+        )
+
+    return sorted(
+        lots.values(),
+        key=lambda lot: (
+            lot['entry_stage'] != 'E0',
+            lot['entry_stage']
+        )
+    )
+
+
+# ============================================================
+# ORDER HISTORY AND TRADE HISTORY RECONCILIATION
+# ============================================================
+
+def unit_13_merge_trade_history(history, trades):
+    D = unit_13_v4_D
+    records = {}
+
+    for r in history:
+
+        if not r.get('orderId'):
+            continue
+
+        oid = str(r['orderId'])
+        old = records.get(oid, {})
+
+        def priority(item):
+            return (
+                D(
+                    item.get('executedQty')
+                    or item.get('filledQty')
+                    or 0
+                ),
+                int(
+                    item.get('updateTime')
+                    or item.get('time')
+                    or 0
+                )
+            )
+
+        if not old or priority(r) >= priority(old):
+            records[oid] = dict(r)
+
+    grouped = {}
+    seen = set()
+
+    for t in trades:
+
+        oid = str(t.get('orderId') or '')
+        tid = t.get('id')
+
+        if not oid or tid is None or str(tid) in seen:
+            continue
+
+        seen.add(str(tid))
+
+        qty = D(t.get('qty') or 0)
+        price = D(t.get('price') or 0)
+
+        if qty <= 0 or price <= 0:
+            continue
+
+        g = grouped.setdefault(
+            oid,
+            {
+                'qty': D(0),
+                'value': D(0),
+                'trade': t,
+                'first': int(t.get('time') or 0)
+            }
+        )
+
+        g['qty'] += qty
+        g['value'] += qty * price
+
+        if int(t.get('time') or 0) < g['first']:
+            g['first'] = int(t.get('time') or 0)
+
+    for oid, g in grouped.items():
+
+        t = g['trade']
+
+        row = records.setdefault(
+            oid,
+            {
+                'orderId': oid,
+                'symbol': t.get('symbol'),
+                'side': t.get('side'),
+                'positionSide': t.get('positionSide')
+            }
+        )
+
+        if g['qty'] >= D(
+            row.get('executedQty')
+            or row.get('filledQty')
+            or 0
+        ):
+
+            row['executedQty'] = unit_13_amount(
+                g['qty']
+            )
+
+            row['avgPrice'] = unit_13_amount(
+                g['value'] / g['qty']
+            )
+
+        row['firstFillTime'] = g['first']
+
+    return list(records.values()) + [
+        r for r in history
+        if not r.get('orderId')
+    ]
+
+
+# ============================================================
+# EXISTING POSITION IDENTITY
+# ============================================================
+
+def unit_13_inherited_position_identity(
+    context,
+    position,
+    history=None
+):
+    D = unit_13_v4_D
+
+    symbol = position['symbol']
+    side = unit_13_side(position)
+
+    pid = (
+        position.get('id')
+        or position.get('positionId')
+    )
+
+    opened = (
+        position.get('createdTime')
+        or position.get('openTime')
+    )
+
+    direct_id = (
+        position.get('separatedOpenOrderId')
+        or position.get('openOrderId')
+    )
+
+    records = (
+        history
+        if history is not None
+        else context.get('order_history', [])
+    )
+
+    candidates = []
+
+    for r in records:
+
+        if r.get('symbol') != symbol:
+            continue
+
+        if r.get('positionSide') != side:
+            continue
+
+        if r.get('side') != (
+            'BUY' if side == 'LONG' else 'SELL'
+        ):
+            continue
+
+        if D(
+            r.get('executedQty')
+            or r.get('filledQty')
+            or 0
+        ) <= 0:
+            continue
+
+        rid = r.get('positionId')
+
+        matched_id = (
+            direct_id
+            and str(r.get('orderId')) == str(direct_id)
+        )
+
+        matched_position = (
+            pid
+            and rid
+            and str(pid) == str(rid)
+        )
+
+        matched_time = bool(
+            opened
+            and str(
+                r.get('firstFillTime')
+                or r.get('time')
+            ) == str(opened)
+        )
+
+        if matched_id or (
+            not direct_id
+            and (matched_position or matched_time)
+        ):
+            candidates.append(r)
+
+    matched = None
+
+    unique = {
+        str(r.get('orderId')): r
+        for r in candidates
+        if r.get('orderId')
+    }
+
+    if len(unique) == 1:
+
+        matched = next(iter(unique.values()))
+
+    elif direct_id:
+
+        matched = unique.get(str(direct_id))
+
+    else:
+
+        exact = [
+            r for r in unique.values()
+            if opened
+            and str(
+                r.get('firstFillTime')
+                or r.get('time')
+            ) == str(opened)
+        ]
+
+        if len(exact) == 1:
+            matched = exact[0]
+
+    oid = direct_id or (
+        matched.get('orderId')
+        if matched
+        else None
+    )
+
+    return {
+        'symbol': symbol,
+        'direction': side,
+        'position_id': str(pid) if pid is not None else None,
+        'opened_at': opened,
+        'order_id': str(oid) if oid else None,
+
+        'client_order_id': (
+            matched.get('clientOrderId')
+            if matched
+            else None
+        ),
+
+        'opening_order': matched,
+        'cycle_id': unit_13_cycle_id(position)
+    }
+
+
+# ============================================================
+# INDEPENDENT REMAINING POSITION QUANTITY
+# ============================================================
+
+def unit_13_adjusted_remaining(
+    lot,
+    reconciliation,
+    adjustments
+):
+    D = unit_13_v4_D
+
+    closed = sum(
+        reconciliation['filled'].values(),
+        D(0)
+    )
+
+    external = sum(
+        (
+            q for a, q in adjustments.items()
+            if a != 'RECOVERY_OPEN'
+        ),
+        D(0)
+    )
+
+    return max(
+        D(0),
+        lot['opening_quantity']
+        - closed
+        - external
+        + adjustments.get('RECOVERY_OPEN', D(0))
+    )
+
+
+def unit_13_position_entry(position):
+
+    value = (
+        position.get('entryPrice')
+        or position.get('averageEntryPrice')
+        or position.get('avgEntryPrice')
+    )
+
+    return (
+        unit_13_v4_D(value)
+        if value
+        else unit_13_v4_D(position['openValue'])
+        / unit_13_size(position)
+    )
+
+
+# ============================================================
+# REGISTER AND INHERIT EXISTING POSITIONS
+# ============================================================
+
+def unit_13_register_inherited(position, identity, history):
+    D = unit_13_v4_D
+
+    symbol = position['symbol']
+    side = unit_13_side(position)
+    parent = identity['cycle_id']
+
+    lots = unit_13_virtual_lots(
+        parent, symbol, side
+    )
+
+    e0 = next(
+        (
+            lot for lot in lots
+            if lot['entry_stage'] == 'E0'
+        ),
+        None
+    )
+
+    order = identity['opening_order'] or {}
+
+    qty = D(order.get('executedQty') or 0)
+    price = D(order.get('avgPrice') or 0)
+
+    if (
+        (not e0 or e0['source'] == 'EXCHANGE_SNAPSHOT')
+        and identity['order_id']
+        and qty > 0
+        and price > 0
+    ):
+
+        unit_13_virtual_register_opening(
+            parent,
+            symbol,
+            side,
+            'E0',
+            identity['order_id'],
+            qty,
+            price
+        )
+
+        return
+
+    if e0:
+
+        if (
+            identity['order_id']
+            and e0['source'] == 'EXCHANGE_SNAPSHOT'
+        ):
+
+            with closing(unit_13_db()) as db, db:
+
+                db.execute("""
+
+                    UPDATE unit13_virtual_openings
+
+                    SET exchange_order_id=?
+
+                    WHERE environment=?
+                    AND virtual_id=?
+                    AND source='EXCHANGE_SNAPSHOT'
+
+                """, (
+                    identity['order_id'],
+                    unit_13_scope(),
+                    e0['virtual_id']
+                ))
+
+        return
+
+    backup_remaining = D(0)
+
+    for lot in lots:
+
+        rec = unit_13_reconcile_cycle(
+            symbol,
+            side,
+            lot['ledger_cycle_id'],
+            history
+        )
+
+        backup_remaining += unit_13_adjusted_remaining(
+            lot,
+            rec,
+            unit_13_virtual_adjustments(
+                lot['virtual_id']
+            )
+        )
+
+    legacy = unit_13_reconcile_cycle(
+        symbol, side, parent, history
+    )
+
+    qty = max(
+        D(0),
+        unit_13_size(position) - backup_remaining
+    ) + sum(
+        legacy['filled'].values(),
+        D(0)
+    )
+
+    if qty <= 0:
+        return
+
+    vid = unit_13_virtual_id(
+        parent, symbol, side, 'E0'
+    )
+
+    price = unit_13_position_entry(position)
+
+    with closing(unit_13_db()) as db, db:
+
+        db.execute("""
+
+            INSERT OR IGNORE INTO
+            unit13_virtual_openings
+
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,0)
+
+        """, (
+            unit_13_scope(),
+            symbol,
+            'INHERITED:' + parent,
+            parent,
+            side,
+            'E0',
+            vid,
+            identity['order_id'],
+            unit_13_amount(qty),
+            unit_13_amount(qty * price),
+            'EXCHANGE_SNAPSHOT'
+        ))
+
+
+# ============================================================
+# CONFIRMED TRANSACTION HANDOVER
+# ============================================================
+
+def unit_13_confirmed_transactions(
+    symbol,
+    side=None,
+    cycle_id=None,
+    since_ms=None,
+    until_ms=None
+):
+
+    sql = """
+
+        SELECT * FROM unit13_tp_orders
+        WHERE environment=?
+        AND symbol=?
+
+    """
+
+    args = [
+        unit_13_scope(),
+        symbol.upper()
+    ]
+
+    if side is not None:
+
+        sql += ' AND position_side=?'
+        args.append(side.upper())
+
+    if cycle_id is not None:
+
+        if str(cycle_id).startswith('VP-E0-'):
+
+            with closing(unit_13_db()) as db:
+
+                e0 = db.execute("""
+
+                    SELECT parent_cycle_id
+                    FROM unit13_virtual_openings
+
+                    WHERE environment=?
+                    AND virtual_id=?
+
+                    LIMIT 1
+
+                """, (
+                    unit_13_scope(),
+                    cycle_id
+                )).fetchone()
+
+            sql += ' AND cycle_id=?'
+
+            args.append(
+                e0['parent_cycle_id']
+                if e0
+                else cycle_id
+            )
+
+        else:
+
+            sql += ' AND cycle_id=?'
+            args.append(cycle_id)
+
+    if since_ms is not None:
+
+        sql += ' AND updated_at>=?'
+        args.append(int(since_ms))
+
+    if until_ms is not None:
+
+        sql += ' AND updated_at<=?'
+        args.append(int(until_ms))
+
+    with closing(unit_13_db()) as db, db:
+
+        rows = db.execute(
+            sql + ' ORDER BY created_at,client_id',
+            args
+        ).fetchall()
+
+    result = []
+    seen = set()
+
+    for r in rows:
+
+        oid = (
+            r['exchange_order_id']
+            or r['client_id']
+        )
+
+        qty = unit_13_v4_D(
+            r['filled_quantity']
+        )
+
+        if qty <= 0 or oid in seen:
+            continue
+
+        seen.add(oid)
+
+        result.append(
+            {
+                'source_unit': 13,
+                'symbol': r['symbol'],
+                'position_side': r['position_side'],
+                'cycle_id': r['cycle_id'],
+                'action': r['stage'],
+                'stage': r['stage'],
+                'client_id': r['client_id'],
+                'order_id': r['exchange_order_id'],
+                'requested_quantity': r['quantity'],
+                'confirmed_quantity': unit_13_amount(qty),
+                'filled_quantity': unit_13_amount(qty),
+                'status': r['status'],
+                'created_at': r['created_at'],
+                'updated_at': r['updated_at']
+            }
+        )
+
+    return result
+
+
+def unit_13_parent_confirmed_transactions(
+    symbol,
+    side,
+    parent_cycle_id
+):
+
+    cycles = [parent_cycle_id] + [
+        lot['ledger_cycle_id']
+        for lot in unit_13_virtual_lots(
+            parent_cycle_id, symbol, side
+        )
+        if lot['ledger_cycle_id'] != parent_cycle_id
+    ]
+
+    return [
+        row
+        for cycle in cycles
+        for row in unit_13_confirmed_transactions(
+            symbol, side, cycle
+        )
+    ]
+
+
+def unit_13_confirmed_close_quantity(
+    symbol,
+    side,
+    cycle_id=None,
+    since_ms=None,
+    until_ms=None
+):
+
+    transactions = unit_13_confirmed_transactions(
+        symbol,
+        side,
+        cycle_id,
+        since_ms,
+        until_ms
+    )
+
+    total = sum(
+        (
+            unit_13_v4_D(r['confirmed_quantity'])
+            for r in transactions
+        ),
+        Decimal(0)
+    )
+
+    return {
+        'symbol': symbol,
+        'position_side': side,
+        'cycle_id': cycle_id,
+        'confirmed_close_quantity': unit_13_amount(total),
+        'transaction_count': len(transactions),
+        'transactions': transactions
+    }
+
+
+def unit_13_transaction_handover(
+    symbol,
+    side,
+    cycle_id
+):
+
+    rec = unit_13_reconcile_cycle(
+        symbol, side, cycle_id
+    )
+
+    transactions = unit_13_confirmed_transactions(
+        symbol, side, cycle_id
+    )
+
+    totals = {
+        s: Decimal(0)
+        for s in ('TP1', 'TP2')
+    }
+
+    for row in transactions:
+
+        if row['action'] in totals:
+
+            totals[row['action']] += unit_13_v4_D(
+                row['confirmed_quantity']
+            )
+
+    return {
+        'symbol': symbol,
+        'position_side': side,
+        'cycle_id': cycle_id,
+
+        'tp1_confirmed_quantity': unit_13_amount(
+            totals['TP1']
+        ),
+
+        'tp2_confirmed_quantity': unit_13_amount(
+            totals['TP2']
+        ),
+
+        'total_tp_confirmed_quantity': unit_13_amount(
+            sum(totals.values())
+        ),
+
+        'tp1_pending': rec['pending']['TP1'],
+        'tp2_pending': rec['pending']['TP2'],
+        'transactions': transactions,
+        'history_error': rec['history_error']
+    }
+
+
+# ============================================================
+# PERSISTENT TP STAGE ACTIVATION
+# ============================================================
+
+def unit_13_activate_stage(
+    symbol,
+    side,
+    cycle_id,
+    stage,
+    reached
+):
+
+    key = (
+        symbol,
+        side,
+        cycle_id if unit_13_scope() == 'DEMO'
+        else 'LIVE:' + cycle_id,
+        stage
+    )
+
+    with closing(unit_13_db()) as db, db:
+
+        if reached:
+
+            db.execute("""
+
+                INSERT OR IGNORE INTO
+                unit13_tp_activation
+
+                VALUES (?,?,?,?)
+
+            """, key)
+
+        active = db.execute("""
+
+            SELECT 1
+            FROM unit13_tp_activation
+
+            WHERE symbol=?
+            AND side=?
+            AND cycle_id=?
+            AND stage=?
+
+        """, key).fetchone()
+
+    return active is not None
+
+
+def unit_13_remaining_quantity(
+    planned,
+    confirmed,
+    active_size,
+    step
+):
+    D = unit_13_v4_D
+
+    return unit_13_floor(
+        min(
+            max(D(0), D(planned) - D(confirmed)),
+            max(D(0), D(active_size))
+        ),
+        step
+    )
+
+
+def unit_13_stage_executable_quantity(
+    planned,
+    confirmed,
+    unresolved,
+    active_size,
+    step
+):
+
+    return unit_13_remaining_quantity(
+        planned,
+
+        unit_13_v4_D(confirmed)
+        + unit_13_v4_D(unresolved),
+
+        active_size,
+        step
+    )
+
+
+def unit_13_stage_completed(planned, confirmed):
+    D = unit_13_v4_D
+
+    return (
+        D(planned) > 0
+        and D(confirmed) >= D(planned)
+    )
+
+
+# ============================================================
+# POSITION DETAILS AND DYNAMIC TP TARGETS
+# ============================================================
+
+def unit_13_position_details(config, position, lot=None):
+    D = unit_13_v4_D
+
+    strategy = config['strategy']
+    precision = config['market_precision']
+
+    def s(key, default):
+        return D(strategy.get(key, default))
+
+    size = unit_13_size(position)
+
+    leverage = D(position['leverage'])
+
+    entry = (
+        lot['entry_price']
+        if lot
+        else unit_13_position_entry(position)
+    )
+
+    total = (
+        lot['opening_quantity']
+        if lot
+        else size
+    )
+
+    step, minimum, price_step = (
+        D(precision[k])
+        for k in (
+            'quantity_step',
+            'minimum_quantity',
+            'price_step'
+        )
+    )
+
+    pct1 = s('tp1_allocation_percent', 10)
+    pct2 = s('tp2_allocation_percent', 20)
+
+    floor1 = s('tp1_net_roi_floor_percent', 20)
+    floor2 = s('tp2_net_roi_floor_percent', 40)
+
+    fee = s(
+        'estimated_taker_fee_percent',
+        strategy.get(
+            'futures_taker_fee_percent',
+            '0.08'
+        )
+    )
+
+    q1, q2, q3 = unit_13_v4_allocation(
+        total,
+        step,
+        pct1,
+        pct2,
+        minimum
+    )
+
+    side = unit_13_side(position)
+
+    t1, t2 = unit_13_v4_targets(
+        entry,
+        leverage,
+        side,
+        price_step,
+        floor1,
+        floor2,
+        fee
+    )
+
+    return {
+        'symbol': position['symbol'],
+        'side': side,
+
+        'cycle_id': (
+            lot['ledger_cycle_id']
+            if lot
+            else unit_13_cycle_id(position)
+        ),
+
+        'size': size,
+        'entry': entry,
+        'leverage': leverage,
+        'cumulative_open': total,
+
+        'cumulative_close': D(
+            position.get('cumCloseSize') or 0
+        ),
+
+        'step': step,
+        'minimum': minimum,
+        'price_step': price_step,
+
+        'pct1': pct1,
+        'pct2': pct2,
+        'pct3': 100 - pct1 - pct2,
+
+        'tp1_floor': floor1,
+        'tp2_floor': floor2,
+
+        'fee': fee,
+
+        'q1': q1,
+        'q2': q2,
+        'q3': q3,
+
+        't1': t1,
+        't2': t2,
+
+        'trail_ref': s(
+            'tp3_trailing_reference_percent',
+            '0.20'
+        ),
+
+        'trail_min': s(
+            'tp3_trailing_min_percent',
+            '0.10'
+        ),
+
+        'trail_max': s(
+            'tp3_trailing_max_percent',
+            '0.40'
+        )
+    }
+
+
+# ============================================================
+# POSITION PROFIT AND ROI
+# ============================================================
+
+def unit_13_position_profit(
+    side,
+    size,
+    entry,
+    mark,
+    leverage,
+    multiplier='1'
+):
+    D = unit_13_v4_D
+
+    size, entry, mark, leverage, multiplier = map(
+        D,
+        (size, entry, mark, leverage, multiplier)
+    )
+
+    pnl = (
+        (mark - entry)
+        * size
+        * multiplier
+        * (1 if side == 'LONG' else -1)
+    )
+
+    margin = (
+        entry
+        * size
+        * multiplier
+        / leverage
+    )
+
+    return (
+        pnl,
+        pnl / margin * 100
+        if margin > 0
+        else D(0)
+    )
+
+
+# ============================================================
+# INDEPENDENT TP1 AND TP2 STAGE EXECUTION
+# ============================================================
+
+def unit_13_execute_stage(
+    details,
+    stage,
+    mark,
+    reconciliation
+):
+    D = unit_13_v4_D
+
+    symbol = details['symbol']
+    side = details['side']
+    cycle = details['cycle_id']
+
+    planned, target = (
+        (details['q1'], details['t1'])
+        if stage == 'TP1'
+        else (details['q2'], details['t2'])
+    )
+
+    confirmed = reconciliation['filled'][stage]
+
+    pending = reconciliation[
+        'unresolved_quantity'
+    ][stage]
+
+    reached = unit_13_target_reached(
+        side, mark, target
+    )
+
+    done = unit_13_stage_completed(
+        planned, confirmed
+    )
+
+    outcome = {
+        'stage': stage,
+        'symbol': symbol,
+        'position_side': side,
+        'cycle_id': cycle,
+
+        'target_price': unit_13_amount(target),
+        'target_reached': reached,
+
+        'planned_quantity': unit_13_amount(planned),
+
+        'confirmed_quantity': unit_13_amount(
+            confirmed
+        ),
+
+        'unresolved_quantity': unit_13_amount(
+            pending
+        ),
+
+        'completed': done,
+        'attempted': False,
+        'exchange_write': False,
+        'execution': None,
+        'status': 'MONITORING'
+    }
+
+    if planned <= 0 or done:
+
+        outcome['status'] = (
+            'STAGE_COMPLETED'
+            if done
+            else 'STAGE_NOT_ALLOCATED'
+        )
+
+        return outcome
+
+    activated = unit_13_activate_stage(
+        symbol,
+        side,
+        cycle,
+        stage,
+
+        reached
+        or confirmed > 0
+        or pending > 0
+    )
+
+    outcome['execution_activated'] = activated
+
+    if not activated:
+
+        outcome['status'] = 'TARGET_NOT_REACHED'
+
+        return outcome
+
+    shared = details.get('scan_capacity')
+
+    capacity = (
+        shared['remaining']
+        if shared is not None
+        else unit_13_active_size(side, cycle)
+    )
+
+    lot_capacity = details.get(
+        'lot_capacity',
+        capacity
+    )
+
+    qty = unit_13_stage_executable_quantity(
+        planned,
+        confirmed,
+        pending,
+        min(capacity, lot_capacity),
+        details['step']
+    )
+
+    outcome['executable_quantity'] = unit_13_amount(
+        qty
+    )
+
+    if qty < details['minimum'] or qty <= 0:
+
+        outcome['status'] = (
+            'ORDER_QUANTITY_PENDING'
+            if pending > 0
+            else 'NO_EXECUTABLE_QUANTITY'
+        )
+
+        return outcome
+
+    execution = unit_13_execute_tp(
+        symbol,
+        side,
+        cycle,
+        stage,
+        qty
+    )
+
+    filled = D(execution['filled_quantity'])
+
+    used = (
+        filled
+        if unit_13_terminal_status(
+            execution['status']
+        )
+        else max(filled, qty)
+    )
+
+    if shared is not None:
+
+        shared['remaining'] = max(
+            D(0),
+            shared['remaining'] - used
+        )
+
+    details['lot_capacity'] = max(
+        D(0),
+        lot_capacity - used
+    )
+
+    confirmed += filled
+
+    outcome.update(
+        confirmed_quantity=unit_13_amount(confirmed),
+
+        completed=unit_13_stage_completed(
+            planned,
+            confirmed
+        ),
+
+        attempted=True,
+        exchange_write=execution['exchange_write'],
+        status=execution['status'],
+        execution=execution
+    )
+
+    return outcome
+
+
+# ============================================================
+# END COMPLETE UNIT 13 PART 2 OF 3
+# PART 3 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
+
 
     
 
