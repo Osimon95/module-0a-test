@@ -10552,6 +10552,40 @@ def unit_13_manage_position(
 # INDEPENDENT LONG AND SHORT MANAGEMENT
 # ============================================================
 
+# ============================================================
+# RESTORE MISSING UNIT 13 V9 DEFINITIONS
+# ============================================================
+
+UNIT13_V9_VERSION = "V9"
+
+
+def unit_13_initialize_database():
+
+    db = unit_13_db()
+
+    try:
+
+        row = db.execute(
+            "PRAGMA database_list"
+        ).fetchone()
+
+        print(
+            "UNIT 13 EXECUTION DATABASE =",
+            row[2] if row else "CONNECTED",
+            flush=True
+        )
+
+    finally:
+
+        db.close()
+
+    return True
+
+
+# ============================================================
+# END RESTORED UNIT 13 DEFINITIONS
+# ============================================================
+
 def fresh_reconstruction_unit_13(
     config,
     unit_12_result,
