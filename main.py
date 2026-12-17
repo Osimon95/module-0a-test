@@ -17316,3 +17316,2133 @@ def unit_14_v4_tp_handover(unit_13_result):
 # PART 4 FOLLOWS
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# COMPLETE UNIT 14 V7
+# PART 4 OF 5
+# INDEPENDENT VIRTUAL POSITION PROFIT MANAGEMENT
+# ZERO INDENTATION
+# ============================================================
+
+def unit_14_atr_breakeven(
+    symbol,
+    position,
+    mark,
+    strategy
+):
+
+    D = unit_14_v3_D
+
+    details = unit_14_position_details(
+        position
+    )
+
+    cycle_id = details['cycle_id']
+
+    side = details['side']
+
+    entry = details['entry']
+
+    mark = D(mark)
+
+    atr = unit_14_current_atr()
+
+    fee = D(
+        strategy.get(
+            'estimated_taker_fee_percent',
+            strategy.get(
+                'futures_taker_fee_percent',
+                '0.08'
+            )
+        )
+    ) / D(100)
+
+    if side == 'LONG':
+
+        breakeven = (
+            entry
+            * (1 + fee)
+            / (1 - fee)
+        )
+
+    else:
+
+        breakeven = (
+            entry
+            * (1 - fee)
+            / (1 + fee)
+        )
+
+    previous = unit_14_profit_state_get(
+        cycle_id,
+        'ATR_BE',
+        {},
+        action='BE-C'
+    )
+
+    best = D(
+        previous.get(
+            'best_mark',
+            mark
+        )
+    )
+
+    previous_stop = D(
+        previous.get(
+            'stop_price',
+            breakeven
+        )
+    )
+
+    if side == 'LONG':
+
+        best = max(best, mark)
+
+        stop = max(
+            previous_stop,
+            breakeven,
+            best - atr
+        )
+
+        reached = mark <= stop
+
+    else:
+
+        best = min(best, mark)
+
+        stop = min(
+            previous_stop,
+            breakeven,
+            best + atr
+        )
+
+        reached = mark >= stop
+
+    unit_14_profit_state_set(
+        cycle_id,
+        'ATR_BE',
+        {
+            'best_mark':
+                unit_14_amount(best),
+
+            'stop_price':
+                unit_14_amount(stop)
+        },
+        action='BE-C'
+    )
+
+    print(
+        'UNIT 14 BREAKEVEN ENTRY =',
+        entry,
+        flush=True
+    )
+
+    print(
+        'UNIT 14 FEE ADJUSTED BE =',
+        breakeven,
+        flush=True
+    )
+
+    print(
+        'UNIT 14 BREAKEVEN STOP =',
+        stop,
+        flush=True
+    )
+
+    print(
+        'UNIT 14 BREAKEVEN TRIGGERED =',
+        reached,
+        flush=True
+    )
+
+    return {
+        'trade_key': cycle_id,
+        'breakeven_price':
+            unit_14_amount(breakeven),
+        'best_mark':
+            unit_14_amount(best),
+        'stop_price':
+            unit_14_amount(stop),
+        'atr':
+            unit_14_amount(atr),
+        'triggered':
+            reached
+    }
+
+
+# ============================================================
+# INDEPENDENT DYNAMIC TP3 TRAILING
+# ============================================================
+
+def unit_14_tp3_persistent_state(
+    cycle_id,
+    side,
+    mark,
+    atr,
+    trail_ref,
+    trail_min,
+    trail_max
+):
+
+    D = unit_14_v3_D
+
+    mark = D(mark)
+
+    atr = D(atr)
+
+    trail_ref = D(trail_ref)
+
+    trail_min = D(trail_min)
+
+    trail_max = D(trail_max)
+
+    atr_percent = (
+        atr / mark * D(100)
+    )
+
+    dynamic_percent = min(
+        trail_max,
+        max(
+            trail_min,
+            trail_ref,
+            atr_percent
+        )
+    )
+
+    fraction = (
+        dynamic_percent / D(100)
+    )
+
+    previous = unit_14_profit_state_get(
+        cycle_id,
+        'TP3_TRAILING',
+        {},
+        action='TP3-C'
+    )
+
+    best = D(
+        previous.get(
+            'best_mark',
+            mark
+        )
+    )
+
+    if side == 'LONG':
+
+        best = max(best, mark)
+
+        calculated_stop = (
+            best * (1 - fraction)
+        )
+
+        stop = max(
+            calculated_stop,
+            D(
+                previous.get(
+                    'stop_price',
+                    calculated_stop
+                )
+            )
+        )
+
+        reached = mark <= stop
+
+    else:
+
+        best = min(best, mark)
+
+        calculated_stop = (
+            best * (1 + fraction)
+        )
+
+        stop = min(
+            calculated_stop,
+            D(
+                previous.get(
+                    'stop_price',
+                    calculated_stop
+                )
+            )
+        )
+
+        reached = mark >= stop
+
+    unit_14_profit_state_set(
+        cycle_id,
+        'TP3_TRAILING',
+        {
+            'best_mark':
+                unit_14_amount(best),
+
+            'stop_price':
+                unit_14_amount(stop),
+
+            'trailing_percent':
+                unit_14_amount(dynamic_percent)
+        },
+        action='TP3-C'
+    )
+
+    print(
+        'UNIT 14 TP3 BEST MARK =',
+        best,
+        flush=True
+    )
+
+    print(
+        'UNIT 14 TP3 STOP PRICE =',
+        stop,
+        flush=True
+    )
+
+    print(
+        'UNIT 14 TP3 TRAILING PERCENT =',
+        dynamic_percent,
+        flush=True
+    )
+
+    print(
+        'UNIT 14 TP3 TRIGGER REACHED =',
+        reached,
+        flush=True
+    )
+
+    return {
+        'tp3_armed': True,
+
+        'tp3_best_mark':
+            unit_14_amount(best),
+
+        'tp3_stop_price':
+            unit_14_amount(stop),
+
+        'tp3_trailing_percent':
+            unit_14_amount(dynamic_percent),
+
+        'tp3_trigger_reached':
+            reached,
+
+        'tp3_trailing_dynamic':
+            True
+    }
+
+
+def unit_14_profit_activate(
+    cycle_id,
+    action
+):
+
+    return unit_14_profit_state_set(
+        cycle_id,
+        'CLOSE_ACTIVATED',
+        True,
+        action=action
+    )
+
+
+def unit_14_profit_activated(
+    cycle_id,
+    action
+):
+
+    return bool(
+        unit_14_profit_state_get(
+            cycle_id,
+            'CLOSE_ACTIVATED',
+            False,
+            action=action
+        )
+    )
+
+
+# ============================================================
+# INDEPENDENT VIRTUAL REMAINING QUANTITY
+# ============================================================
+
+def unit_14_profit_close_target(
+    cycle_id,
+    action,
+    side,
+    remaining=None
+):
+
+    confirmed = unit_14_action_filled(
+        cycle_id,
+        action
+    )
+
+    if remaining is None:
+
+        remaining = unit_14_current_side_quantity(
+            side
+        )
+
+    remaining = Decimal(
+        str(remaining)
+    )
+
+    target = unit_14_stage_target(
+        cycle_id,
+        action
+    )
+
+    if target is None:
+
+        return unit_14_stage_target(
+            cycle_id,
+            action,
+            confirmed + remaining
+        )
+
+    return unit_14_update_stage_target(
+        cycle_id,
+        action,
+        min(
+            target,
+            confirmed + remaining
+        )
+    )
+
+
+# ============================================================
+# INDEPENDENT BREAKEVEN AND TP3 CLOSE EXECUTOR
+# ============================================================
+
+def unit_14_execute_remaining_close(
+    cycle_id,
+    position,
+    action,
+    quantity_step,
+    minimum_quantity
+):
+
+    D = unit_14_v3_D
+
+    symbol = str(
+        position['symbol']
+    ).upper()
+
+    side = str(
+        position['side']
+    ).upper()
+
+    current = unit_14_v3_position(side)
+
+    if current is None:
+
+        return {
+            'action': action,
+            'status': 'POSITION_FLAT',
+            'confirmed': False,
+            'position_flat': True,
+            'execution_attempted': False,
+            'attempted': False,
+            'exchange_write': False,
+            'order_id': None
+        }
+
+    target = unit_14_profit_close_target(
+        cycle_id,
+        action,
+        side,
+        position.get(
+            '_unit14_virtual_remaining'
+        )
+    )
+
+    execution = unit_14_execute_progressive_close(
+        cycle_id,
+        action,
+        symbol,
+        side,
+        target,
+        quantity_step,
+        minimum_quantity
+    )
+
+    current = unit_14_v3_position(side)
+
+    exchange_flat = current is None
+
+    flat = (
+        exchange_flat
+        if '_unit14_virtual_remaining'
+        not in position
+        else bool(
+            execution.get('complete')
+        )
+    )
+
+    confirmed = D(
+        execution.get(
+            'confirmed_filled',
+            '0'
+        )
+    )
+
+    actual_fill = D(
+        execution.get(
+            'attempt_confirmed_filled',
+            '0'
+        )
+    )
+
+    execution.update({
+
+        'action':
+            action,
+
+        'symbol':
+            symbol,
+
+        'position_side':
+            side,
+
+        'position_flat':
+            exchange_flat,
+
+        'virtual_position_flat':
+            flat,
+
+        'confirmed':
+            flat and confirmed > 0,
+
+        'execution_attempted':
+            execution.get(
+                'attempted',
+                False
+            ),
+
+        'order_id':
+            execution.get(
+                'exchange_order_id'
+            ),
+
+        'confirmed_quantity':
+            unit_14_amount(actual_fill)
+    })
+
+    if flat:
+
+        execution['status'] = (
+            action + '_CONFIRMED'
+            if confirmed > 0
+            else 'POSITION_FLAT'
+        )
+
+        unit_14_profit_state_set(
+            cycle_id,
+            'CLOSE_ACTIVATED',
+            False,
+            action=action
+        )
+
+    print(
+        'UNIT 14 PROFIT CLOSE ACTION =',
+        action,
+        'CONFIRMED =',
+        confirmed,
+        'POSITION FLAT =',
+        flat,
+        flush=True
+    )
+
+    return execution
+
+
+def unit_14_execute_breakeven(
+    cycle_id,
+    position,
+    quantity_step,
+    minimum_quantity
+):
+
+    return unit_14_execute_remaining_close(
+        cycle_id,
+        position,
+        'BE-C',
+        quantity_step,
+        minimum_quantity
+    )
+
+
+def unit_14_execute_tp3(
+    cycle_id,
+    position,
+    quantity_step,
+    minimum_quantity
+):
+
+    return unit_14_execute_remaining_close(
+        cycle_id,
+        position,
+        'TP3-C',
+        quantity_step,
+        minimum_quantity
+    )
+
+
+# ============================================================
+# POST TP1 AND TP2 PROFIT MANAGEMENT
+# INDEPENDENT OF BOT MODE AND HEDGE EXECUTION
+# ============================================================
+
+def unit_14_post_tp_management(
+    config,
+    cycle_id,
+    position,
+    tp,
+    mark
+):
+
+    strategy = config.get(
+        'strategy',
+        {}
+    )
+
+    precision = unit_14_contract_details(
+        config
+    )
+
+    handover = unit_14_v4_tp_handover(tp)
+
+    symbol = str(
+        position['symbol']
+    ).upper()
+
+    side = str(
+        position['side']
+    ).upper()
+
+    events = []
+
+    result = {
+
+        'cycle_id': cycle_id,
+
+        'symbol': symbol,
+
+        'position_side': side,
+
+        'status': 'PROFIT_MONITORING',
+
+        'tp1_completed':
+            handover['tp1_completed'],
+
+        'tp2_completed':
+            handover['tp2_completed'],
+
+        'tp3_armed':
+            handover['tp3_armed'],
+
+        'breakeven_armed': False,
+
+        'breakeven_execution_attempted':
+            False,
+
+        'breakeven_execution_completed':
+            False,
+
+        'tp3_execution_attempted':
+            False,
+
+        'tp3_execution_completed':
+            False,
+
+        'execution_events':
+            events,
+
+        'exchange_write':
+            False
+    }
+
+    be_active = unit_14_profit_activated(
+        cycle_id,
+        'BE-C'
+    )
+
+    tp3_active = unit_14_profit_activated(
+        cycle_id,
+        'TP3-C'
+    )
+
+    action = None
+
+    if be_active:
+
+        action = 'BE-C'
+
+    elif tp3_active:
+
+        action = 'TP3-C'
+
+    elif handover['tp3_armed']:
+
+        trailing = unit_14_tp3_persistent_state(
+            cycle_id,
+            side,
+            mark,
+            unit_14_current_atr(),
+
+            tp.get(
+                'tp3_trailing_reference_percent',
+                strategy.get(
+                    'tp3_trailing_reference_percent',
+                    '0.20'
+                )
+            ),
+
+            tp.get(
+                'tp3_trailing_min_percent',
+                strategy.get(
+                    'tp3_trailing_min_percent',
+                    '0.10'
+                )
+            ),
+
+            tp.get(
+                'tp3_trailing_max_percent',
+                strategy.get(
+                    'tp3_trailing_max_percent',
+                    '0.40'
+                )
+            )
+        )
+
+        result.update(trailing)
+
+        result['status'] = (
+            'TP3_TRAILING_MONITORING'
+        )
+
+        if trailing['tp3_trigger_reached']:
+
+            action = 'TP3-C'
+
+    elif handover['tp1_completed']:
+
+        protection = unit_14_atr_breakeven(
+            symbol,
+            position,
+            mark,
+            strategy
+        )
+
+        result.update({
+
+            'status':
+                'ATR_BREAKEVEN_MONITORING',
+
+            'breakeven_armed':
+                True,
+
+            'breakeven':
+                protection
+        })
+
+        if protection['triggered']:
+
+            action = 'BE-C'
+
+    if action is not None:
+
+        unit_14_profit_activate(
+            cycle_id,
+            action
+        )
+
+        execution = (
+            unit_14_execute_remaining_close(
+                cycle_id,
+                position,
+                action,
+                precision['step'],
+                precision['minimum']
+            )
+        )
+
+        unit_14_collect_event(
+            events,
+            execution
+        )
+
+        result['status'] = execution['status']
+
+        result['exchange_write'] = (
+            execution.get(
+                'exchange_write',
+                False
+            )
+        )
+
+        if action == 'BE-C':
+
+            result.update({
+
+                'breakeven_execution':
+                    execution,
+
+                'breakeven_execution_attempted':
+                    execution.get(
+                        'attempted',
+                        False
+                    ),
+
+                'breakeven_execution_completed':
+                    execution.get(
+                        'confirmed',
+                        False
+                    ),
+
+                'breakeven_order_id':
+                    execution.get('order_id')
+            })
+
+        else:
+
+            result.update({
+
+                'tp3_execution':
+                    execution,
+
+                'tp3_execution_attempted':
+                    execution.get(
+                        'attempted',
+                        False
+                    ),
+
+                'tp3_execution_completed':
+                    execution.get(
+                        'confirmed',
+                        False
+                    ),
+
+                'tp3_order_id':
+                    execution.get('order_id')
+            })
+
+    return result
+
+
+# ============================================================
+# INDEPENDENT ACTIVE POSITION SELECTION
+# ============================================================
+
+def unit_14_current_tp_result(
+    unit_13_result,
+    position
+):
+
+    cycle_id = unit_14_v3_trade_key(
+        position
+    )
+
+    side = str(
+        position['side']
+    ).upper()
+
+    symbol = str(
+        position['symbol']
+    ).upper()
+
+    candidates = list(
+        unit_13_result.get(
+            'position_results',
+            []
+        )
+    )
+
+    candidates.append(
+        unit_13_result
+    )
+
+    for result in candidates:
+
+        if str(
+            result.get('position_side')
+            or ''
+        ).upper() != side:
+
+            continue
+
+        result_symbol = str(
+            result.get('symbol')
+            or symbol
+        ).upper()
+
+        if result_symbol != symbol:
+
+            continue
+
+        if result.get('cycle_id') == cycle_id:
+
+            return result
+
+    return {}
+
+
+# ============================================================
+# INDEPENDENT E0 AND B1-B5 PROFIT MANAGEMENT
+# ============================================================
+
+def unit_14_manage_profit_positions(
+    config,
+    unit_13_result,
+    mark
+):
+
+    results = []
+
+    positions = unit_14_v3_positions()
+
+    for side, position in positions.items():
+
+        if position.get(
+            '_unit14_separated_rows'
+        ):
+
+            results.append({
+                'position_side': side,
+                'status':
+                    'SEPARATED_POSITION_ADDRESS_UNAVAILABLE',
+                'execution_events': [],
+                'exchange_write': False
+            })
+
+            continue
+
+        parent = unit_14_v3_trade_key(
+            position
+        )
+
+        tp = unit_14_current_tp_result(
+            unit_13_result,
+            position
+        )
+
+        lots = (
+            tp.get('virtual_position_results')
+            if tp
+            else None
+        )
+
+        if lots is None:
+
+            lots = [
+
+                lot
+
+                for lot in unit_13_result.get(
+                    'virtual_position_results',
+                    []
+                )
+
+                if lot.get(
+                    'parent_cycle_id'
+                ) == parent
+            ]
+
+        if (
+            not lots
+            and 'virtual_position_results' not in tp
+            and 'virtual_position_results'
+            not in unit_13_result
+        ):
+
+            lots = [tp] if tp else []
+
+        for lot in lots:
+
+            try:
+
+                current = unit_14_v3_position(
+                    side
+                )
+
+                if current is None:
+                    break
+
+                if unit_14_v3_trade_key(
+                    current
+                ) != parent:
+
+                    break
+
+                cycle_id = (
+                    lot.get('cycle_id')
+                    or parent
+                )
+
+                remaining = Decimal(
+                    str(
+                        lot.get(
+                            'remaining_quantity',
+                            lot.get(
+                                'position_size',
+                                current['size']
+                            )
+                        )
+                    )
+                )
+
+                if remaining <= 0:
+
+                    continue
+
+                remaining = min(
+                    remaining,
+                    Decimal(
+                        str(current['size'])
+                    )
+                )
+
+                synthetic = dict(
+
+                    current,
+
+                    _unit14_virtual_cycle=
+                        cycle_id,
+
+                    _unit14_virtual_entry=
+                        lot.get(
+                            'position_entry_price'
+                        ),
+
+                    _unit14_virtual_remaining=
+                        unit_14_amount(remaining)
+                )
+
+                if lot.get('virtual_id'):
+
+                    synthetic[
+                        '_unit14_virtual_id'
+                    ] = lot['virtual_id']
+
+                for action in UNIT14_PROFIT_ACTIONS:
+
+                    if lot.get('virtual_id'):
+
+                        unit_14_state_set(
+                            cycle_id,
+                            'PROFIT_VIRTUAL_ID',
+                            lot['virtual_id']
+                        )
+
+                    unit_14_state_set(
+                        cycle_id,
+                        'PROFIT_PARENT_CYCLE',
+                        parent
+                    )
+
+                result = unit_14_post_tp_management(
+                    config,
+                    cycle_id,
+                    synthetic,
+                    lot,
+                    mark
+                )
+
+                result.update({
+
+                    'parent_cycle_id':
+                        parent,
+
+                    'virtual_id':
+                        lot.get('virtual_id'),
+
+                    'entry_stage':
+                        lot.get(
+                            'entry_stage',
+                            'E0'
+                        ),
+
+                    'virtual_remaining_quantity':
+                        unit_14_amount(remaining)
+                })
+
+                results.append(result)
+
+            except Exception as exc:
+
+                results.append({
+
+                    'cycle_id':
+                        lot.get('cycle_id'),
+
+                    'position_side':
+                        side,
+
+                    'status':
+                        'PROFIT_EXECUTION_ERROR',
+
+                    'error':
+                        str(exc),
+
+                    'execution_events':
+                        [],
+
+                    'exchange_write':
+                        False
+                })
+
+                print(
+                    'UNIT 14 PROFIT ERROR',
+                    side,
+                    exc,
+                    flush=True
+                )
+
+    return results
+
+
+# ============================================================
+# ASSOCIATED POSITION CYCLES
+# ============================================================
+
+def unit_14_associated_cycles(cycles):
+
+    associated = set()
+
+    for cycle in cycles:
+
+        cycle_id = cycle['cycle_id']
+
+        associated.add(cycle_id)
+
+        associated.update(
+            unit_14_state_get(
+                cycle_id,
+                'ASSOCIATED_POSITION_CYCLES',
+                []
+            )
+        )
+
+    return associated
+
+
+def unit_14_discover_cycles(
+    config,
+    positions,
+    mark,
+    atr
+):
+
+    _, symbol = unit_14_active_symbols()
+
+    cycles = unit_14_active_cycles(
+        symbol
+    )
+
+    associated = unit_14_associated_cycles(
+        cycles
+    )
+
+    for position in positions.values():
+
+        if position.get(
+            '_unit14_separated_rows'
+        ):
+
+            continue
+
+        position_cycle = unit_14_v3_trade_key(
+            position
+        )
+
+        if position_cycle in associated:
+
+            continue
+
+        cycle = unit_14_initialize_position_cycle(
+            config,
+            position,
+            mark,
+            atr
+        )
+
+        cycles.append(cycle)
+
+        associated.add(position_cycle)
+
+    return cycles
+
+
+def unit_14_finalize_flat_cycles(symbol):
+
+    results = []
+
+    if unit_14_v3_positions():
+
+        return results
+
+    for cycle in unit_14_active_cycles(
+        symbol
+    ):
+
+        cycle_id = cycle['cycle_id']
+
+        unit_14_set_cycle_stage(
+            cycle_id,
+            'EXCHANGE_FLAT',
+            'CLOSED'
+        )
+
+        results.append({
+            'cycle_id': cycle_id,
+            'status': 'CYCLE_TERMINATED',
+            'terminated': True
+        })
+
+    return results
+
+
+# ============================================================
+# PROFIT AND HEDGE EXECUTION SYNCHRONIZATION
+# ============================================================
+
+def unit_14_sync_profit_events(
+    cycle,
+    profit_results
+):
+
+    cycle_id = cycle['cycle_id']
+
+    associated = set(
+        unit_14_state_get(
+            cycle_id,
+            'ASSOCIATED_POSITION_CYCLES',
+            [cycle_id]
+        )
+    )
+
+    associated.add(cycle_id)
+
+    for result in profit_results:
+
+        profit_cycle = (
+            result.get('parent_cycle_id')
+            or result.get('cycle_id')
+        )
+
+        if profit_cycle not in associated:
+            continue
+
+        for event in result.get(
+            'execution_events',
+            []
+        ):
+
+            if Decimal(
+                event.get(
+                    'attempt_confirmed_filled',
+                    '0'
+                )
+            ) <= 0:
+
+                continue
+
+            unit_14_record_external_transaction(
+                cycle_id,
+                {
+                    'symbol':
+                        event.get('symbol'),
+
+                    'position_side':
+                        event.get('position_side'),
+
+                    'action':
+                        event.get('action'),
+
+                    'exchange_order_id':
+                        event.get('exchange_order_id'),
+
+                    'confirmed_filled':
+                        event.get(
+                            'attempt_confirmed_filled'
+                        )
+                }
+            )
+
+
+# ============================================================
+# INDEPENDENT HEDGE AND BACKUP CYCLE MANAGEMENT
+# ============================================================
+
+def unit_14_manage_conversion_cycles(
+    config,
+    unit_13_result,
+    profit_results,
+    mark,
+    atr
+):
+
+    results = []
+
+    positions = unit_14_v3_positions()
+
+    if not positions:
+
+        return results
+
+    cycles = unit_14_discover_cycles(
+        config,
+        positions,
+        mark,
+        atr
+    )
+
+    for cycle in cycles:
+
+        cycle_id = cycle['cycle_id']
+
+        try:
+
+            unit_14_sync_profit_events(
+                cycle,
+                profit_results
+            )
+
+            current_positions = (
+                unit_14_v3_positions()
+            )
+
+            if not current_positions:
+
+                unit_14_set_cycle_stage(
+                    cycle_id,
+                    'EXCHANGE_FLAT',
+                    'CLOSED'
+                )
+
+                continue
+
+            result = unit_14_stage_dispatch(
+                cycle,
+                config,
+                unit_13_result,
+                mark,
+                atr
+            )
+
+            results.append(result)
+
+        except Exception as exc:
+
+            results.append({
+
+                'cycle_id':
+                    cycle_id,
+
+                'original_side':
+                    cycle['original_side'],
+
+                'status':
+                    'CONVERSION_EXECUTION_ERROR',
+
+                'error':
+                    str(exc),
+
+                'execution_events':
+                    [],
+
+                'exchange_write':
+                    False
+            })
+
+            print(
+                'UNIT 14 CONVERSION ERROR',
+                'CYCLE =',
+                cycle_id,
+                'ERROR =',
+                str(exc),
+                flush=True
+            )
+
+    return results
+
+
+# ============================================================
+# CONFIRMED EXECUTION EVENT HANDOVER
+# ============================================================
+
+def unit_14_normalize_event(event):
+
+    D = unit_14_v3_D
+
+    result = dict(event)
+
+    actual_fill = D(
+        event.get(
+            'attempt_confirmed_filled',
+            event.get(
+                'confirmed_quantity',
+                '0'
+            )
+        )
+        or 0
+    )
+
+    order_id = (
+        event.get('exchange_order_id')
+        or event.get('order_id')
+    )
+
+    result.update({
+
+        'order_id':
+            order_id,
+
+        'exchange_order_id':
+            order_id,
+
+        'confirmed_quantity':
+            unit_14_amount(actual_fill),
+
+        'filled_quantity':
+            unit_14_amount(actual_fill),
+
+        'confirmed':
+            actual_fill > 0
+            and bool(order_id),
+
+        'execution_attempted':
+            bool(event.get('attempted')),
+
+        'execution_completed':
+            bool(event.get('complete')),
+
+        'demo_order_executed':
+            unit_14_scope() == 'DEMO'
+            and actual_fill > 0,
+
+        'notification_status':
+            'CONFIRMED'
+            if actual_fill > 0
+            else event.get(
+                'submission_status',
+                event.get('status')
+            )
+    })
+
+    return result
+
+
+def unit_14_collect_execution_events(
+    profit_results,
+    conversion_results
+):
+
+    events = []
+
+    for result in (
+        profit_results
+        + conversion_results
+    ):
+
+        for event in result.get(
+            'execution_events',
+            []
+        ):
+
+            events.append(
+                unit_14_normalize_event(
+                    event
+                )
+            )
+
+    return events
+
+
+def unit_14_event_group(
+    events,
+    actions
+):
+
+    return [
+
+        event
+
+        for event in events
+
+        if event.get('action') in actions
+    ]
+
+
+# ============================================================
+# PERSISTENT CONFIRMED TRANSACTIONS FOR UNIT 15
+# ============================================================
+
+def unit_14_confirmed_transaction_records(
+    symbol
+):
+
+    records = []
+
+    for table in UNIT14_ORDER_TABLES:
+
+        path = unit_14_table_database(
+            table
+        )
+
+        db = unit_14_open_database(
+            path
+        )
+
+        try:
+
+            unit_14_create_order_table(
+                db,
+                table
+            )
+
+            rows = db.execute(f"""
+                SELECT *
+                FROM {table}
+                WHERE symbol = ?
+                ORDER BY rowid
+            """, (
+                symbol.upper(),
+            )).fetchall()
+
+            for row in rows:
+
+                record = dict(row)
+
+                filled = Decimal(
+                    record['confirmed_filled']
+                )
+
+                if (
+                    filled <= 0
+                    or not record.get(
+                        'exchange_order_id'
+                    )
+                ):
+
+                    continue
+
+                record.update({
+
+                    'order_id':
+                        record['exchange_order_id'],
+
+                    'confirmed_quantity':
+                        unit_14_amount(filled),
+
+                    'filled_quantity':
+                        unit_14_amount(filled),
+
+                    'confirmed':
+                        True,
+
+                    'notification_status':
+                        'CONFIRMED'
+                })
+
+                records.append(record)
+
+        finally:
+
+            db.close()
+
+    return records
+
+
+# ============================================================
+# UNIT 14 MAIN EXECUTION
+# ============================================================
+
+def fresh_reconstruction_unit_14(
+    config,
+    unit_13_result
+):
+
+    unit_14_set_context(config)
+
+    result = unit_14_v3_result(
+        unit_13_result
+    )
+
+    _, symbol = unit_14_active_symbols()
+
+    result['symbol'] = symbol
+
+    result['exchange_environment'] = (
+        unit_14_scope()
+    )
+
+    result['read_only'] = False
+
+    result['management_errors'] = []
+
+    result['backup_maximum'] = max(
+        0,
+        min(
+            5,
+            int(
+                config.get(
+                    'strategy',
+                    {}
+                ).get(
+                    'max_backups',
+                    5
+                )
+            )
+        )
+    )
+
+    try:
+
+        unit_14_sync_virtual_history(
+            symbol
+        )
+
+    except Exception as exc:
+
+        result['management_errors'].append({
+
+            'branch':
+                'VIRTUAL_HISTORY',
+
+            'error':
+                str(exc)
+        })
+
+    positions = unit_14_v3_positions()
+
+    result['active_position_exists'] = (
+        bool(positions)
+    )
+
+    result['position_exists'] = (
+        bool(positions)
+    )
+
+    result['active_position_count'] = (
+        len(positions)
+    )
+
+    if not positions:
+
+        result.update({
+
+            'status':
+                'POSITION_FLAT',
+
+            'skip_reason':
+                'NO_CURRENT_POSITION',
+
+            'position_flat':
+                True,
+
+            'final_position_flat':
+                True,
+
+            'terminated_cycles':
+                unit_14_finalize_flat_cycles(
+                    symbol
+                )
+        })
+
+        result['confirmed_transactions'] = (
+            unit_14_confirmed_transaction_records(
+                symbol
+            )
+        )
+
+        return result
+
+    # --------------------------------------------------------
+    # INDEPENDENT PROFIT MANAGEMENT BRANCH
+    # --------------------------------------------------------
+
+    profit_results = []
+
+    try:
+
+        profit_mark = unit_14_v3_mark()
+
+        profit_results = (
+            unit_14_manage_profit_positions(
+                config,
+                unit_13_result,
+                profit_mark
+            )
+        )
+
+    except Exception as exc:
+
+        result['management_errors'].append({
+
+            'branch':
+                'PROFIT',
+
+            'error':
+                str(exc)
+        })
+
+        print(
+            'UNIT 14 PROFIT BRANCH ERROR =',
+            str(exc),
+            flush=True
+        )
+
+    # --------------------------------------------------------
+    # INDEPENDENT CONVERSION MANAGEMENT BRANCH
+    # --------------------------------------------------------
+
+    conversion_results = []
+
+    try:
+
+        remaining_positions = (
+            unit_14_v3_positions()
+        )
+
+        if remaining_positions:
+
+            conversion_mark = (
+                unit_14_v3_mark()
+            )
+
+            atr = unit_14_current_atr()
+
+            conversion_results = (
+                unit_14_manage_conversion_cycles(
+                    config,
+                    unit_13_result,
+                    profit_results,
+                    conversion_mark,
+                    atr
+                )
+            )
+
+    except Exception as exc:
+
+        result['management_errors'].append({
+
+            'branch':
+                'CONVERSION',
+
+            'error':
+                str(exc)
+        })
+
+        print(
+            'UNIT 14 CONVERSION BRANCH ERROR =',
+            str(exc),
+            flush=True
+        )
+
+    # --------------------------------------------------------
+    # UNIFIED EXECUTION HANDOVER
+    # --------------------------------------------------------
+
+    events = unit_14_collect_execution_events(
+        profit_results,
+        conversion_results
+    )
+
+    result['profit_results'] = (
+        profit_results
+    )
+
+    result['conversion_results'] = (
+        conversion_results
+    )
+
+    result['position_results'] = (
+        profit_results
+        + conversion_results
+    )
+
+    result['stage_results'] = [
+
+        stage
+
+        for conversion in conversion_results
+
+        for stage in conversion.get(
+            'stage_results',
+            []
+        )
+    ]
+
+    result['execution_events'] = events
+
+    result['execution_count'] = len(events)
+
+    result['confirmed_execution_count'] = sum(
+        1
+        for event in events
+        if event.get('confirmed')
+    )
+
+    result['exchange_write'] = any(
+        event.get('exchange_write', False)
+        for event in events
+    )
+
+    result['demo_order_executed'] = (
+
+        unit_14_scope() == 'DEMO'
+
+        and any(
+            event.get('confirmed', False)
+            for event in events
+        )
+    )
+
+    result['real_submission_attempted'] = (
+
+        unit_14_scope() == 'LIVE'
+
+        and any(
+            event.get('attempted', False)
+            for event in events
+        )
+    )
+
+    hedge_events = unit_14_event_group(
+        events,
+        (
+            'H1-C',
+            'H1-H',
+            'H2-C',
+            'H2-H'
+        )
+    )
+
+    result['hedge_execution_attempted'] = (
+        bool(hedge_events)
+    )
+
+    result['hedge_execution_completed'] = any(
+
+        event.get('execution_completed')
+
+        for event in hedge_events
+    )
+
+    recovery_events = unit_14_event_group(
+        events,
+        (
+            'R1-C',
+            'R1-O',
+            'R2-C',
+            'R2-O'
+        )
+    )
+
+    result['recovery_execution_attempted'] = (
+        bool(recovery_events)
+    )
+
+    result['recovery_execution_completed'] = any(
+
+        event.get('execution_completed')
+
+        for event in recovery_events
+    )
+
+    for key in (
+        'combined_h1_h2_execution',
+        'combined_r1_r2_execution',
+        'direct_r1_recovery'
+    ):
+
+        result[key] = any(
+
+            conversion.get(key, False)
+
+            for conversion in conversion_results
+        )
+
+    for key in (
+        'tp1_completed',
+        'tp2_completed',
+        'tp3_armed',
+        'breakeven_armed',
+        'breakeven_execution_attempted',
+        'breakeven_execution_completed',
+        'tp3_execution_attempted',
+        'tp3_execution_completed'
+    ):
+
+        result[key] = any(
+
+            profit.get(key, False)
+
+            for profit in profit_results
+        )
+
+    result['backups_filled'] = sum(
+
+        conversion.get(
+            'backups_filled',
+            0
+        )
+
+        for conversion in conversion_results
+    )
+
+    result['backup_execution_attempted'] = any(
+
+        conversion.get(
+            'backup_execution_attempted',
+            False
+        )
+
+        for conversion in conversion_results
+    )
+
+    result['backup_execution_completed'] = any(
+
+        conversion.get(
+            'backup_execution_completed',
+            False
+        )
+
+        for conversion in conversion_results
+    )
+
+    result['backup_trigger_reached'] = any(
+
+        conversion.get(
+            'backup_trigger_reached',
+            False
+        )
+
+        for conversion in conversion_results
+    )
+
+    result['backup_next_stage'] = next(
+
+        (
+            conversion.get('backup_next_stage')
+
+            for conversion in conversion_results
+
+            if conversion.get('backup_next_stage')
+        ),
+
+        None
+    )
+
+    result['backup_submission_enabled'] = (
+        unit_14_backup_configuration(
+            config
+        )['enabled']
+    )
+
+    for stage in (
+        'h1',
+        'h2',
+        'r1',
+        'r2'
+    ):
+
+        key = stage + '_completed'
+
+        result[key] = any(
+
+            conversion.get(key, False)
+
+            for conversion in conversion_results
+        )
+
+    # --------------------------------------------------------
+    # INDEPENDENT BRANCH ERROR REPORTING
+    # --------------------------------------------------------
+
+    for branch_result in (
+        profit_results
+        + conversion_results
+    ):
+
+        if branch_result.get('error'):
+
+            result['management_errors'].append({
+
+                'status':
+                    branch_result.get('status'),
+
+                'error':
+                    branch_result.get('error'),
+
+                'cycle_id':
+                    branch_result.get('cycle_id')
+            })
+
+    # --------------------------------------------------------
+    # ACTUAL FINAL EXCHANGE POSITION
+    # --------------------------------------------------------
+
+    final_positions = unit_14_v3_positions()
+
+    result['final_position_flat'] = (
+        not final_positions
+    )
+
+    result['position_flat'] = (
+        not final_positions
+    )
+
+    result['final_position_count'] = (
+        len(final_positions)
+    )
+
+    result['final_position_quantities'] = {
+
+        side: unit_14_amount(
+            final_positions.get(
+                side,
+                {}
+            ).get(
+                'size',
+                '0'
+            )
+        )
+
+        for side in ('LONG', 'SHORT')
+    }
+
+    if not final_positions:
+
+        result['terminated_cycles'] = (
+            unit_14_finalize_flat_cycles(
+                symbol
+            )
+        )
+
+    try:
+
+        unit_14_sync_virtual_history(
+            symbol
+        )
+
+    except Exception as exc:
+
+        result['management_errors'].append({
+
+            'branch':
+                'VIRTUAL_HISTORY',
+
+            'error':
+                str(exc)
+        })
+
+    result['confirmed_transactions'] = (
+        unit_14_confirmed_transaction_records(
+            symbol
+        )
+    )
+
+    result['profit_statuses'] = [
+
+        profit.get('status')
+
+        for profit in profit_results
+    ]
+
+    result['conversion_statuses'] = [
+
+        conversion.get('status')
+
+        for conversion in conversion_results
+    ]
+
+    if result['management_errors']:
+
+        result['status'] = 'MANAGEMENT_ERROR'
+
+    elif not final_positions:
+
+        result['status'] = 'POSITION_FLAT'
+
+    elif result['tp3_execution_completed']:
+
+        result['status'] = 'TP3_CONFIRMED'
+
+    elif result['breakeven_execution_completed']:
+
+        result['status'] = 'BE_CONFIRMED'
+
+    elif conversion_results:
+
+        result['status'] = (
+            conversion_results[-1].get(
+                'status',
+                'MONITORING'
+            )
+        )
+
+    elif profit_results:
+
+        result['status'] = (
+            profit_results[-1].get(
+                'status',
+                'MONITORING'
+            )
+        )
+
+    else:
+
+        result['status'] = 'MONITORING'
+
+    result['management_error'] = bool(
+        result['management_errors']
+    )
+
+    print(
+        'UNIT 14 PROFIT STATUSES =',
+        result['profit_statuses'],
+        flush=True
+    )
+
+    print(
+        'UNIT 14 CONVERSION STATUSES =',
+        result['conversion_statuses'],
+        flush=True
+    )
+
+    print(
+        'UNIT 14 EXECUTION EVENTS =',
+        events,
+        flush=True
+    )
+
+    print(
+        'UNIT 14 FINAL POSITION QUANTITIES =',
+        result['final_position_quantities'],
+        flush=True
+    )
+
+    print(
+        'UNIT 14 FINAL STATUS =',
+        result['status'],
+        flush=True
+    )
+
+    print(
+        'UNIT 14 EXCHANGE WRITE =',
+        result['exchange_write'],
+        flush=True
+    )
+
+    print(
+        'UNIT 14 FINAL POSITION FLAT =',
+        result['final_position_flat'],
+        flush=True
+    )
+
+    return result
+
+
+# ============================================================
+# END UNIT 14 V7
+# PART 4 OF 5
+# PART 5 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
