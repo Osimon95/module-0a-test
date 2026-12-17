@@ -21732,3 +21732,1307 @@ def scan_validate_tp_targets(
 # PART 2 FOLLOWS
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# CONTINUOUS SCAN CONTROLLER V5
+# PART 2 OF 3
+# CONFIGURATION AND ENTRY PIPELINE
+# ============================================================
+
+def scan_tp_net_roi_control(config, account, market):
+    symbol = str(config['exchange']['market_symbol']).upper()
+    strategy = config['strategy']
+
+    raw = _scan_os.getenv('TP_NET_ROI_FLOOR_PERCENT')
+
+    if not raw:
+        raw = (
+            'TP1:'
+            + str(strategy.get('tp1_net_roi_floor_percent', 20))
+            + ',TP2:'
+            + str(strategy.get('tp2_net_roi_floor_percent', 40))
+        )
+
+    raw = raw.strip()
+
+    accepted = scan_previous_tp_values(config)
+
+    scan_publish_tp_values(config, accepted)
+
+    result = {
+        'status': 'PENDING',
+        'eligible': False,
+        'minimum_tp1': None,
+        'minimum_tp2': None,
+        'accepted_tp1': accepted['TP1'] if accepted else None,
+        'accepted_tp2': accepted['TP2'] if accepted else None,
+        'minimum_tp1_fill_verified': False,
+    }
+
+    print(
+        'UNIT 8 TP ROI RENDER INPUT =',
+        raw,
+        flush=True
+    )
+
+    try:
+        minimums = scan_tp_minimums(
+            config,
+            account,
+            market
+        )
+
+    except Exception as exc:
+        result.update(
+            status='CONTRACT_PARAMETERS_PENDING',
+            reason=str(exc)
+        )
+        return result
+
+    result.update(
+        minimum_tp1=minimums['minimum_tp1'],
+        minimum_tp2=minimums['minimum_tp2'],
+        minimum_tp1_source=minimums['source']
+    )
+
+    requested = None
+    targets = {}
+    reason = ''
+
+    decision_key = symbol + '|' + raw
+
+    try:
+        requested = scan_parse_tp_roi(raw)
+
+        decision_key = (
+            symbol
+            + '|'
+            + scan_config_amount(requested['TP1'])
+            + '|'
+            + scan_config_amount(requested['TP2'])
+        )
+
+        targets = scan_validate_tp_targets(
+            requested,
+            minimums
+        )
+
+        status = 'ACCEPTED'
+        accepted = dict(requested)
+
+        message = (
+            f"{symbol} TP1 accepted, "
+            f"{scan_config_amount(accepted['TP1'])}% "
+            "net ROI floor enabled.\n"
+            f"{symbol} TP2 accepted, "
+            f"{scan_config_amount(accepted['TP2'])}% "
+            "net ROI floor enabled."
+        )
+
+    except Exception as exc:
+        status = 'REJECTED'
+        reason = str(exc)
+
+        message = (
+            f"{symbol} TP net ROI rejected.\n"
+            f"{reason}\n"
+            f"Calculated TP1 minimum: "
+            f"{scan_config_amount(minimums['minimum_tp1'])}%.\n"
+            f"Calculated TP2 minimum: "
+            f"{scan_config_amount(minimums['minimum_tp2'])}%.\n"
+            "Based on exchange price precision and estimated fees."
+        )
+
+        if accepted:
+            message += (
+                f"\nRetained TP1: "
+                f"{scan_config_amount(accepted['TP1'])}%, "
+                f"TP2: "
+                f"{scan_config_amount(accepted['TP2'])}%."
+            )
+
+    scan_configuration_commit(
+        'TP_NET_ROI',
+        decision_key,
+        status,
+        requested if requested is not None else raw,
+        accepted,
+        {
+            'TP1': minimums['minimum_tp1'],
+            'TP2': minimums['minimum_tp2'],
+        },
+        reason,
+        message
+    )
+
+    scan_publish_tp_values(
+        config,
+        accepted
+    )
+
+    eligible = False
+
+    if accepted is not None:
+        try:
+            targets = scan_validate_tp_targets(
+                accepted,
+                minimums
+            )
+
+            eligible = True
+
+        except Exception:
+            pass
+
+    result.update(
+        status=status,
+        eligible=eligible,
+        accepted_tp1=accepted['TP1'] if accepted else None,
+        accepted_tp2=accepted['TP2'] if accepted else None,
+        retained_configuration=(
+            status == 'REJECTED'
+            and accepted is not None
+        ),
+        targets=targets,
+        reason=reason
+    )
+
+    for label, key in (
+        ('TP NET ROI STATUS', 'status'),
+        ('MINIMUM TP1 NET ROI', 'minimum_tp1'),
+        ('MINIMUM TP2 NET ROI', 'minimum_tp2'),
+        ('ACCEPTED TP1 NET ROI', 'accepted_tp1'),
+        ('ACCEPTED TP2 NET ROI', 'accepted_tp2'),
+        ('TP CONFIGURATION ELIGIBLE', 'eligible'),
+    ):
+        print(
+            'UNIT 8',
+            label,
+            '=',
+            result[key],
+            flush=True
+        )
+
+    return result
+
+
+# ============================================================
+# RENDER INITIAL ENTRY MARGIN
+# ============================================================
+
+def scan_requested_initial_usdt(config):
+
+    for key in (
+        'INITIAL_ENTRY_MARGIN_USDT',
+        'INITIAL_USDT',
+    ):
+
+        raw = _scan_os.getenv(key)
+
+        if raw and raw.strip():
+            return raw.strip(), key
+
+    return (
+        str(config['strategy']['initial_fixed_usdt']),
+        'EXISTING_CONFIGURATION'
+    )
+
+
+def scan_previous_initial_usdt():
+
+    previous = scan_configuration_read(
+        'ENTRY_MARGIN'
+    )
+
+    if previous and isinstance(
+        previous.get('accepted'),
+        dict
+    ):
+
+        value = previous['accepted'].get(
+            'INITIAL_USDT'
+        )
+
+        if value is not None:
+            return scan_positive_decimal(
+                value,
+                'ACCEPTED_INITIAL_USDT'
+            )
+
+    return None
+
+
+def scan_publish_initial_usdt(config, margin):
+
+    if margin is None:
+        return False
+
+    config['strategy']['initial_fixed_usdt'] = float(
+        scan_positive_decimal(
+            margin,
+            'INITIAL_USDT'
+        )
+    )
+
+    return True
+
+
+# ============================================================
+# CURRENT EXCHANGE POSITION STATE
+# ============================================================
+
+def scan_entry_position_state(account):
+
+    positions = account.get('positions')
+
+    if positions is None:
+        positions = account.get('open_positions')
+
+    keys = (
+        'positions_verified',
+        'account_positions_verified',
+        'demo_positions_verified'
+        if scan_scope() == 'DEMO'
+        else 'live_positions_verified',
+    )
+
+    verified = next(
+        (
+            account[key]
+            for key in keys
+            if key in account
+        ),
+        None
+    )
+
+    if verified is None:
+        verified = account.get(
+            'demo_positions_verified'
+        )
+
+    if verified is not True or not isinstance(
+        positions,
+        list
+    ):
+
+        return {
+            'verified': False,
+            'flat': None,
+            'count': None,
+            'status': 'POSITION_UNVERIFIED',
+        }
+
+    active = []
+
+    for position in positions:
+
+        if not isinstance(position, dict):
+            raise ValueError(
+                'INVALID_POSITION_RECORD'
+            )
+
+        size = scan_decimal(
+            position.get('size')
+            or position.get('positionAmt')
+            or 0
+        )
+
+        if size != 0:
+            active.append(position)
+
+    flat = not active
+
+    reported = account.get(
+        'position_flat_verified'
+    )
+
+    if isinstance(reported, bool) and reported != flat:
+
+        return {
+            'verified': False,
+            'flat': None,
+            'count': len(active),
+            'status': 'POSITION_STATE_INCONSISTENT',
+        }
+
+    return {
+        'verified': True,
+        'flat': flat,
+        'count': len(active),
+        'status': 'FLAT' if flat else 'OCCUPIED',
+        'positions': positions,
+    }
+
+
+# ============================================================
+# EXECUTABLE MINIMUM ENTRY MARGIN
+# ============================================================
+
+def scan_minimum_initial_usdt(
+    config,
+    account,
+    market
+):
+
+    contract = scan_contract_details(config)
+
+    if not contract['confirmed']:
+        raise RuntimeError(
+            'CONTRACT_SPECS_UNAVAILABLE'
+        )
+
+    price = scan_market_price(market)
+
+    step = contract['quantity_step']
+
+    minimum = contract['minimum_quantity']
+
+    multiplier = contract['contract_multiplier']
+
+    leverage = min(
+        scan_leverage(config, account, 'LONG'),
+        scan_leverage(config, account, 'SHORT')
+    )
+
+    strategy = config['strategy']
+
+    allocations = [
+        scan_positive_decimal(
+            strategy[key],
+            key
+        )
+        for key in (
+            'tp1_allocation_percent',
+            'tp2_allocation_percent',
+            'tp3_allocation_percent',
+        )
+    ]
+
+    if sum(allocations) != 100:
+        raise ValueError(
+            'TP_ALLOCATIONS_MUST_TOTAL_100'
+        )
+
+    executable_minimum = scan_ceil(
+        minimum,
+        step
+    )
+
+    required_quantity = max(
+        executable_minimum * 100 / allocation
+        for allocation in allocations
+    )
+
+    entry_quantity = scan_ceil(
+        max(
+            required_quantity,
+            executable_minimum * 2
+        ),
+        step * 2
+    )
+
+    q1, q2, q3 = unit_13_v4_allocation(
+        entry_quantity,
+        step,
+        allocations[0],
+        allocations[1],
+        minimum=executable_minimum
+    )
+
+    q1, q2, q3 = map(
+        scan_decimal,
+        (q1, q2, q3)
+    )
+
+    if min(q1, q2, q3) < executable_minimum:
+        raise RuntimeError(
+            'TP_ALLOCATION_SIZING_INCONSISTENT'
+        )
+
+    minimum_margin = (
+        entry_quantity
+        * price
+        * multiplier
+        / leverage
+    ).quantize(
+        Decimal('0.01'),
+        rounding=ROUND_CEILING
+    )
+
+    return {
+        'minimum_margin': minimum_margin,
+        'minimum_order_quantity': executable_minimum,
+        'required_entry_quantity': entry_quantity,
+        'quantity_step': step,
+        'price': price,
+        'leverage': leverage,
+        'contract_multiplier': multiplier,
+        'tp1_quantity': q1,
+        'tp2_quantity': q2,
+        'tp3_quantity': q3,
+    }
+
+
+# ============================================================
+# INITIAL ENTRY MARGIN ACCEPTANCE
+# ============================================================
+
+def scan_entry_margin_control(
+    config,
+    account,
+    market
+):
+
+    symbol = str(
+        config['exchange']['market_symbol']
+    ).upper()
+
+    coin = (
+        symbol[:-4]
+        if symbol.endswith('USDT')
+        else symbol
+    )
+
+    raw, source = scan_requested_initial_usdt(
+        config
+    )
+
+    accepted = scan_previous_initial_usdt()
+
+    scan_publish_initial_usdt(
+        config,
+        accepted
+    )
+
+    print(
+        'UNIT 8 INITIAL_USDT RECEIVED =',
+        raw,
+        'SOURCE =',
+        source,
+        flush=True
+    )
+
+    result = {
+        'eligible': False,
+        'status': 'PENDING',
+        'accepted_margin': accepted,
+        'minimum_margin': None,
+        'source': source,
+    }
+
+    decision_key = symbol + '|' + raw
+
+    requested = None
+    minimum_margin = None
+    reason = ''
+    message = None
+    status = 'PENDING'
+
+    try:
+        requested = scan_positive_decimal(
+            raw,
+            'INITIAL_USDT'
+        )
+
+        decision_key = (
+            symbol
+            + '|'
+            + scan_config_amount(requested)
+        )
+
+    except Exception as exc:
+
+        status = 'REJECTED'
+        reason = str(exc)
+
+        message = (
+            f'{coin} entry rejected, '
+            f'invalid INITIAL_USDT value: {raw}.'
+        )
+
+    if status != 'REJECTED':
+
+        try:
+            state = scan_entry_position_state(
+                account
+            )
+
+            if not state['verified']:
+
+                result.update(
+                    status=state['status'],
+                    reason=state['status']
+                )
+
+                return result
+
+            sizing = scan_minimum_initial_usdt(
+                config,
+                account,
+                market
+            )
+
+            minimum_margin = sizing['minimum_margin']
+
+            result.update(sizing)
+
+        except Exception as exc:
+
+            result.update(
+                status='ENTRY_SIZING_PENDING',
+                reason=str(exc)
+            )
+
+            return result
+
+        if requested < minimum_margin:
+
+            status = 'REJECTED'
+
+            reason = 'BELOW_EXECUTABLE_MINIMUM'
+
+            message = (
+                f'{coin} entry rejected, '
+                f'${scan_config_amount(requested)} '
+                f'below min of '
+                f'${scan_config_amount(minimum_margin)}.'
+            )
+
+        elif any(
+            scan_floor(
+                requested
+                * scan_leverage(config, account, side)
+                / (
+                    sizing['price']
+                    * sizing['contract_multiplier']
+                ),
+                sizing['quantity_step'] * 2
+            ) / 2 < sizing['minimum_order_quantity']
+            for side in ('LONG', 'SHORT')
+        ):
+
+            status = 'REJECTED'
+
+            reason = 'INSUFFICIENT_SYMMETRICAL_QUANTITY'
+
+            message = (
+                f'{coin} entry rejected. '
+                f'Suggested minimum: '
+                f'${scan_config_amount(minimum_margin)}.'
+            )
+
+        elif not state['flat']:
+
+            status = 'QUEUED'
+
+            reason = 'POSITION_EXISTS'
+
+            message = (
+                f'${scan_config_amount(requested)} '
+                f'{coin} queued, position exists.'
+            )
+
+        else:
+
+            status = 'ACCEPTED'
+
+            accepted = requested
+
+            message = (
+                f'{coin} entry accepted, '
+                f'${scan_config_amount(accepted)} '
+                'entry enabled.'
+            )
+
+    scan_configuration_commit(
+        'ENTRY_MARGIN',
+        decision_key,
+        status,
+        str(requested)
+        if requested is not None
+        else raw,
+        {'INITIAL_USDT': str(accepted)}
+        if accepted is not None
+        else None,
+        str(minimum_margin)
+        if minimum_margin is not None
+        else None,
+        reason,
+        message
+    )
+
+    scan_publish_initial_usdt(
+        config,
+        accepted
+    )
+
+    eligible = status == 'ACCEPTED'
+
+    result.update(
+        eligible=eligible,
+        status=status,
+        requested_margin=requested,
+        accepted_margin=accepted,
+        minimum_margin=minimum_margin,
+        margin=(
+            str(accepted)
+            if accepted is not None
+            else None
+        ),
+        minimum=(
+            str(minimum_margin)
+            if minimum_margin is not None
+            else None
+        ),
+        reason=reason,
+        retained_configuration=(
+            status != 'ACCEPTED'
+            and accepted is not None
+        )
+    )
+
+    print(
+        'UNIT 8 ENTRY MARGIN STATUS =',
+        status,
+        'REQUESTED =',
+        requested,
+        'ACCEPTED =',
+        accepted,
+        'MINIMUM REQUIRED MARGIN =',
+        minimum_margin,
+        'UNIT 12 ENTRY ELIGIBLE =',
+        eligible,
+        flush=True
+    )
+
+    return result
+
+
+# ============================================================
+# PRESERVE EXISTING UNIT 8 INTERFACES
+# ============================================================
+
+if not callable(
+    globals().get('unit_8_tp_net_roi_control')
+):
+
+    unit_8_tp_net_roi_control = (
+        scan_tp_net_roi_control
+    )
+
+
+if not callable(
+    globals().get('unit_8_entry_margin_control')
+):
+
+    unit_8_entry_margin_control = (
+        scan_entry_margin_control
+    )
+
+
+if not callable(
+    globals().get('unit_8_render_entry_margin')
+):
+
+    unit_8_render_entry_margin = (
+        unit_8_entry_margin_control
+    )
+
+
+# ============================================================
+# RESTORE ACCEPTED CONFIGURATION
+# ============================================================
+
+def scan_restore_accepted_configuration(config):
+
+    tp_values = scan_previous_tp_values(
+        config
+    )
+
+    margin = scan_previous_initial_usdt()
+
+    return {
+        'tp_restored': scan_publish_tp_values(
+            config,
+            tp_values
+        ),
+        'margin_restored': scan_publish_initial_usdt(
+            config,
+            margin
+        ),
+        'accepted_tp': tp_values,
+        'accepted_initial_usdt': margin,
+    }
+
+
+# ============================================================
+# CONFIGURATION TELEGRAM NOTIFICATIONS
+# ============================================================
+
+def scan_flush_configuration_notifications():
+
+    try:
+
+        delivered = unit_8_symbol_telegram_flush()
+
+        print(
+            'SCAN SYMBOL TELEGRAM DELIVERED =',
+            delivered,
+            flush=True
+        )
+
+        return delivered
+
+    except Exception as exc:
+
+        print(
+            'SCAN CONFIGURATION TELEGRAM ERROR =',
+            repr(exc),
+            flush=True
+        )
+
+        return None
+
+
+# ============================================================
+# ACTIVE SYMBOL PAIR REFRESH
+# ============================================================
+
+def scan_refresh_active_pair(config):
+
+    active_pair = unit_2_active_symbol_pair()
+
+    exchange = config['exchange']
+
+    market = str(
+        active_pair.get('market_symbol')
+        or active_pair.get('active_market_symbol')
+        or exchange.get('market_symbol')
+        or ''
+    ).strip().upper()
+
+    demo = str(
+        active_pair.get('demo_order_symbol')
+        or active_pair.get('active_demo_symbol')
+        or exchange.get('demo_order_symbol')
+        or market
+    ).strip().upper()
+
+    if not market:
+        raise RuntimeError(
+            'SCAN ACTIVE MARKET SYMBOL MISSING'
+        )
+
+    active = (
+        active_pair.get('active_order_symbol')
+        or active_pair.get('order_symbol')
+    )
+
+    if not active:
+
+        previous_order = str(
+            exchange.get('active_order_symbol')
+            or ''
+        ).upper()
+
+        if previous_order in (market, demo):
+
+            active = previous_order
+
+        else:
+
+            active = (
+                demo
+                if scan_scope(config) == 'DEMO'
+                else market
+            )
+
+    active = str(active).upper()
+
+    exchange.update(
+        market_symbol=market,
+        demo_order_symbol=demo,
+        active_order_symbol=active,
+        active_symbol_source=active_pair.get('source')
+    )
+
+    print(
+        'SCAN ACTIVE MARKET SYMBOL =',
+        market,
+        'DEMO SYMBOL =',
+        demo,
+        'ORDER SYMBOL =',
+        active,
+        'ENVIRONMENT =',
+        scan_scope(config),
+        flush=True
+    )
+
+    return market, demo
+
+
+# ============================================================
+# REFRESH UNIT 3 AND UNIT 4
+# ============================================================
+
+def scan_refresh_market_analysis(config):
+
+    global FRESH_RECONSTRUCTION_MARKET_SNAPSHOT
+    global FRESH_RECONSTRUCTION_ANALYSIS_SNAPSHOT
+    global SCAN_LAST_ATR_SYMBOL
+    global SCAN_LAST_ATR_TIME
+    global SCAN_LAST_MARKET_SUCCESS
+
+    market_symbol = str(
+        config['exchange']['market_symbol']
+    ).upper()
+
+    market = fresh_reconstruction_unit_3()
+
+    if not isinstance(market, dict):
+        raise RuntimeError(
+            'SCAN UNIT 3 SNAPSHOT INVALID'
+        )
+
+    FRESH_RECONSTRUCTION_MARKET_SNAPSHOT = market
+
+    analysis = fresh_reconstruction_unit_4()
+
+    if not isinstance(analysis, dict):
+        raise RuntimeError(
+            'SCAN UNIT 4 SNAPSHOT INVALID'
+        )
+
+    atr = scan_positive_decimal(
+        analysis['atr14'],
+        'ATR14'
+    )
+
+    FRESH_RECONSTRUCTION_ANALYSIS_SNAPSHOT = analysis
+
+    SCAN_LAST_ATR_SYMBOL = market_symbol
+
+    SCAN_LAST_ATR_TIME = _scan_time.time()
+
+    SCAN_LAST_MARKET_SUCCESS = SCAN_LAST_ATR_TIME
+
+    print(
+        'SCAN FRESH MARKET TIMESTAMP =',
+        market.get('exchange_time_ms'),
+        'SCAN REFRESHED ATR14 =',
+        atr,
+        'SCAN ATR SYMBOL =',
+        market_symbol,
+        flush=True
+    )
+
+    return market, analysis
+
+
+# ============================================================
+# AUTOMATIC SYMBOL SWITCH RECONCILIATION
+# ============================================================
+
+def scan_reconcile_symbol(config, account):
+
+    global FRESH_RECONSTRUCTION_SYMBOL_SWITCH_RESULT
+
+    state = scan_entry_position_state(account)
+
+    exchange = config['exchange']
+
+    active_market = str(
+        exchange['market_symbol']
+    ).upper()
+
+    active_demo = str(
+        exchange['demo_order_symbol']
+    ).upper()
+
+    requested_market = str(
+        _scan_os.getenv('WEEX_SYMBOL')
+        or active_market
+    ).strip().upper()
+
+    if not state['verified']:
+
+        return {
+            'changed': False,
+            'requested_active': (
+                requested_market == active_market
+            ),
+            'market_symbol': active_market,
+            'demo_symbol': active_demo,
+            'status': state['status'],
+            'result': {},
+        }
+
+    discovery = unit_8_discover_demo_contract(
+        requested_market
+    )
+
+    requested_demo = str(
+        discovery.get('demo_symbol')
+        or ''
+    ).upper()
+
+    if not requested_demo and requested_market == active_market:
+
+        requested_demo = active_demo
+
+    switch_result = unit_8_symbol_switch(
+        requested_market=requested_market,
+        requested_demo=requested_demo,
+        positions=state['positions'],
+        positions_verified=True,
+        contract_verified=False,
+        candidate_ready=bool(
+            discovery.get('candidate_ready')
+        )
+    )
+
+    FRESH_RECONSTRUCTION_SYMBOL_SWITCH_RESULT = (
+        switch_result
+    )
+
+    new_market = str(
+        switch_result.get('active_market_symbol')
+        or active_market
+    ).upper()
+
+    new_demo = str(
+        switch_result.get('active_demo_symbol')
+        or active_demo
+    ).upper()
+
+    changed = (
+        (new_market, new_demo)
+        !=
+        (active_market, active_demo)
+    )
+
+    exchange.update(
+        market_symbol=new_market,
+        demo_order_symbol=new_demo
+    )
+
+    print(
+        'SCAN SYMBOL SWITCH STATUS =',
+        switch_result.get('status'),
+        'ACTIVE MARKET =',
+        new_market,
+        'ACTIVE DEMO =',
+        new_demo,
+        'QUEUED MARKET =',
+        switch_result.get('queued_market_symbol'),
+        flush=True
+    )
+
+    return {
+        'changed': changed,
+        'requested_active': (
+            (requested_market, requested_demo)
+            ==
+            (new_market, new_demo)
+        ),
+        'market_symbol': new_market,
+        'demo_symbol': new_demo,
+        'status': switch_result.get('status'),
+        'result': switch_result,
+    }
+
+
+# ============================================================
+# REFRESH ENTRY SNAPSHOT
+# UNITS 3 TO 8
+# ============================================================
+
+def scan_entry_snapshot(config):
+
+    market_symbol, _ = scan_refresh_active_pair(
+        config
+    )
+
+    specifications_loaded = (
+        scan_load_symbol_specifications(
+            config,
+            market_symbol
+        )
+    )
+
+    market, analysis = scan_refresh_market_analysis(
+        config
+    )
+
+    candidate = fresh_reconstruction_unit_5(
+        config,
+        analysis
+    )
+
+    execution = fresh_reconstruction_unit_6(
+        config,
+        analysis,
+        candidate
+    )
+
+    sizing = fresh_reconstruction_unit_7(
+        config,
+        execution
+    )
+
+    globals().update(
+        FRESH_RECONSTRUCTION_SIGNAL_CANDIDATE=candidate,
+        FRESH_RECONSTRUCTION_EXECUTION_CANDIDATE=execution,
+        FRESH_RECONSTRUCTION_SIZING_CANDIDATE=sizing
+    )
+
+    account = fresh_reconstruction_unit_8(
+        config,
+        sizing,
+        market
+    )
+
+    if not isinstance(account, dict):
+
+        raise RuntimeError(
+            'SCAN UNIT 8 ACCOUNT INVALID'
+        )
+
+    globals().update(
+        FRESH_RECONSTRUCTION_ACCOUNT_CANDIDATE=account,
+        FRESH_RECONSTRUCTION_UNIT_8_RESULT=account
+    )
+
+    return (
+        specifications_loaded,
+        market,
+        analysis,
+        execution,
+        account
+    )
+
+
+# ============================================================
+# CONTINUOUS ENTRY PIPELINE
+# UNITS 3 TO 12
+# ============================================================
+
+def scan_refresh_entry_pipeline(
+    allow_submission=True
+):
+
+    config = FRESH_RECONSTRUCTION_CONFIG
+
+    try:
+
+        scan_restore_accepted_configuration(
+            config
+        )
+
+    except Exception as exc:
+
+        print(
+            'SCAN CONFIGURATION RESTORE ERROR =',
+            exc,
+            flush=True
+        )
+
+    (
+        loaded,
+        market,
+        analysis,
+        execution,
+        account
+    ) = scan_entry_snapshot(config)
+
+    symbol_decision = scan_reconcile_symbol(
+        config,
+        account
+    )
+
+    # Refresh immediately after an accepted symbol switch.
+
+    if symbol_decision['changed']:
+
+        (
+            loaded,
+            market,
+            analysis,
+            execution,
+            account
+        ) = scan_entry_snapshot(config)
+
+        exchange = config['exchange']
+
+        symbol_decision['requested_active'] = (
+
+            str(
+                exchange.get('market_symbol', '')
+            ).upper()
+            == symbol_decision['market_symbol']
+
+            and
+
+            str(
+                exchange.get('demo_order_symbol', '')
+            ).upper()
+            == symbol_decision['demo_symbol']
+
+            and
+
+            str(
+                _scan_os.getenv('WEEX_SYMBOL')
+                or exchange['market_symbol']
+            ).upper()
+            == symbol_decision['market_symbol']
+        )
+
+    if not loaded:
+
+        return scan_idle_unit12_result(
+            'CONTRACT_SPECIFICATIONS_PENDING'
+        )
+
+    tp_decision = unit_8_tp_net_roi_control(
+        config,
+        account,
+        market
+    )
+
+    margin_decision = unit_8_entry_margin_control(
+        config,
+        account,
+        market
+    )
+
+    # Manual entry remains independent.
+
+    if not allow_submission:
+
+        return scan_idle_unit12_result(
+            'MANUAL_ENTRY_MODE'
+        )
+
+    if not symbol_decision['requested_active']:
+
+        return scan_idle_unit12_result(
+            'SYMBOL_REQUEST_'
+            + str(symbol_decision['status'])
+        )
+
+    if not tp_decision.get('eligible'):
+
+        return scan_idle_unit12_result(
+            'TP_NET_ROI_'
+            + str(tp_decision.get('status'))
+        )
+
+    if not margin_decision.get('eligible'):
+
+        return scan_idle_unit12_result(
+            'ENTRY_MARGIN_'
+            + str(margin_decision.get('status'))
+        )
+
+    # --------------------------------------------------------
+    # REFRESH UNIT 7 WITH ACCEPTED RENDER MARGIN
+    # --------------------------------------------------------
+
+    sizing = fresh_reconstruction_unit_7(
+        config,
+        execution
+    )
+
+    globals()[
+        'FRESH_RECONSTRUCTION_SIZING_CANDIDATE'
+    ] = sizing
+
+    # --------------------------------------------------------
+    # REFRESH UNIT 8 ACCOUNT
+    # --------------------------------------------------------
+
+    account = fresh_reconstruction_unit_8(
+        config,
+        sizing,
+        market
+    )
+
+    if not isinstance(account, dict):
+
+        raise RuntimeError(
+            'SCAN REFRESHED ACCOUNT INVALID'
+        )
+
+    globals().update(
+        FRESH_RECONSTRUCTION_ACCOUNT_CANDIDATE=account,
+        FRESH_RECONSTRUCTION_UNIT_8_RESULT=account
+    )
+
+    # --------------------------------------------------------
+    # UNIT 9
+    # --------------------------------------------------------
+
+    entry = fresh_reconstruction_unit_9(
+        config,
+        account
+    )
+
+    globals()[
+        'FRESH_RECONSTRUCTION_UNIT_9_RESULT'
+    ] = entry
+
+    # --------------------------------------------------------
+    # UNIT 10
+    # --------------------------------------------------------
+
+    boundary = fresh_unit_10_hybrid_adapter(
+        config,
+        entry
+    )
+
+    globals()[
+        'FRESH_RECONSTRUCTION_UNIT_10_RESULT'
+    ] = boundary
+
+    # --------------------------------------------------------
+    # UNIT 11
+    # --------------------------------------------------------
+
+    prepared = fresh_unit_11_hybrid_adapter(
+        config,
+        boundary
+    )
+
+    globals()[
+        'FRESH_RECONSTRUCTION_UNIT_11_RESULT'
+    ] = prepared
+
+    # --------------------------------------------------------
+    # UNIT 12
+    # --------------------------------------------------------
+
+    submission = fresh_unit_12_hybrid_execution_adapter(
+        config,
+        prepared
+    )
+
+    if not isinstance(submission, dict):
+
+        raise RuntimeError(
+            'SCAN UNIT 12 RESULT INVALID'
+        )
+
+    globals()[
+        'FRESH_RECONSTRUCTION_UNIT_12_RESULT'
+    ] = submission
+
+    return submission
+
+
+# ============================================================
+# END CONTINUOUS SCAN CONTROLLER V5
+# PART 2 OF 3
+# PART 3 FOLLOWS
+# ZERO INDENTATION
+# ============================================================
