@@ -29640,3 +29640,1955 @@ def scan_forever():
 # NO SCAN STARTUP CALL HERE
 # ZERO INDENTATION
 # ============================================================
+
+
+# ============================================================
+# WEEX MANUAL DEMO POSITION CONTROLLER V3
+# COMPLETE REPLACEMENT
+# ZERO INDENTATION
+# ============================================================
+
+import os as _dpc_os
+import json as _dpc_json
+import time as _dpc_time
+import sqlite3 as _dpc_sql
+import hashlib as _dpc_hashlib
+import uuid as _dpc_uuid
+
+from contextlib import closing as _dpc_closing
+from decimal import Decimal as _DPC_D
+from decimal import ROUND_DOWN as _DPC_ROUND_DOWN
+
+
+# ============================================================
+# EXISTING SQLITE DATABASE
+# ============================================================
+
+_DPC_JOURNAL_DIR = '/var/data/demo_position_control'
+
+_DPC_DB_PATH = _dpc_os.path.join(
+    _DPC_JOURNAL_DIR,
+    'manual_execution_v2.sqlite3'
+)
+
+_DPC_TERMINAL_COMMANDS = {
+    'CLOSED_CONFIRMED',
+    'POSITION_CHANGED',
+    'POSITION_ALREADY_FLAT',
+    'NO_POSITION',
+    'TARGET_FILLED_POSITION_REMAINS',
+}
+
+_DPC_CLOSE_COMMANDS = {
+    'CLOSE_LONG',
+    'CLOSE_SHORT',
+    'CLOSE_ALL',
+}
+
+
+# ============================================================
+# RENDER SETTINGS AND DECIMAL HELPERS
+# ============================================================
+
+def dpc_setting(name, default=''):
+
+    return _dpc_os.getenv(
+        name,
+        default
+    ).strip()
+
+
+def dpc_decimal(value):
+
+    number = _DPC_D(str(value))
+
+    if not number.is_finite():
+        raise ValueError('DPC_INVALID_DECIMAL')
+
+    return number
+
+
+def dpc_amount(value):
+
+    return format(
+        dpc_decimal(value).normalize(),
+        'f'
+    )
+
+
+def dpc_now_ms():
+
+    return int(_dpc_time.time() * 1000)
+
+
+# ============================================================
+# DEMO CONTROLLER EXECUTION ENVIRONMENT
+# ============================================================
+
+def dpc_demo_active():
+
+    config = FRESH_RECONSTRUCTION_CONFIG
+
+    return (
+
+        str(unit_14_scope()).upper() == 'DEMO'
+
+        and bool(unit_14_legacy_demo(config))
+
+    )
+
+
+# ============================================================
+# UNIVERSAL ACTIVE SYMBOLS
+# ============================================================
+
+def dpc_symbols():
+
+    market, symbol = unit_14_active_symbols()
+
+    return (
+        str(market).upper(),
+        str(symbol).upper()
+    )
+
+
+def dpc_positions():
+
+    positions = unit_14_v3_positions()
+
+    if not isinstance(positions, dict):
+        raise RuntimeError('DPC_INVALID_POSITION_RESPONSE')
+
+    return positions
+
+
+# ============================================================
+# CURRENT CONTRACT SPECIFICATIONS
+# ============================================================
+
+def dpc_contract_details():
+
+    config = FRESH_RECONSTRUCTION_CONFIG
+
+    market, symbol = dpc_symbols()
+
+    try:
+
+        contract = scan_contract_details(config)
+
+        if not contract.get('confirmed'):
+            raise ValueError('DPC_CONTRACT_NOT_LOADED')
+
+    except Exception:
+
+        try:
+
+            scan_load_symbol_specifications(
+                config,
+                market
+            )
+
+            contract = scan_contract_details(config)
+
+            if not contract.get('confirmed'):
+                raise ValueError('DPC_CONTRACT_NOT_LOADED')
+
+        except Exception as exc:
+
+            print(
+                'DPC CONTRACT DETAILS UNAVAILABLE =',
+                type(exc).__name__,
+                flush=True
+            )
+
+            contract = {}
+
+    return {
+        'market_symbol': market,
+        'demo_symbol': symbol,
+        'quantity_step': contract.get('quantity_step'),
+        'minimum_quantity': contract.get('minimum_quantity'),
+        'contract_multiplier': contract.get('contract_multiplier'),
+    }
+
+
+# ============================================================
+# POSITION ENTRY PRICE
+# ============================================================
+
+def dpc_entry_price(position):
+
+    for key in (
+        'avgPrice',
+        'entryPrice',
+        'openPriceAvg'
+    ):
+
+        try:
+
+            value = dpc_decimal(position.get(key))
+
+            if value > 0:
+                return value
+
+        except Exception:
+            continue
+
+    return None
+
+
+# ============================================================
+# MANUAL POSITION INSPECTION
+# ============================================================
+
+def dpc_inspect():
+
+    positions = dpc_positions()
+
+    market, symbol = dpc_symbols()
+
+    try:
+
+        mark = dpc_decimal(
+            unit_14_v3_mark()
+        )
+
+    except Exception:
+
+        mark = None
+
+    precision = FRESH_RECONSTRUCTION_CONFIG.get(
+        'market_precision',
+        {}
+    )
+
+    multiplier = None
+
+    if (
+
+        str(
+            precision.get('specifications_symbol', '')
+        ).upper() == market
+
+        and precision.get(
+            'symbol_specifications_confirmed'
+        )
+
+    ):
+
+        try:
+
+            multiplier = dpc_decimal(
+                precision['contract_multiplier']
+            )
+
+        except Exception:
+            pass
+
+    print(
+        'DEMO POSITION CONTROLLER = INSPECT',
+        'MARKET =',
+        market,
+        'ORDER SYMBOL =',
+        symbol,
+        'MARK =',
+        mark,
+        'OPEN POSITIONS =',
+        len(positions),
+        flush=True
+    )
+
+    for side, position in positions.items():
+
+        size = dpc_decimal(position['size'])
+
+        entry = dpc_entry_price(position)
+
+        pnl = position.get(
+            'unrealizedPnl',
+            position.get('unrealizedProfit')
+        )
+
+        if (
+            pnl is None
+            and entry is not None
+            and mark is not None
+            and multiplier is not None
+        ):
+
+            pnl = (
+                mark - entry
+                if side == 'LONG'
+                else entry - mark
+            ) * size * multiplier
+
+        print(
+            'DPC POSITION =',
+            side,
+            'POSITION ID =',
+            position.get('positionId')
+            or position.get('id')
+            or 'N/A',
+            'SIZE =',
+            size,
+            'ENTRY =',
+            entry,
+            'MARK =',
+            mark,
+            'LEVERAGE =',
+            position.get('leverage', 'N/A'),
+            'LIQUIDATION =',
+            position.get(
+                'liquidationPrice',
+                position.get('liqPrice', 'N/A')
+            ),
+            'UNREALIZED PNL =',
+            pnl,
+            flush=True
+        )
+
+    return positions
+
+
+# ============================================================
+# EXISTING SQLITE MANUAL EXECUTION JOURNAL
+# NO HISTORY DELETION
+# ============================================================
+
+def dpc_db():
+
+    _dpc_os.makedirs(
+        _DPC_JOURNAL_DIR,
+        exist_ok=True
+    )
+
+    db = _dpc_sql.connect(
+        _DPC_DB_PATH,
+        timeout=0.5,
+        isolation_level=None
+    )
+
+    db.row_factory = _dpc_sql.Row
+
+    try:
+
+        db.execute('PRAGMA journal_mode=WAL')
+
+        db.executescript("""
+
+            CREATE TABLE IF NOT EXISTS dpc_commands_v2 (
+
+                command_key TEXT PRIMARY KEY,
+
+                command_id TEXT NOT NULL,
+
+                symbol TEXT NOT NULL,
+
+                position_side TEXT NOT NULL,
+
+                position_identity TEXT NOT NULL,
+
+                original_quantity TEXT NOT NULL,
+
+                state TEXT NOT NULL,
+
+                created_at INTEGER NOT NULL,
+
+                updated_at INTEGER NOT NULL
+
+            );
+
+            CREATE TABLE IF NOT EXISTS dpc_orders_v2 (
+
+                client_id TEXT PRIMARY KEY,
+
+                command_key TEXT NOT NULL,
+
+                symbol TEXT NOT NULL,
+
+                position_side TEXT NOT NULL,
+
+                quantity TEXT NOT NULL,
+
+                confirmed_filled TEXT NOT NULL DEFAULT '0',
+
+                exchange_order_id TEXT,
+
+                state TEXT NOT NULL,
+
+                created_at INTEGER NOT NULL,
+
+                updated_at INTEGER NOT NULL
+
+            );
+
+            CREATE INDEX IF NOT EXISTS
+                dpc_order_command_index_v2
+
+            ON dpc_orders_v2(command_key);
+
+        """)
+
+        return db
+
+    except Exception:
+
+        db.close()
+
+        raise
+
+
+def dpc_rows(sql, params=()):
+
+    with _dpc_closing(dpc_db()) as db:
+
+        return [
+            dict(row)
+            for row in db.execute(
+                sql,
+                params
+            ).fetchall()
+        ]
+
+
+def dpc_write(sql, params=()):
+
+    with _dpc_closing(dpc_db()) as db:
+
+        return db.execute(
+            sql,
+            params
+        ).rowcount
+
+
+# ============================================================
+# EXISTING COMMAND IDENTITY
+# ============================================================
+
+def dpc_command_key(
+    command_id,
+    symbol,
+    side
+):
+
+    raw = (
+        str(command_id)
+        + '|'
+        + str(symbol)
+        + '|'
+        + str(side)
+    )
+
+    return _dpc_hashlib.sha256(
+        raw.encode('utf-8')
+    ).hexdigest()
+
+
+# ============================================================
+# EXCHANGE POSITION IDENTITY
+# ============================================================
+
+def dpc_position_identity(position):
+
+    rows = (
+        position.get('_unit14_separated_rows')
+        or [position]
+    )
+
+    tokens = []
+
+    for row in rows:
+
+        pid = (
+            row.get('positionId')
+            or row.get('id')
+        )
+
+        opened = (
+            row.get('createdTime')
+            or row.get('openTime')
+        )
+
+        if not pid and not opened:
+            return 'UNKNOWN'
+
+        text = str(
+            row.get('symbol')
+            or position.get('symbol')
+            or ''
+        ).upper()
+
+        text += '|' + str(
+            row.get('positionSide')
+            or row.get('side')
+            or position.get('side')
+            or ''
+        ).upper()
+
+        text += (
+            '|'
+            + str(pid or '')
+            + '|'
+            + str(opened or '')
+        )
+
+        tokens.append(
+            _dpc_hashlib.sha256(
+                text.encode('utf-8')
+            ).hexdigest()
+        )
+
+    return 'DPC3:' + _dpc_json.dumps(
+        sorted(set(tokens))
+    )
+
+
+def dpc_same_position(command, position):
+
+    original = command['position_identity']
+
+    current = dpc_position_identity(position)
+
+    if (
+        original.startswith('DPC3:')
+        and current.startswith('DPC3:')
+    ):
+
+        return set(
+            _dpc_json.loads(current[5:])
+        ).issubset(
+            set(_dpc_json.loads(original[5:]))
+        )
+
+    if original == 'UNKNOWN':
+        return False
+
+    return str(
+        unit_13_cycle_id(position)
+    ) == original
+
+
+# ============================================================
+# PRESERVE LEGACY JSON COMMAND HISTORY
+# ============================================================
+
+def dpc_legacy_command_exists(command_id):
+
+    digest = _dpc_hashlib.sha256(
+        str(command_id).encode('utf-8')
+    ).hexdigest()
+
+    return _dpc_os.path.isfile(
+        _dpc_os.path.join(
+            _DPC_JOURNAL_DIR,
+            digest + '.json'
+        )
+    )
+
+
+# ============================================================
+# READ EXISTING MANUAL COMMAND
+# ============================================================
+
+def dpc_read_command(command_key):
+
+    rows = dpc_rows(
+
+        """
+        SELECT *
+        FROM dpc_commands_v2
+        WHERE command_key=?
+        """,
+
+        (command_key,)
+
+    )
+
+    return rows[0] if rows else None
+
+
+def dpc_find_command(command_id, side):
+
+    rows = dpc_rows(
+
+        """
+        SELECT *
+        FROM dpc_commands_v2
+        WHERE command_id=?
+        AND position_side=?
+        ORDER BY created_at,command_key
+        LIMIT 1
+        """,
+
+        (
+            str(command_id),
+            side
+        )
+
+    )
+
+    return rows[0] if rows else None
+
+
+# ============================================================
+# REGISTER INDEPENDENT MANUAL CLOSE COMMAND
+# ============================================================
+
+def dpc_command_claim(
+    command_id,
+    symbol,
+    side,
+    position
+):
+
+    key = dpc_command_key(
+        command_id,
+        symbol,
+        side
+    )
+
+    identity = (
+        dpc_position_identity(position)
+        if position
+        else 'NONE'
+    )
+
+    quantity = (
+        dpc_decimal(position['size'])
+        if position
+        else _DPC_D(0)
+    )
+
+    now = dpc_now_ms()
+
+    with _dpc_closing(dpc_db()) as db:
+
+        db.execute('BEGIN IMMEDIATE')
+
+        previous = db.execute(
+
+            """
+            SELECT *
+            FROM dpc_commands_v2
+            WHERE command_id=?
+            AND position_side=?
+            ORDER BY created_at,command_key
+            LIMIT 1
+            """,
+
+            (
+                str(command_id),
+                side
+            )
+
+        ).fetchone()
+
+        if previous is not None:
+
+            db.execute('COMMIT')
+
+            return dict(previous)
+
+        db.execute(
+
+            """
+
+            INSERT OR IGNORE INTO dpc_commands_v2 (
+
+                command_key,
+                command_id,
+                symbol,
+                position_side,
+                position_identity,
+                original_quantity,
+                state,
+                created_at,
+                updated_at
+
+            )
+
+            VALUES (?,?,?,?,?,?,?,?,?)
+
+            """,
+
+            (
+                key,
+                str(command_id),
+                symbol,
+                side,
+                identity,
+                str(quantity),
+                'ACTIVE' if position else 'NO_POSITION',
+                now,
+                now
+            )
+
+        )
+
+        db.execute('COMMIT')
+
+    return dpc_read_command(key)
+
+
+# ============================================================
+# UPDATE MANUAL COMMAND STATE
+# ============================================================
+
+def dpc_update_command(command_key, state):
+
+    dpc_write(
+
+        """
+        UPDATE dpc_commands_v2
+        SET state=?,updated_at=?
+        WHERE command_key=?
+        """,
+
+        (
+            state,
+            dpc_now_ms(),
+            command_key
+        )
+
+    )
+
+
+# ============================================================
+# READ EXISTING ORDER ATTEMPTS
+# ============================================================
+
+def dpc_read_orders(command_key):
+
+    return dpc_rows(
+
+        """
+        SELECT *
+        FROM dpc_orders_v2
+        WHERE command_key=?
+        ORDER BY created_at,client_id
+        """,
+
+        (command_key,)
+
+    )
+
+
+def dpc_terminal(state):
+
+    return str(state).upper() in (
+        'FILLED',
+        'CANCELED',
+        'CANCELLED',
+        'REJECTED',
+        'EXPIRED',
+        'PARTIAL_TERMINAL',
+        'TERMINAL_UNFILLED',
+    )
+
+
+# ============================================================
+# REGISTER MANUAL ORDER ATTEMPT
+# ============================================================
+
+def dpc_order_claim(command, quantity):
+
+    with _dpc_closing(dpc_db()) as db:
+
+        db.execute('BEGIN IMMEDIATE')
+
+        current = db.execute(
+            'SELECT state FROM dpc_commands_v2 WHERE command_key=?',
+            (command['command_key'],)
+        ).fetchone()
+
+        rows = db.execute(
+            'SELECT state FROM dpc_orders_v2 WHERE command_key=?',
+            (command['command_key'],)
+        ).fetchall()
+
+        if (
+
+            current is None
+
+            or current['state'] in _DPC_TERMINAL_COMMANDS
+
+            or any(
+                not dpc_terminal(row['state'])
+                for row in rows
+            )
+
+        ):
+
+            db.execute('ROLLBACK')
+
+            return None
+
+        client = (
+            'DPC-'
+            + _dpc_uuid.uuid4().hex[:24]
+        )
+
+        now = dpc_now_ms()
+
+        db.execute(
+
+            """
+
+            INSERT INTO dpc_orders_v2 (
+
+                client_id,
+                command_key,
+                symbol,
+                position_side,
+                quantity,
+                confirmed_filled,
+                state,
+                created_at,
+                updated_at
+
+            )
+
+            VALUES (?,?,?,?,?,'0','SUBMITTING',?,?)
+
+            """,
+
+            (
+                client,
+                command['command_key'],
+                command['symbol'],
+                command['position_side'],
+                str(quantity),
+                now,
+                now
+            )
+
+        )
+
+        db.execute('COMMIT')
+
+        return client
+
+
+# ============================================================
+# UPDATE CONFIRMED ORDER EXECUTION
+# ============================================================
+
+def dpc_update_order(
+    client_id,
+    state,
+    exchange_order_id=None,
+    confirmed_filled=None
+):
+
+    with _dpc_closing(dpc_db()) as db:
+
+        db.execute('BEGIN IMMEDIATE')
+
+        row = db.execute(
+
+            """
+            SELECT *
+            FROM dpc_orders_v2
+            WHERE client_id=?
+            """,
+
+            (client_id,)
+
+        ).fetchone()
+
+        if row is None:
+
+            db.execute('ROLLBACK')
+
+            return False
+
+        filled = dpc_decimal(
+            row['confirmed_filled']
+        )
+
+        if confirmed_filled is not None:
+
+            filled = max(
+                filled,
+                dpc_decimal(confirmed_filled)
+            )
+
+        old_id = row['exchange_order_id']
+
+        if (
+            old_id
+            and exchange_order_id
+            and str(old_id) != str(exchange_order_id)
+        ):
+
+            raise RuntimeError(
+                'DPC_EXCHANGE_ORDER_ID_CONFLICT'
+            )
+
+        if row['state'] == 'FILLED':
+
+            state = 'FILLED'
+
+        elif filled >= dpc_decimal(row['quantity']):
+
+            state = 'FILLED'
+
+        elif str(state).upper() == 'FILLED':
+
+            state = (
+                'PARTIAL_TERMINAL'
+                if filled > 0
+                else 'FILL_QUANTITY_UNREPORTED'
+            )
+
+        db.execute(
+
+            """
+
+            UPDATE dpc_orders_v2
+
+            SET state=?,
+                confirmed_filled=?,
+                exchange_order_id=?,
+                updated_at=?
+
+            WHERE client_id=?
+
+            """,
+
+            (
+                str(state).upper(),
+                str(filled),
+                exchange_order_id or old_id,
+                dpc_now_ms(),
+                client_id
+            )
+
+        )
+
+        db.execute('COMMIT')
+
+        return True
+
+
+# ============================================================
+# EXISTING EXCHANGE ORDER HISTORY
+# ============================================================
+
+def dpc_history(symbol):
+
+    history = unit_14_v3_history(
+        demo_symbol=symbol
+    )
+
+    if not isinstance(history, list):
+
+        raise RuntimeError(
+            'DPC_INVALID_HISTORY_RESPONSE'
+        )
+
+    return history
+
+
+# ============================================================
+# MATCH MANUAL ORDER ID AND CLIENT ORDER ID
+# ============================================================
+
+def dpc_match_order(attempt, history):
+
+    expected = (
+        'SELL'
+        if attempt['position_side'] == 'LONG'
+        else 'BUY'
+    )
+
+    matches = []
+
+    for record in history:
+
+        if not isinstance(record, dict):
+            continue
+
+        cid = (
+            record.get('clientOrderId')
+            or record.get('newClientOrderId')
+            or record.get('clientOid')
+        )
+
+        oid = (
+            record.get('orderId')
+            or record.get('order_id')
+        )
+
+        if attempt.get('exchange_order_id') and oid:
+
+            equal = (
+                str(oid)
+                == str(attempt['exchange_order_id'])
+            )
+
+        else:
+
+            equal = (
+                cid is not None
+                and str(cid) == attempt['client_id']
+            )
+
+        if not equal:
+            continue
+
+        if str(
+            record.get('symbol')
+            or attempt['symbol']
+        ).upper() != attempt['symbol']:
+
+            continue
+
+        pos_side = str(
+            record.get('positionSide')
+            or record.get('holdSide')
+            or ''
+        ).upper()
+
+        order_side = str(
+            record.get('side')
+            or ''
+        ).upper()
+
+        if pos_side and pos_side != attempt['position_side']:
+            continue
+
+        if order_side and order_side != expected:
+            continue
+
+        matches.append(record)
+
+    if not matches:
+        return None
+
+    ids = {
+
+        str(
+            r.get('orderId')
+            or r.get('order_id')
+        )
+
+        for r in matches
+
+        if r.get('orderId') or r.get('order_id')
+
+    }
+
+    if len(ids) > 1:
+
+        raise RuntimeError(
+            'DPC_CONFLICTING_ORDER_HISTORY'
+        )
+
+    return max(
+
+        matches,
+
+        key=lambda r: (
+
+            dpc_decimal(
+                r.get('executedQty')
+                or r.get('filledQty')
+                or 0
+            ),
+
+            str(
+                r.get('updateTime')
+                or r.get('updatedAt')
+                or ''
+            )
+
+        )
+
+    )
+
+
+# ============================================================
+# RECONCILE EXISTING MANUAL ORDER ATTEMPTS
+# ============================================================
+
+def dpc_reconcile_command(command):
+
+    attempts = dpc_read_orders(
+        command['command_key']
+    )
+
+    pending = [
+        row
+        for row in attempts
+        if not dpc_terminal(row['state'])
+    ]
+
+    history = []
+
+    if pending:
+
+        try:
+
+            history = dpc_history(
+                command['symbol']
+            )
+
+        except Exception as exc:
+
+            print(
+                'DPC HISTORY ERROR =',
+                type(exc).__name__,
+                flush=True
+            )
+
+    for attempt in pending:
+
+        record = dpc_match_order(
+            attempt,
+            history
+        )
+
+        if record is None and attempt.get('exchange_order_id'):
+
+            try:
+
+                response = unit_14_v3_signed_request(
+                    'GET',
+                    UNIT14_V3_ORDER,
+                    {
+                        'orderId': attempt['exchange_order_id']
+                    }
+                )
+
+                row = (
+                    response.get('data')
+                    if isinstance(response, dict)
+                    else None
+                )
+
+                record = dpc_match_order(
+
+                    attempt,
+
+                    [
+                        row
+                        if isinstance(row, dict)
+                        else response
+                    ]
+
+                )
+
+            except Exception:
+                pass
+
+        if record is None:
+            continue
+
+        details = unit_14_response_details(record)
+
+        dpc_update_order(
+
+            attempt['client_id'],
+
+            details['state'],
+
+            details.get('exchange_order_id'),
+
+            details.get('confirmed_filled')
+
+        )
+
+    attempts = dpc_read_orders(
+        command['command_key']
+    )
+
+    confirmed = sum(
+
+        (
+            dpc_decimal(row['confirmed_filled'])
+            for row in attempts
+        ),
+
+        _DPC_D(0)
+
+    )
+
+    original = dpc_decimal(
+        command['original_quantity']
+    )
+
+    return {
+
+        'confirmed_filled': confirmed,
+
+        'original_quantity': original,
+
+        'remaining_quantity': max(
+            _DPC_D(0),
+            original - confirmed
+        ),
+
+        'pending': any(
+            not dpc_terminal(row['state'])
+            for row in attempts
+        ),
+
+        'attempts': attempts,
+
+    }
+
+
+# ============================================================
+# UNIT 15 MANUAL CLOSE NOTIFICATION
+# ============================================================
+
+def dpc_notify_completion(
+    command,
+    confirmed_quantity,
+    state='CLOSED_CONFIRMED'
+):
+
+    if confirmed_quantity <= 0:
+        return
+
+    notification_id = (
+
+        'DPC:'
+
+        + command['command_key']
+
+        + ':'
+
+        + dpc_amount(confirmed_quantity)
+
+    )
+
+    attempts = dpc_read_orders(
+        command['command_key']
+    )
+
+    ids = sorted({
+
+        str(row['exchange_order_id'])
+
+        for row in attempts
+
+        if row.get('exchange_order_id')
+
+    })
+
+    message = (
+
+        'WEEX DEMO MANUAL CLOSE\n'
+
+        f"Symbol: {command['symbol']}\n"
+
+        f"Position: {command['position_side']}\n"
+
+        f"Confirmed closed quantity: "
+        f"{dpc_amount(confirmed_quantity)}\n"
+
+        "Order ID(s): "
+
+        + (', '.join(ids) or 'N/A')
+
+        + "\nStatus: "
+
+        + state
+
+    )
+
+    try:
+
+        unit15_queue_notification(
+            notification_id,
+            message
+        )
+
+    except Exception as exc:
+
+        print(
+            'DPC NOTIFICATION ERROR =',
+            type(exc).__name__,
+            flush=True
+        )
+
+
+# ============================================================
+# DIRECT MANUAL MARKET CLOSE
+# REUSE UNIT 14 EXECUTION INTERFACE
+# ============================================================
+
+def dpc_submit_close(command, quantity):
+
+    if not dpc_demo_active():
+
+        return 'DEMO_CONTROL_NOT_APPLICABLE'
+
+    client_id = dpc_order_claim(
+        command,
+        quantity
+    )
+
+    if client_id is None:
+
+        return 'RECONCILIATION_PENDING'
+
+    try:
+
+        if not dpc_demo_active():
+
+            dpc_update_order(
+                client_id,
+                'REJECTED'
+            )
+
+            return 'DEMO_CONTROL_NOT_APPLICABLE'
+
+        reply = unit_14_submit_close(
+
+            command['symbol'],
+
+            command['position_side'],
+
+            quantity,
+
+            client_id
+
+        )
+
+        details = unit_14_response_details(reply)
+
+        dpc_update_order(
+
+            client_id,
+
+            details['state'],
+
+            details.get('exchange_order_id'),
+
+            details.get('confirmed_filled')
+
+        )
+
+        print(
+
+            'DPC ORDER =',
+
+            client_id,
+
+            'EXCHANGE ORDER ID =',
+
+            details.get('exchange_order_id'),
+
+            'STATUS =',
+
+            details['state'],
+
+            flush=True
+
+        )
+
+        return details['state']
+
+    except Exception as exc:
+
+        dpc_update_order(
+            client_id,
+            'ACK_UNKNOWN'
+        )
+
+        print(
+
+            'DPC ACK UNKNOWN =',
+
+            type(exc).__name__,
+
+            flush=True
+
+        )
+
+        return 'ACK_UNKNOWN'
+
+
+# ============================================================
+# COMPLETE MANUAL COMMAND RESULT
+# ============================================================
+
+def dpc_finish(
+    command,
+    reconciliation,
+    state
+):
+
+    dpc_update_command(
+        command['command_key'],
+        state
+    )
+
+    dpc_notify_completion(
+
+        command,
+
+        reconciliation['confirmed_filled'],
+
+        state
+
+    )
+
+    return state
+
+
+# ============================================================
+# INDEPENDENT LONG AND SHORT POSITION CLOSING
+# ============================================================
+
+def dpc_close(side, command_id):
+
+    side = str(side).upper()
+
+    if side not in ('LONG', 'SHORT'):
+
+        raise ValueError(
+            'DPC_INVALID_POSITION_SIDE'
+        )
+
+    if not str(command_id or '').strip():
+
+        return 'COMMAND_ID_REQUIRED'
+
+    if not dpc_demo_active():
+
+        return 'DEMO_CONTROL_NOT_APPLICABLE'
+
+    _, symbol = dpc_symbols()
+
+    command = dpc_find_command(
+        command_id,
+        side
+    )
+
+    # --------------------------------------------------------
+    # PREVIOUSLY COMPLETED COMMAND
+    # --------------------------------------------------------
+
+    if command and command['state'] in _DPC_TERMINAL_COMMANDS:
+
+        reconciliation = dpc_reconcile_command(
+            command
+        )
+
+        dpc_notify_completion(
+
+            command,
+
+            reconciliation['confirmed_filled'],
+
+            command['state']
+
+        )
+
+        return command['state']
+
+    # --------------------------------------------------------
+    # NEW MANUAL COMMAND
+    # --------------------------------------------------------
+
+    if command is None:
+
+        if dpc_legacy_command_exists(command_id):
+
+            return 'LEGACY_COMMAND_REQUIRES_NEW_ID'
+
+        command = dpc_command_claim(
+
+            command_id,
+
+            symbol,
+
+            side,
+
+            dpc_positions().get(side)
+
+        )
+
+        if command['state'] in _DPC_TERMINAL_COMMANDS:
+
+            return command['state']
+
+    # --------------------------------------------------------
+    # RECONCILE PREVIOUS CLOSE ATTEMPTS
+    # --------------------------------------------------------
+
+    reconciliation = dpc_reconcile_command(command)
+
+    if reconciliation['pending']:
+
+        return 'RECONCILIATION_PENDING'
+
+    if command['symbol'] != symbol:
+
+        return 'COMMAND_SYMBOL_CHANGED'
+
+    position = dpc_positions().get(side)
+
+    if position is None:
+
+        state = (
+
+            'CLOSED_CONFIRMED'
+
+            if reconciliation['remaining_quantity'] == 0
+
+            else 'POSITION_ALREADY_FLAT'
+
+        )
+
+        return dpc_finish(
+            command,
+            reconciliation,
+            state
+        )
+
+    if reconciliation['remaining_quantity'] == 0:
+
+        return dpc_finish(
+
+            command,
+
+            reconciliation,
+
+            'TARGET_FILLED_POSITION_REMAINS'
+
+        )
+
+    same = dpc_same_position(
+        command,
+        position
+    )
+
+    if not same and not (
+
+        command['position_identity'] == 'UNKNOWN'
+
+        and not reconciliation['attempts']
+
+    ):
+
+        return dpc_finish(
+
+            command,
+
+            reconciliation,
+
+            'POSITION_CHANGED'
+
+        )
+
+    # --------------------------------------------------------
+    # CURRENT REMAINING CLOSE QUANTITY
+    # --------------------------------------------------------
+
+    quantity = min(
+
+        dpc_decimal(position['size']),
+
+        reconciliation['remaining_quantity']
+
+    )
+
+    contract = dpc_contract_details()
+
+    step = contract['quantity_step']
+
+    if step is not None:
+
+        step = dpc_decimal(step)
+
+        if step > 0:
+
+            quantity = (
+
+                quantity / step
+
+            ).to_integral_value(
+
+                rounding=_DPC_ROUND_DOWN
+
+            ) * step
+
+    if quantity <= 0:
+
+        return 'EXCHANGE_QUANTITY_STEP_UNEXECUTABLE'
+
+    # No available funds or entry margin requirement.
+    # Exchange determines whether closing quantity is accepted.
+
+    submission = dpc_submit_close(
+
+        command,
+
+        quantity
+
+    )
+
+    print(
+
+        'DPC SUBMISSION STATUS =',
+
+        submission,
+
+        flush=True
+
+    )
+
+    # --------------------------------------------------------
+    # IMMEDIATE EXECUTION RECONCILIATION
+    # --------------------------------------------------------
+
+    reconciliation = dpc_reconcile_command(command)
+
+    if reconciliation['pending']:
+
+        return 'RECONCILIATION_PENDING'
+
+    position = dpc_positions().get(side)
+
+    if position is None:
+
+        state = (
+
+            'CLOSED_CONFIRMED'
+
+            if reconciliation['remaining_quantity'] == 0
+
+            else 'POSITION_ALREADY_FLAT'
+
+        )
+
+        return dpc_finish(
+
+            command,
+
+            reconciliation,
+
+            state
+
+        )
+
+    if reconciliation['remaining_quantity'] == 0:
+
+        return dpc_finish(
+
+            command,
+
+            reconciliation,
+
+            'TARGET_FILLED_POSITION_REMAINS'
+
+        )
+
+    return 'REMAINING_POSITION_PENDING'
+
+
+# ============================================================
+# RENDER MANUAL DEMO COMMAND PROCESSOR
+# ============================================================
+
+def dpc_process():
+
+    command = dpc_setting(
+
+        'DEMO_POSITION_CONTROL',
+
+        'OFF'
+
+    ).upper()
+
+    command_id = dpc_setting(
+        'DEMO_CONTROL_COMMAND_ID'
+    )
+
+    if command == 'OFF':
+
+        return 'OFF'
+
+    if (
+
+        command not in _DPC_CLOSE_COMMANDS
+
+        and command not in ('INSPECT', 'STATUS')
+
+    ):
+
+        return 'UNKNOWN_COMMAND'
+
+    if not dpc_demo_active():
+
+        return 'DEMO_CONTROL_NOT_APPLICABLE'
+
+    scan_refresh_active_pair(
+        FRESH_RECONSTRUCTION_CONFIG
+    )
+
+    unit_14_set_context(
+        FRESH_RECONSTRUCTION_CONFIG
+    )
+
+    # --------------------------------------------------------
+    # READ-ONLY INSPECTION
+    # --------------------------------------------------------
+
+    if command in ('INSPECT', 'STATUS'):
+
+        dpc_inspect()
+
+        return 'INSPECTED'
+
+    if not command_id:
+
+        return 'COMMAND_ID_REQUIRED'
+
+    # DEMO_CONTROL_ARM is no longer an execution gate.
+
+    # --------------------------------------------------------
+    # INDEPENDENT CLOSE ALL
+    # --------------------------------------------------------
+
+    if command == 'CLOSE_ALL':
+
+        if dpc_legacy_command_exists(command_id) and not any(
+
+            dpc_find_command(
+                command_id + '-' + side,
+                side
+            )
+
+            for side in ('LONG', 'SHORT')
+
+        ):
+
+            return 'LEGACY_COMMAND_REQUIRES_NEW_ID'
+
+        results = {}
+
+        for side in ('LONG', 'SHORT'):
+
+            try:
+
+                results[side] = dpc_close(
+
+                    side,
+
+                    command_id + '-' + side
+
+                )
+
+            except Exception as exc:
+
+                results[side] = (
+
+                    'ERROR:'
+
+                    + str(exc)
+
+                )
+
+        print(
+
+            'DEMO CONTROL CLOSE ALL RESULTS =',
+
+            results,
+
+            flush=True
+
+        )
+
+        if all(
+
+            state in (
+
+                'CLOSED_CONFIRMED',
+
+                'NO_POSITION',
+
+                'POSITION_ALREADY_FLAT',
+
+            )
+
+            for state in results.values()
+
+        ) and not dpc_positions():
+
+            return 'CLOSE_ALL_CONFIRMED_FLAT'
+
+        if all(
+
+            state in _DPC_TERMINAL_COMMANDS
+
+            for state in results.values()
+
+        ):
+
+            return (
+
+                'CLOSE_ALL_COMMAND_TERMINAL:'
+
+                + _dpc_json.dumps(results)
+
+            )
+
+        return (
+
+            'CLOSE_ALL_PENDING:'
+
+            + _dpc_json.dumps(results)
+
+        )
+
+    # --------------------------------------------------------
+    # SINGLE POSITION SIDE CLOSE
+    # --------------------------------------------------------
+
+    result = dpc_close(
+
+        command.split('_', 1)[1],
+
+        command_id
+
+    )
+
+    print(
+
+        'DEMO CONTROL RESULT =',
+
+        result,
+
+        flush=True
+
+    )
+
+    return result
+
+
+# ============================================================
+# CONTINUOUS SCAN V5 MANUAL HANDOVER
+# INSPECTION DOES NOT BLOCK AUTOMATIC ENTRY
+# NON-DEMO CONTROLLER DOES NOT BLOCK AUTOMATIC ENTRY
+# ============================================================
+
+def scan_manual_position_control():
+
+    command = dpc_setting(
+
+        'DEMO_POSITION_CONTROL',
+
+        'OFF'
+
+    ).upper()
+
+    if command == 'OFF':
+
+        return {
+
+            'active': False,
+
+            'status': 'OFF',
+
+        }
+
+    active = False
+
+    try:
+
+        active = (
+
+            command in _DPC_CLOSE_COMMANDS
+
+            and bool(
+                dpc_setting('DEMO_CONTROL_COMMAND_ID')
+            )
+
+            and dpc_demo_active()
+
+        )
+
+        result = dpc_process()
+
+        if result in (
+
+            'DEMO_CONTROL_NOT_APPLICABLE',
+
+            'UNKNOWN_COMMAND',
+
+            'COMMAND_ID_REQUIRED',
+
+            'COMMAND_SYMBOL_CHANGED',
+
+            'LEGACY_COMMAND_REQUIRES_NEW_ID',
+
+        ):
+
+            active = False
+
+        print(
+
+            'SCAN DEMO CONTROL STATUS =',
+
+            result,
+
+            flush=True
+
+        )
+
+        return {
+
+            'active': active,
+
+            'status': result,
+
+            'result': result,
+
+        }
+
+    except Exception as exc:
+
+        print(
+
+            'SCAN DEMO CONTROL ERROR =',
+
+            type(exc).__name__,
+
+            flush=True
+
+        )
+
+        return {
+
+            'active': active,
+
+            'status': 'MANUAL_CONTROL_ERROR',
+
+            'error': str(exc),
+
+        }
+
+
+# ============================================================
+# END COMPLETE WEEX MANUAL DEMO POSITION CONTROLLER V3
+# ZERO INDENTATION
+# ============================================================
+
+
+# ============================================================
+# SINGLE CONTINUOUS SCAN V5 ACTIVATION
+# ALL UNITS AND CONTROLLERS NOW DEFINED
+# ============================================================
+
+scan_forever()
+
+
+# ============================================================
+# END COMPLETE MAIN.PY
+# ============================================================
