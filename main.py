@@ -29179,9 +29179,9 @@ def scan_configuration_commit(
             status
         )).fetchone()
 
-        notify = (
-            changed
-            and already_notified is None
+        notify = changed and (
+            setting == 'ENTRY_MARGIN'
+            or already_notified is None
         )
 
         values = (
