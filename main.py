@@ -31815,7 +31815,7 @@ def scan_refresh_entry_pipeline(
         market
     )
 
-    margin_decision = unit_8_entry_margin_control(
+    margin_decision = scan_entry_margin_control(
         config,
         account,
         market
