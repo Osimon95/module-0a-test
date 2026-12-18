@@ -7986,7 +7986,7 @@ def fresh_reconstruction_unit_8(
             "NEW_SYMBOL_MARKET_REFRESH"
         )
 
-    if not decision["accepted_margin_executable"]:
+    if not decision["eligible"]:
 
         return finish(
             "IDLE",
