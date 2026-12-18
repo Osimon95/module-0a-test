@@ -6660,13 +6660,25 @@ def unit_8_entry_margin_decision(
     minimum,
     available,
     exposure_budget,
-    occupied
+    occupied,
+    market_symbol=None,
+    raw_request=None
 ):
+    def amount(value):
+        return format(value.normalize(), "f")
 
-    requested_text = str(requested)
+    requested_text = (
+        amount(requested)
+        if requested is not None
+        else str(raw_request)
+    )
 
-    accepted = None
+    symbol = market_symbol or scope.split(":")[1]
+
+    accepted = queued = None
+
     decision = "PENDING"
+
     reason = "ACCOUNT_OR_CONTRACT_DATA_PENDING"
 
     db = None
@@ -6675,99 +6687,342 @@ def unit_8_entry_margin_decision(
 
         return (
             value is not None
+            and value > 0
             and minimum is not None
             and available is not None
             and exposure_budget is not None
-            and value >= minimum
-            and value <= available
+            and minimum <= value <= available
             and value <= exposure_budget
         )
 
     try:
+
         db = unit_8_symbol_switch_db()
 
         with db:
 
+            db.execute("BEGIN IMMEDIATE")
+
+            columns = {
+                row[1]
+                for row in db.execute(
+                    "PRAGMA table_info(unit8_entry_margin_state)"
+                )
+            }
+
+            if "queued_margin" not in columns:
+
+                db.execute(
+                    "ALTER TABLE unit8_entry_margin_state "
+                    "ADD COLUMN queued_margin TEXT"
+                )
+
             row = db.execute("""
-                SELECT accepted_margin,
-                       last_request, last_decision
+
+                SELECT
+                    accepted_margin,
+                    last_request,
+                    last_decision,
+                    queued_margin
+
                 FROM unit8_entry_margin_state
-                WHERE scope = ?
+
+                WHERE scope=?
+
             """, (scope,)).fetchone()
 
-            if row and row[0]:
+            previous_request = previous_decision = None
 
-                accepted = Decimal(row[0])
+            if row:
 
-            if (
-                minimum is None
-                or available is None
-                or exposure_budget is None
+                accepted = (
+                    Decimal(row[0])
+                    if row[0] is not None
+                    else None
+                )
+
+                previous_request = row[1]
+
+                previous_decision = row[2]
+
+                queued = (
+                    Decimal(row[3])
+                    if row[3] is not None
+                    else None
+                )
+
+                try:
+
+                    previous_request = amount(
+                        Decimal(previous_request)
+                    )
+
+                except Exception:
+
+                    pass
+
+            message = None
+
+            # ------------------------------------------------
+            # VALIDATE REQUESTED ENTRY MARGIN
+            # ------------------------------------------------
+
+            if requested is None or requested <= 0:
+
+                decision = "REJECTED"
+                reason = "INVALID_ENTRY_MARGIN_INPUT"
+
+            elif minimum is not None and requested < minimum:
+
+                decision = "REJECTED"
+                reason = "BELOW_EXECUTABLE_MINIMUM"
+
+            elif available is not None and requested > available:
+
+                decision = "REJECTED"
+                reason = "ABOVE_AVAILABLE_BALANCE"
+
+            elif (
+                exposure_budget is not None
+                and requested > exposure_budget
             ):
 
-                decision = "PENDING"
+                decision = "REJECTED"
+                reason = "ABOVE_EXPOSURE_BUDGET"
 
             elif not acceptable(requested):
 
-                decision = "REJECTED"
-                reason = "REQUESTED_MARGIN_NOT_EXECUTABLE"
+                pass
+
+            elif occupied is None:
+
+                reason = "ACCOUNT_POSITION_DATA_PENDING"
+
+            # ------------------------------------------------
+            # ACCEPT AND QUEUE VALID REQUEST
+            # ------------------------------------------------
 
             elif occupied and requested != accepted:
 
                 decision = "QUEUED"
+
                 reason = "EXISTING_POSITION"
+
+                queued = requested
+
+                message = (
+
+                    f"{symbol} entry accepted & queued, "
+
+                    f"${requested_text} entry pending."
+
+                )
+
+            # ------------------------------------------------
+            # ACCEPT AND ENABLE VALID REQUEST
+            # ------------------------------------------------
 
             else:
 
                 decision = "ACCEPTED"
-                accepted = requested
+
                 reason = "ENTRY_MARGIN_ACCEPTED"
 
-            previous = row[1:] if row else (None, None)
+                accepted = requested
 
-            if (
-                decision != "PENDING"
-                and previous != (requested_text, decision)
-            ):
+                queued = None
 
                 message = (
-                    scope
-                    + " entry "
-                    + decision.lower()
-                    + ", $"
-                    + requested_text
-                    + " requested."
+
+                    f"{symbol} entry accepted, "
+
+                    f"${requested_text} entry enabled."
+
                 )
 
-                if decision == "REJECTED":
+            # ------------------------------------------------
+            # REJECTION NOTIFICATION
+            # ------------------------------------------------
+
+            if decision == "REJECTED":
+
+                message = (
+
+                    f"{symbol} entry rejected.\n"
+
+                    f"Requested: ${requested_text}."
+
+                )
+
+                if minimum is not None:
+
                     message += (
-                        " Minimum required: $"
-                        + str(minimum)
-                        + ". Previous accepted value retained."
+
+                        "\nMinimum acceptable margin: "
+
+                        f"${amount(minimum)}."
+
                     )
 
-                unit_8_symbol_event(
-                    db,
-                    "ENTRY_MARGIN_" + decision,
-                    message
+                if reason == "ABOVE_AVAILABLE_BALANCE":
+
+                    message += (
+
+                        "\nAvailable balance: "
+
+                        f"${amount(available)}."
+
+                    )
+
+                elif reason == "ABOVE_EXPOSURE_BUDGET":
+
+                    message += (
+
+                        "\nExposure budget: "
+
+                        f"${amount(exposure_budget)}."
+
+                    )
+
+                if accepted is not None:
+
+                    message += (
+
+                        "\nPrevious accepted margin retained: "
+
+                        f"${amount(accepted)}."
+
+                    )
+
+                if queued is not None and queued != accepted:
+
+                    message += (
+
+                        "\nPrevious accepted & queued margin retained: "
+
+                        f"${amount(queued)}."
+
+                    )
+
+                if accepted is None and queued is None:
+
+                    message += (
+
+                        "\nNo previous accepted margin available."
+
+                    )
+
+            recorded = (
+
+                "ACCEPTED_QUEUED"
+
+                if decision == "QUEUED"
+
+                else decision
+
+            )
+
+            # ------------------------------------------------
+            # PERSIST DECISION AND PREVENT DUPLICATES
+            # ------------------------------------------------
+
+            if decision != "PENDING":
+
+                same_request = (
+
+                    previous_request == requested_text
+
                 )
 
-            db.execute("""
-                INSERT INTO unit8_entry_margin_state (
-                    scope, accepted_margin,
-                    last_request, last_decision
+                notify = not (
+
+                    same_request
+
+                    and (
+
+                        previous_decision == recorded
+
+                        or (
+
+                            previous_decision in (
+
+                                "ACCEPTED",
+
+                                "ACCEPTED_QUEUED"
+
+                            )
+
+                            and recorded in (
+
+                                "ACCEPTED",
+
+                                "ACCEPTED_QUEUED"
+
+                            )
+
+                        )
+
+                    )
+
                 )
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(scope) DO UPDATE SET
-                    accepted_margin=excluded.accepted_margin,
-                    last_request=excluded.last_request,
-                    last_decision=excluded.last_decision
-            """, (
-                scope,
-                None if accepted is None else str(accepted),
-                requested_text,
-                decision
-            ))
+
+                db.execute("""
+
+                    INSERT INTO unit8_entry_margin_state (
+
+                        scope,
+
+                        accepted_margin,
+
+                        last_request,
+
+                        last_decision,
+
+                        queued_margin
+
+                    )
+
+                    VALUES (?, ?, ?, ?, ?)
+
+                    ON CONFLICT(scope) DO UPDATE SET
+
+                        accepted_margin=excluded.accepted_margin,
+
+                        last_request=excluded.last_request,
+
+                        last_decision=excluded.last_decision,
+
+                        queued_margin=excluded.queued_margin
+
+                """, (
+
+                    scope,
+
+                    str(accepted)
+                    if accepted is not None
+                    else None,
+
+                    requested_text,
+
+                    recorded,
+
+                    str(queued)
+                    if queued is not None
+                    else None
+
+                ))
+
+                if message and notify:
+
+                    unit_8_symbol_event(
+
+                        db,
+
+                        "ENTRY_MARGIN_" + recorded,
+
+                        message
+
+                    )
 
     except Exception as exc:
 
@@ -6775,20 +7030,143 @@ def unit_8_entry_margin_decision(
 
         log("UNIT 8 ENTRY STATE = " + str(exc))
 
-        if acceptable(requested) and not occupied:
+        decision = "PENDING"
+
+        if acceptable(requested) and occupied is False:
+
             accepted = requested
+
+            queued = None
+
             decision = "ACCEPTED_IN_MEMORY"
 
     finally:
+
         if db is not None:
+
             db.close()
 
     return {
+
         "decision": decision,
+
         "reason": reason,
+
         "accepted_margin": accepted,
+
         "accepted_margin_executable": acceptable(accepted),
+
+        "queued_margin": queued,
+
+        "acceptance_status": (
+
+            "ACCEPTED"
+
+            if decision in (
+
+                "ACCEPTED",
+
+                "QUEUED",
+
+                "ACCEPTED_IN_MEMORY"
+
+            )
+
+            else decision
+
+        ),
+
+        "eligible": (
+
+            decision in (
+
+                "ACCEPTED",
+
+                "ACCEPTED_IN_MEMORY"
+
+            )
+
+            and occupied is False
+
+            and acceptable(accepted)
+
+        )
+
     }
+
+
+# ============================================================
+# SINGLE ENTRY MARGIN HANDOVER
+# ============================================================
+
+def unit_8_margin_handover(config, account, market):
+
+    return account["entry_margin_control_result"]
+
+
+def unit_8_read_accepted_margin(config):
+
+    exchange = config["exchange"]
+
+    symbol = (
+
+        exchange.get("active_order_symbol")
+
+        or exchange.get("order_symbol")
+
+    )
+
+    if not symbol:
+
+        return None
+
+    environment = config.get("execution_environment")
+
+    key = unit_8_credentials(config)[0] or ""
+
+    scope = (
+
+        environment
+
+        + ":"
+
+        + symbol
+
+        + ":"
+
+        + hashlib.sha256(
+            key.encode()
+        ).hexdigest()[:16]
+
+    )
+
+    db = unit_8_symbol_switch_db()
+
+    try:
+
+        row = db.execute("""
+
+            SELECT accepted_margin
+
+            FROM unit8_entry_margin_state
+
+            WHERE scope=?
+
+        """, (scope,)).fetchone()
+
+        return (
+
+            Decimal(row[0])
+
+            if row and row[0] is not None
+
+            else None
+
+        )
+
+    finally:
+
+        db.close()
 
 
 # ============================================================
