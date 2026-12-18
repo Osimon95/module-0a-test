@@ -5075,7 +5075,7 @@ def weex_accepted_hedge_atr(config=None):
         {}
     ).get(
         "hedge_atr_thresholds",
-        "1,2,-1,-2"
+        "5,10,-5,-10"
     )
 
     if isinstance(configured, (list, tuple)):
@@ -5131,13 +5131,13 @@ def weex_accepted_hedge_atr(config=None):
         try:
 
             previous = unit_14_parse_atr_thresholds(
-                row[0] if row else "1,2,-1,-2"
+                row[0] if row else "5,10,-5,-10"
             )
 
         except (ValueError, ArithmeticError):
 
             previous = unit_14_parse_atr_thresholds(
-                "1,2,-1,-2"
+                "5,10,-5,-10"
             )
 
         try:
