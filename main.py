@@ -30823,6 +30823,17 @@ def scan_minimum_initial_usdt(
 
 def scan_entry_margin_control(config, account, market):
 
+    return unit_8_margin_handover(
+
+        config,
+
+        account,
+
+        market
+
+    )
+def scan_entry_margin_control(config, account, market):
+
     symbol = str(
         config['exchange']['market_symbol']
     ).upper()
