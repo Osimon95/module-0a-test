@@ -5166,22 +5166,22 @@ def fresh_reconstruction_unit_7(
 
     h1_atr = hedge.get(
         "h1_atr_multiplier",
-        strategy.get("h1_atr_multiplier", 1.0)
+        strategy.get("h1_atr_multiplier", 5.0)
     )
 
     h2_atr = hedge.get(
         "h2_atr_multiplier",
-        strategy.get("h2_atr_multiplier", 2.0)
+        strategy.get("h2_atr_multiplier", 10.0)
     )
 
     r1_atr = hedge.get(
         "r1_atr_multiplier",
-        strategy.get("r1_atr_multiplier", -1.0)
+        strategy.get("r1_atr_multiplier", -5.0)
     )
 
     r2_atr = hedge.get(
         "r2_atr_multiplier",
-        strategy.get("r2_atr_multiplier", -2.0)
+        strategy.get("r2_atr_multiplier", -10.0)
     )
 
     hedge_cycles = hedge.get(
