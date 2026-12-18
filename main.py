@@ -30595,26 +30595,11 @@ def scan_requested_initial_usdt(config):
 
 def scan_previous_initial_usdt():
 
-    previous = scan_configuration_read(
-        'ENTRY_MARGIN'
+    return unit_8_read_accepted_margin(
+
+        FRESH_RECONSTRUCTION_CONFIG
+
     )
-
-    if previous and isinstance(
-        previous.get('accepted'),
-        dict
-    ):
-
-        value = previous['accepted'].get(
-            'INITIAL_USDT'
-        )
-
-        if value is not None:
-            return scan_positive_decimal(
-                value,
-                'ACCEPTED_INITIAL_USDT'
-            )
-
-    return None
 
 
 def scan_publish_initial_usdt(config, margin):
