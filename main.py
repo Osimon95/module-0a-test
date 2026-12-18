@@ -7621,109 +7621,329 @@ def fresh_reconstruction_unit_8(
     # EXACT RENDER ENTRY MARGIN REQUEST
     # --------------------------------------------------------
 
-    raw_margin = os.getenv(
-        "INITIAL_USDT",
-        os.getenv(
-            "INITIAL_ENTRY_MARGIN_USDT",
-            str(strategy.get("initial_fixed_usdt"))
-        )
-    )
+        raw_margin = (
+
+        os.getenv("INITIAL_ENTRY_MARGIN_USDT")
+
+        or os.getenv("INITIAL_USDT")
+
+        or str(strategy.get("initial_fixed_usdt"))
+
+    ).strip()
 
     try:
+
         requested = unit_8_v6_decimal(
-            raw_margin, "ENTRY MARGIN"
+
+            raw_margin,
+
+            "ENTRY MARGIN"
+
         )
 
     except Exception:
+
         requested = None
 
     cap = Decimal(str(
+
         strategy.get("exposure_cap_percent", 35)
+
     ))
 
     exposure_budget = (
+
         max(Decimal("0"), equity * cap / 100)
-        if equity is not None else None
+
+        if equity is not None
+
+        else None
+
     )
 
     # --------------------------------------------------------
-    # MINIMUM EXECUTABLE MARGIN BY SIDE
+    # UNIFIED EXECUTABLE MINIMUM BY SIDE
+    # PRESERVE TP ALLOCATION AND SYMMETRICAL SIZING
     # --------------------------------------------------------
 
     def minimum_for(leverage):
 
-        if (
-            leverage is None
-            or price is None
-            or step is None
-            or minimum is None
+        if any(
+
+            v is None
+
+            for v in (
+
+                leverage,
+
+                price,
+
+                step,
+
+                minimum
+
+            )
+
         ):
+
             return None
 
-        return unit_8_v6_quantity(
-            margin=Decimal("1"),
-            leverage=leverage,
-            price=price,
-            quantity_step=step,
-            minimum_quantity=minimum,
-            contract_multiplier=multiplier
-        )["minimum_margin_required"]
+        try:
 
-    minimum_long = minimum_for(long_leverage)
-    minimum_short = minimum_for(short_leverage)
+            allocations = [
 
-    available_minima = [
-        value for value in (
-            minimum_long, minimum_short
-        ) if value is not None
-    ]
+                unit_8_v6_decimal(
+
+                    strategy[name],
+
+                    name
+
+                )
+
+                for name in (
+
+                    "tp1_allocation_percent",
+
+                    "tp2_allocation_percent",
+
+                    "tp3_allocation_percent"
+
+                )
+
+            ]
+
+            if sum(allocations) != 100:
+
+                raise ValueError(
+
+                    "TP_ALLOCATIONS_MUST_TOTAL_100"
+
+                )
+
+            min_lot = (
+
+                minimum / step
+
+            ).to_integral_value(
+
+                rounding=ROUND_CEILING
+
+            ) * step
+
+            required = max(
+
+                max(
+
+                    min_lot * 100 / pct
+
+                    for pct in allocations
+
+                ),
+
+                min_lot * 2
+
+            )
+
+            quantity = (
+
+                required / (step * 2)
+
+            ).to_integral_value(
+
+                rounding=ROUND_CEILING
+
+            ) * step * 2
+
+            return (
+
+                quantity
+
+                * price
+
+                * multiplier
+
+                / leverage
+
+            ).quantize(
+
+                Decimal("0.01"),
+
+                rounding=ROUND_CEILING
+
+            )
+
+        except Exception as exc:
+
+            log(
+
+                "UNIT 8 ENTRY MINIMUM = "
+
+                + str(exc)
+
+            )
+
+            return None
+
+    minimum_long = minimum_for(
+        long_leverage
+    )
+
+    minimum_short = minimum_for(
+        short_leverage
+    )
 
     minimum_required = (
-        minimum_long if direction == "LONG"
-        else minimum_short if direction == "SHORT"
-        else min(available_minima)
-        if available_minima else None
+
+        max(minimum_long, minimum_short)
+
+        if minimum_long is not None
+
+        and minimum_short is not None
+
+        else None
+
     )
 
     key = unit_8_credentials(config)[0] or ""
 
     account_scope = hashlib.sha256(
+
         key.encode()
+
     ).hexdigest()[:16]
 
     scope = (
+
         environment
+
         + ":"
+
         + order_symbol
+
         + ":"
+
         + account_scope
+
     )
 
     decision = unit_8_entry_margin_decision(
+
         scope,
+
         requested,
+
         minimum_required,
+
         available,
+
         exposure_budget,
+
         occupied=(
-            not output["position_flat_verified"]
-        )
+
+            bool(positions)
+
+            if output.get("account_positions_verified")
+
+            else None
+
+        ),
+
+        market_symbol=market_symbol,
+
+        raw_request=raw_margin
+
     )
 
     margin = decision["accepted_margin"]
 
+    if margin is not None:
+
+        strategy["initial_fixed_usdt"] = float(margin)
+
     output.update({
+
         "requested_entry_margin": f(requested),
+
         "accepted_entry_margin": f(margin),
+
         "initial_usdt": f(margin),
+
         "initial_fixed_usdt": f(margin),
+
         "minimum_margin_required": f(minimum_required),
+
         "minimum_long_margin": f(minimum_long),
+
         "minimum_short_margin": f(minimum_short),
+
         "entry_margin_status": decision["decision"],
+
         "entry_margin_reason": decision["reason"],
+
+        "entry_margin_acceptance_status": (
+
+            decision["acceptance_status"]
+
+        ),
+
+        "queued_entry_margin": f(
+
+            decision["queued_margin"]
+
+        ),
+
+        "entry_margin_control_result": {
+
+            "status": decision["decision"],
+
+            "reason": decision["reason"],
+
+            "acceptance_status": (
+
+                decision["acceptance_status"]
+
+            ),
+
+            "eligible": decision["eligible"],
+
+            "requested_margin": f(requested),
+
+            "accepted_margin": f(margin),
+
+            "queued_margin": f(
+
+                decision["queued_margin"]
+
+            ),
+
+            "minimum_margin": f(minimum_required),
+
+            "margin": (
+
+                str(margin)
+
+                if margin is not None
+
+                else None
+
+            ),
+
+            "minimum": (
+
+                str(minimum_required)
+
+                if minimum_required is not None
+
+                else None
+
+            )
+
+        },
+
         "exposure_budget": f(exposure_budget),
-        "entry_eligible": False,
+
+        "entry_eligible": False
+
     })
 
     # --------------------------------------------------------
