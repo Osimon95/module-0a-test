@@ -18507,6 +18507,18 @@ def unit_14_stage_execute_pair(
     direct=False
 ):
 
+    if not unit_14_hedge_stage_enabled(
+        stage,
+        config
+    ):
+
+        return {
+            "stage": stage,
+            "status": stage + "_MONITORING_BY_RENDER",
+            "complete": False,
+            "execution_events": [],
+            "exchange_write": False,
+        }
     D = unit_14_v3_D
 
     cycle_id = cycle['cycle_id']
