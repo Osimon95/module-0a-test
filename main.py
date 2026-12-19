@@ -5070,23 +5070,9 @@ def weex_accepted_hedge_atr(config=None):
         )
     )
 
-    configured = config.get(
-        "strategy",
-        {}
-    ).get(
-        "hedge_atr_thresholds",
+        raw = os.getenv(
+        "HEDGE_ATR_THRESHOLDS",
         "5,10,-5,-10"
-    )
-
-    if isinstance(configured, (list, tuple)):
-
-        configured = ",".join(
-            map(str, configured)
-        )
-
-    raw = str(
-        os.getenv("HEDGE_ATR_THRESHOLDS")
-        or configured
     ).strip()
 
     if (
