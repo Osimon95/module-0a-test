@@ -17031,6 +17031,21 @@ def unit_14_execute_action(
     target_quantity=None
 ):
 
+    if (
+        action in UNIT14_HEDGE_ACTIONS
+        and not unit_14_hedge_stage_enabled(
+            action.split("-", 1)[0]
+        )
+    ):
+
+        return {
+            "status": "HEDGE_STAGE_MONITORING_BY_RENDER",
+            "attempted": False,
+            "exchange_write": False,
+            "complete": False,
+            "execution_events": [],
+            "attempt_confirmed_filled": "0",
+        }
     D = unit_14_v3_D
 
     quantity = D(quantity)
