@@ -19423,57 +19423,66 @@ def unit_14_stage_dispatch(
     atr
 ):
 
-    cycle_id = cycle['cycle_id']
-
-    original = cycle['original_side']
+    cycle_id = cycle["cycle_id"]
+    original = cycle["original_side"]
 
     events = []
-
     processed = []
-
     stage_results = []
 
     combined_h1_h2 = False
-
     combined_r1_r2 = False
 
-    status = 'HEDGE_MONITORING'
+    status = "HEDGE_MONITORING"
 
-    unit_14_stage_reconcile_cycle(
-        cycle_id
-    )
+    unit_14_stage_reconcile_cycle(cycle_id)
 
     unit_14_sync_tp_transactions(
-        cycle,
-        unit_13_result
+        cycle, unit_13_result
     )
 
     references = unit_14_cycle_atr(
-        cycle,
-        mark,
-        atr
+        cycle, mark, atr
     )
 
-    position = unit_14_v3_position(
-        original
-    )
+    position = unit_14_v3_position(original)
 
     tp_result = (
         unit_14_current_tp_result(
-            unit_13_result,
-            position
+            unit_13_result, position
         )
-        if position
-        else {}
+        if position else {}
     )
 
     tp1_completed = bool(
-        tp_result.get('tp1_completed')
+        tp_result.get("tp1_completed")
     )
+
+    def enabled(stage):
+
+        return unit_14_hedge_stage_enabled(
+            stage, config
+        )
 
     def execute(stage, direct=False):
 
-        nonlocal status
+        nonlocal status, direct_recovery
+
+        if not enabled(stage):
+
+            status = stage + "_MONITORING_BY_RENDER"
+
+            return False
+
+        if stage == "R1" and direct:
+
+            direct_recovery = True
+
+            unit_14_state_set(
+                cycle_id,
+                "DIRECT_R1_RECOVERY",
+                True
+            )
 
         result = unit_14_stage_execute_pair(
             cycle,
@@ -19484,78 +19493,46 @@ def unit_14_stage_dispatch(
         )
 
         processed.append(stage)
-
         stage_results.append(result)
 
         events.extend(
-            result.get(
-                'execution_events',
-                []
-            )
+            result.get("execution_events", [])
         )
 
-        status = result['status']
+        status = result["status"]
 
-        return result['complete']
+        return result["complete"]
 
-    h1_done = unit_14_stage_completed(
-        cycle_id, 'H1'
-    )
-
-    h2_done = unit_14_stage_completed(
-        cycle_id, 'H2'
-    )
-
-    r1_done = unit_14_stage_completed(
-        cycle_id, 'R1'
-    )
-
-    r2_done = unit_14_stage_completed(
-        cycle_id, 'R2'
-    )
+    h1_done = unit_14_stage_completed(cycle_id, "H1")
+    h2_done = unit_14_stage_completed(cycle_id, "H2")
+    r1_done = unit_14_stage_completed(cycle_id, "R1")
+    r2_done = unit_14_stage_completed(cycle_id, "R2")
 
     direct_recovery = bool(
         unit_14_state_get(
             cycle_id,
-            'DIRECT_R1_RECOVERY',
+            "DIRECT_R1_RECOVERY",
             False
         )
     )
 
-    h1_active = unit_14_stage_activated(
-        cycle_id, 'H1'
-    )
+    h1_active = unit_14_stage_activated(cycle_id, "H1")
+    h2_active = unit_14_stage_activated(cycle_id, "H2")
+    r1_active = unit_14_stage_activated(cycle_id, "R1")
+    r2_active = unit_14_stage_activated(cycle_id, "R2")
 
-    h2_active = unit_14_stage_activated(
-        cycle_id, 'H2'
-    )
-
-    r1_active = unit_14_stage_activated(
-        cycle_id, 'R1'
-    )
-
-    r2_active = unit_14_stage_activated(
-        cycle_id, 'R2'
-    )
-
-    # --------------------------------------------------------
-    # REPEAT HEDGE AFTER COMPLETED DIRECT R1
-    # --------------------------------------------------------
+    # RESTART AFTER DIRECT R1
 
     if (
-        direct_recovery
+        enabled("H1")
+        and direct_recovery
         and r1_done
-        and references['h1_reached']
+        and references["h1_reached"]
         and not tp1_completed
     ):
 
-        new_cycle = (
-            unit_14_restart_hedge_sequence(
-                cycle,
-                config,
-                mark,
-                atr
-            )
+        new_cycle = unit_14_restart_hedge_sequence(
+            cycle, config, mark, atr
         )
 
         if new_cycle is not None:
@@ -19570,75 +19547,63 @@ def unit_14_stage_dispatch(
 
     backup_result = {}
 
-    # --------------------------------------------------------
-    # BACKUPS OR NEW HEDGE SEQUENCE AFTER R2
-    # --------------------------------------------------------
+    # V7 RESTART AFTER COMPLETED R2
 
     if r2_done:
 
         restored = unit_14_state_get(
             cycle_id,
-            'R2_RESTORED_MARK'
+            "R2_RESTORED_MARK"
         )
 
         if restored is None:
 
             unit_14_state_set(
                 cycle_id,
-                'R2_RESTORED_MARK',
+                "R2_RESTORED_MARK",
                 unit_14_amount(mark)
             )
 
         elif (
-            position
+            enabled("H1")
+            and position
             and not tp1_completed
             and not any(
                 unit_14_stage_activated(
-                    cycle_id,
-                    action
+                    cycle_id, action
                 )
                 for action in UNIT14_BACKUP_ACTIONS
             )
         ):
 
-            settings = (
-                unit_14_backup_configuration(
-                    config
-                )
+            settings = unit_14_backup_configuration(
+                config
             )
 
             _, backup_reached = unit_14_v3_trigger(
                 original,
                 unit_14_position_details(
                     position
-                )['liquidation'],
+                )["liquidation"],
                 mark,
-                settings['buffer_percent']
+                settings["buffer_percent"]
             )
 
             adverse = (
-                (
-                    Decimal(restored) - mark
-                    if original == 'LONG'
-                    else mark - Decimal(restored)
-                )
-                / atr
-            )
+                Decimal(restored) - mark
+                if original == "LONG"
+                else mark - Decimal(restored)
+            ) / atr
 
             if (
-                adverse
-                >= unit_14_atr_thresholds(
-                    config
-                )['h1']
+                adverse >=
+                unit_14_atr_thresholds(config)["h1"]
                 and not backup_reached
             ):
 
                 new_cycle = (
                     unit_14_restart_hedge_sequence(
-                        cycle,
-                        config,
-                        mark,
-                        atr
+                        cycle, config, mark, atr
                     )
                 )
 
@@ -19653,354 +19618,314 @@ def unit_14_stage_dispatch(
                     )
 
         backup_result = unit_14_execute_backups(
-            cycle,
-            config,
-            mark
+            cycle, config, mark
         )
 
         events.extend(
-            backup_result['execution_events']
+            backup_result["execution_events"]
         )
 
-        status = backup_result['status']
+        status = backup_result["status"]
 
-    # --------------------------------------------------------
-    # DIRECT R1 RECOVERY COMPLETED
-    # --------------------------------------------------------
+    # ALL HEDGE STAGES MONITORING
+
+    elif not any(
+        enabled(stage)
+        for stage in ("H1", "H2", "R1", "R2")
+    ):
+
+        status = "HEDGE_STAGE_MONITORING_BY_RENDER"
+
+    # DIRECT R1 COMPLETED
 
     elif direct_recovery and r1_done:
 
-        status = 'DIRECT_R1_RESTORED'
+        status = "DIRECT_R1_RESTORED"
 
-    # --------------------------------------------------------
-    # CONTINUE R2
-    # --------------------------------------------------------
+    # ACTIVE R2
 
     elif r2_active:
 
-        execute('R2')
+        execute("R2")
 
-    # --------------------------------------------------------
-    # CONTINUE R1 OR COMBINED R1-R2
-    # --------------------------------------------------------
+    # ACTIVE R1
 
     elif r1_active:
 
         if (
             not direct_recovery
-            and references['r2_reached']
+            and references["r2_reached"]
+            and enabled("R1")
+            and enabled("R2")
         ):
 
             unit_14_state_set(
                 cycle_id,
-                'COMBINED_R1_R2_REQUESTED',
+                "COMBINED_R1_R2_REQUESTED",
                 True
             )
 
         r1_done = execute(
-            'R1',
-            direct=direct_recovery
+            "R1", direct=direct_recovery
         )
 
         if (
             r1_done
             and not direct_recovery
             and (
-                references['r2_reached']
+                references["r2_reached"]
                 or unit_14_state_get(
                     cycle_id,
-                    'COMBINED_R1_R2_REQUESTED',
+                    "COMBINED_R1_R2_REQUESTED",
                     False
                 )
             )
         ):
 
-            combined_r1_r2 = True
+            combined_r1_r2 = enabled("R2")
 
-            execute('R2')
+            execute("R2")
 
-    # --------------------------------------------------------
-    # H2 COMPLETED: MONITOR R1 AND R2
-    # --------------------------------------------------------
+    # H2 COMPLETED
 
     elif h2_done:
 
-        if references['r1_reached']:
+        if references["r1_reached"]:
 
-            if references['r2_reached']:
+            if (
+                references["r2_reached"]
+                and enabled("R1")
+                and enabled("R2")
+            ):
 
                 unit_14_state_set(
                     cycle_id,
-                    'COMBINED_R1_R2_REQUESTED',
+                    "COMBINED_R1_R2_REQUESTED",
                     True
                 )
 
-            r1_done = execute('R1')
+            r1_done = execute("R1")
 
             if (
                 r1_done
                 and (
-                    references['r2_reached']
+                    references["r2_reached"]
                     or unit_14_state_get(
                         cycle_id,
-                        'COMBINED_R1_R2_REQUESTED',
+                        "COMBINED_R1_R2_REQUESTED",
                         False
                     )
                 )
             ):
 
-                combined_r1_r2 = True
+                combined_r1_r2 = enabled("R2")
 
-                execute('R2')
+                execute("R2")
 
         else:
 
-            status = 'H2_RECOVERY_MONITORING'
+            status = "H2_RECOVERY_MONITORING"
 
-    # --------------------------------------------------------
-    # DIRECT R1 BEFORE H2
-    # --------------------------------------------------------
+    # DIRECT R1 AFTER H1
 
     elif (
         h1_done
         and not h2_active
-        and references['r1_reached']
+        and references["r1_reached"]
     ):
 
-        direct_recovery = True
+        execute("R1", direct=True)
 
-        unit_14_state_set(
-            cycle_id,
-            'DIRECT_R1_RECOVERY',
-            True
-        )
-
-        execute(
-            'R1',
-            direct=True
-        )
-
-    # --------------------------------------------------------
-    # CONTINUE ACTIVATED H2
-    # --------------------------------------------------------
+    # ACTIVE H2
 
     elif h2_active:
 
-        h2_done = execute('H2')
+        h2_done = execute("H2")
 
-        if (
-            h2_done
-            and references['r1_reached']
-        ):
+        if h2_done and references["r1_reached"]:
 
-            r1_done = execute('R1')
+            r1_done = execute("R1")
 
-            if (
-                r1_done
-                and references['r2_reached']
-            ):
+            if r1_done and references["r2_reached"]:
 
-                combined_r1_r2 = True
+                combined_r1_r2 = enabled("R2")
 
-                execute('R2')
+                execute("R2")
 
-    # --------------------------------------------------------
-    # H1 OR COMBINED H1-H2
-    # --------------------------------------------------------
+    # H1 AND COMBINED H1/H2
 
     elif not h1_done:
 
         if (
             h1_active
             or (
-                references['h1_reached']
+                references["h1_reached"]
                 and not tp1_completed
             )
         ):
 
-            if references['h2_reached']:
+            if (
+                references["h2_reached"]
+                and enabled("H1")
+                and enabled("H2")
+            ):
 
                 unit_14_state_set(
                     cycle_id,
-                    'COMBINED_H1_H2_REQUESTED',
+                    "COMBINED_H1_H2_REQUESTED",
                     True
                 )
 
-            h1_done = execute('H1')
+            h1_done = execute("H1")
 
             if h1_done:
 
-                if references['r1_reached']:
+                if references["r1_reached"]:
 
-                    direct_recovery = True
-
-                    unit_14_state_set(
-                        cycle_id,
-                        'DIRECT_R1_RECOVERY',
-                        True
-                    )
-
-                    execute(
-                        'R1',
-                        direct=True
-                    )
+                    execute("R1", direct=True)
 
                 elif (
-                    references['h2_reached']
+                    references["h2_reached"]
                     or unit_14_state_get(
                         cycle_id,
-                        'COMBINED_H1_H2_REQUESTED',
+                        "COMBINED_H1_H2_REQUESTED",
                         False
                     )
                 ):
 
-                    combined_h1_h2 = True
+                    combined_h1_h2 = enabled("H2")
 
-                    execute('H2')
+                    execute("H2")
 
         elif tp1_completed:
 
-            status = 'POST_TP1_MONITORING'
+            status = "POST_TP1_MONITORING"
 
-    # --------------------------------------------------------
-    # H1 COMPLETED: MONITOR H2
-    # --------------------------------------------------------
+    # H1 COMPLETED
 
     elif h1_done:
 
-        if references['h2_reached']:
+        if references["h2_reached"]:
 
-            execute('H2')
+            execute("H2")
 
         else:
 
-            status = 'H1_MONITORING'
+            status = "H1_MONITORING"
 
-    # --------------------------------------------------------
-    # BACKUP HANDOVER IMMEDIATELY AFTER R2
-    # --------------------------------------------------------
+    # BACKUPS AFTER R2
 
     final_r2 = unit_14_stage_completed(
-        cycle_id,
-        'R2'
+        cycle_id, "R2"
     )
 
     if final_r2 and not backup_result:
 
         if unit_14_state_get(
             cycle_id,
-            'R2_RESTORED_MARK'
+            "R2_RESTORED_MARK"
         ) is None:
 
             unit_14_state_set(
                 cycle_id,
-                'R2_RESTORED_MARK',
+                "R2_RESTORED_MARK",
                 unit_14_amount(mark)
             )
 
         backup_result = unit_14_execute_backups(
-            cycle,
-            config,
-            mark
+            cycle, config, mark
         )
 
         events.extend(
-            backup_result['execution_events']
+            backup_result["execution_events"]
         )
 
-        status = backup_result['status']
+        status = backup_result["status"]
+
+    # FINAL ACCOUNTING
 
     result = {
-        'cycle_id': cycle_id,
-        'symbol': cycle['symbol'],
-        'original_side': original,
-        'status': status,
-        'stage_results': stage_results,
-        'stages_processed': processed,
-        'execution_events': events,
 
-        'combined_h1_h2_execution':
-            combined_h1_h2,
+        "cycle_id": cycle_id,
+        "symbol": cycle["symbol"],
+        "original_side": original,
+        "status": status,
+        "stage_results": stage_results,
+        "stages_processed": processed,
+        "execution_events": events,
 
-        'combined_r1_r2_execution':
-            combined_r1_r2,
+        "combined_h1_h2_execution": combined_h1_h2,
+        "combined_r1_r2_execution": combined_r1_r2,
 
-        'direct_r1_recovery':
-            direct_recovery,
+        "direct_r1_recovery": direct_recovery,
 
-        'h1_completed':
-            unit_14_stage_completed(
-                cycle_id, 'H1'
-            ),
+        "h1_completed":
+            unit_14_stage_completed(cycle_id, "H1"),
 
-        'h2_completed':
-            unit_14_stage_completed(
-                cycle_id, 'H2'
-            ),
+        "h2_completed":
+            unit_14_stage_completed(cycle_id, "H2"),
 
-        'r1_completed':
-            unit_14_stage_completed(
-                cycle_id, 'R1'
-            ),
+        "r1_completed":
+            unit_14_stage_completed(cycle_id, "R1"),
 
-        'r2_completed':
-            final_r2,
+        "r2_completed": final_r2,
 
-        'atr_references': {
-            key: unit_14_amount(value)
-            if isinstance(value, Decimal)
-            else value
+        "atr_references": {
+            key: (
+                unit_14_amount(value)
+                if isinstance(value, Decimal)
+                else value
+            )
             for key, value in references.items()
         },
 
-        'exchange_write': any(
-            event.get('exchange_write', False)
+        "exchange_write": any(
+            event.get("exchange_write", False)
             for event in events
-        )
+        ),
     }
 
     for key, value in backup_result.items():
 
         if key not in (
-            'execution_events',
-            'exchange_write',
-            'status'
+            "execution_events",
+            "exchange_write",
+            "status"
         ):
 
             result[key] = value
 
     print(
-        'UNIT 14 STAGES PROCESSED =',
+        "UNIT 14 STAGES PROCESSED =",
         processed,
         flush=True
     )
 
     print(
-        'UNIT 14 FINAL STAGE STATUS =',
+        "UNIT 14 FINAL STAGE STATUS =",
         status,
         flush=True
     )
 
     print(
-        'UNIT 14 COMBINED H1 H2 =',
+        "UNIT 14 COMBINED H1 H2 =",
         combined_h1_h2,
         flush=True
     )
 
     print(
-        'UNIT 14 COMBINED R1 R2 =',
+        "UNIT 14 COMBINED R1 R2 =",
         combined_r1_r2,
         flush=True
     )
 
     print(
-        'UNIT 14 DIRECT R1 RECOVERY =',
+        "UNIT 14 DIRECT R1 RECOVERY =",
         direct_recovery,
         flush=True
     )
 
     return result
-
 
 # ============================================================
 # NONBLOCKING LOCAL DIAGNOSTICS
