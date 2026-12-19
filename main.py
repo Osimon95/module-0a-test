@@ -5475,26 +5475,17 @@ def fresh_reconstruction_unit_7(
     # HEDGE AND RECOVERY POLICY HANDOVER
     # --------------------------------------------------------
 
-    h1_atr = hedge.get(
-        "h1_atr_multiplier",
-        strategy.get("h1_atr_multiplier", 5.0)
+    accepted_atr = weex_accepted_hedge_atr(
+        config
     )
 
-    h2_atr = hedge.get(
-        "h2_atr_multiplier",
-        strategy.get("h2_atr_multiplier", 10.0)
-    )
+    h1_atr = float(accepted_atr["h1"])
 
-    r1_atr = hedge.get(
-        "r1_atr_multiplier",
-        strategy.get("r1_atr_multiplier", -5.0)
-    )
+    h2_atr = float(accepted_atr["h2"])
 
-    r2_atr = hedge.get(
-        "r2_atr_multiplier",
-        strategy.get("r2_atr_multiplier", -10.0)
-    )
+    r1_atr = float(accepted_atr["r1"])
 
+    r2_atr = float(accepted_atr["r2"])
     hedge_cycles = hedge.get(
         "hedge_cycles",
         strategy.get("hedge_cycles")
