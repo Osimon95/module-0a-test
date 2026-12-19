@@ -5153,7 +5153,7 @@ def weex_accepted_hedge_atr(config=None):
             """
             INSERT INTO accepted_atr_configuration
                 (id, value)
-            VALUES (5, ?)
+            VALUES (1, ?)
             ON CONFLICT(id)
             DO UPDATE SET value = excluded.value
             """,
