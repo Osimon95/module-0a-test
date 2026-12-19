@@ -21675,6 +21675,18 @@ def fresh_reconstruction_unit_14(
 
     unit_14_set_context(config)
 
+    print(
+        "UNIT 14 HEDGE STAGE RENDER INPUT =",
+        os.getenv("HEDGE_STAGE_MODES"),
+        flush=True
+    )
+
+    print(
+        "UNIT 14 HEDGE STAGE MODES =",
+        unit_7_hedge_stage_modes(config),
+        flush=True
+    )
+
     result = unit_14_v3_result(
         unit_13_result
     )
