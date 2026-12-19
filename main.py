@@ -14384,52 +14384,33 @@ def unit_14_stage_distribution(
 # ADJUSTABLE RENDER ATR CONFIGURATION
 # ============================================================
 
-UNIT14_ATR_CONFIG_PATH = (
-    '/var/data/unit14_atr_configuration.sqlite3'
-)
+# ============================================================
+# SHARED ATR AND HEDGE STAGE CONFIGURATION
+# ============================================================
 
-UNIT14_ATR_LAST_INPUT = None
+def unit_14_atr_thresholds(config=None):
 
-UNIT14_ATR_ACCEPTED = None
-
-UNIT14_ATR_PENDING_NOTICE = None
+    return weex_accepted_hedge_atr(config)
 
 
-def unit_14_parse_atr_thresholds(raw):
+def unit_14_hedge_stage_enabled(stage, config=None):
 
-    values = tuple(
-        Decimal(value.strip())
-        for value in str(raw).split(',')
+    config = (
+        config
+        or _UNIT14_CONFIG
+        or globals().get(
+            "FRESH_RECONSTRUCTION_CONFIG",
+            {}
+        )
     )
 
-    if len(values) != 4:
-
-        raise ValueError(
-            'Expected four ATR thresholds'
-        )
-
-    if not all(
-        value.is_finite()
-        for value in values
-    ):
-
-        raise ValueError(
-            'ATR thresholds must be finite'
-        )
-
-    h1, h2, r1, r2 = values
-
-    if not (
-        Decimal('0') < h1 < h2
-        and r2 < r1 < Decimal('0')
-    ):
-
-        raise ValueError(
-            'Required: H2 > H1 > 0; R2 < R1 < 0'
-        )
-
-    return values
-
+    return (
+        unit_7_hedge_stage_modes(config).get(
+            stage,
+            "MONITOR"
+        ) == "DEMO"
+        and unit_14_legacy_demo(config)
+    )
 
 def unit_14_atr_thresholds(config=None):
 
