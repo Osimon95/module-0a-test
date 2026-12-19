@@ -5070,7 +5070,7 @@ def weex_accepted_hedge_atr(config=None):
         )
     )
 
-        raw = os.getenv(
+    raw = os.getenv(
         "HEDGE_ATR_THRESHOLDS",
         "5,10,-5,-10"
     ).strip()
