@@ -31335,7 +31335,7 @@ def scan_entry_margin_control(config, account, market):
 
             )
 
-        else:
+            else:
 
             # ------------------------------------------------
             # ACCEPT VALID MARGIN
