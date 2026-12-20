@@ -29752,6 +29752,34 @@ def scan_configuration_commit(
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """, values)
 
+        if setting == 'ENTRY_MARGIN':
+
+            accepted_states = (
+
+                'ACCEPTED',
+
+                'ACCEPTED_QUEUED',
+
+                'QUEUED'
+            )
+
+            same_acceptance = (
+
+                previous is not None
+
+                and previous[0] == decision_key
+
+                and previous[1] in accepted_states
+
+                and status in accepted_states
+            )
+
+            notify = (
+
+                changed
+
+                and not same_acceptance
+            )
         if message and notify:
 
             try:
