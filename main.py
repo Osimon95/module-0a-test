@@ -31317,7 +31317,7 @@ def scan_entry_margin_control(config, account, market):
 
                 'BELOW_EXECUTABLE_MINIMUM'
 
-                if requested < minimum_margin
+        if requested < minimum_margin
 
                 else 'INSUFFICIENT_SYMMETRICAL_QUANTITY'
 
