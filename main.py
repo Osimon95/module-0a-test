@@ -6989,8 +6989,6 @@ def unit_8_entry_margin_decision(
 
                 ))
 
-                if message and notify:
-
                     unit_8_symbol_event(
 
                         db,
