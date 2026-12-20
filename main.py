@@ -6989,16 +6989,6 @@ def unit_8_entry_margin_decision(
 
                 ))
 
-                    unit_8_symbol_event(
-
-                        db,
-
-                        "ENTRY_MARGIN_" + recorded,
-
-                        message
-
-                    )
-
     except Exception as exc:
 
         reason = "ENTRY_MARGIN_STATE_PENDING"
