@@ -30733,17 +30733,6 @@ def scan_minimum_initial_usdt(
 
 def scan_entry_margin_control(config, account, market):
 
-    return unit_8_margin_handover(
-
-        config,
-
-        account,
-
-        market
-
-    )
-def scan_entry_margin_control(config, account, market):
-
     symbol = str(
         config['exchange']['market_symbol']
     ).upper()
@@ -30782,7 +30771,6 @@ def scan_entry_margin_control(config, account, market):
     )
 
     result = {
-
         'eligible': False,
         'status': 'PENDING',
         'acceptance_status': 'PENDING',
@@ -30790,18 +30778,18 @@ def scan_entry_margin_control(config, account, market):
         'minimum_margin': None,
         'source': source,
         'queued_margin': queued
-
     }
 
     decision_key = symbol + '|' + str(raw)
 
-    requested = minimum_margin = None
+    requested = None
+    minimum_margin = None
 
-    status, reason, message = 'PENDING', '', None
+    status = 'PENDING'
+    reason = ''
+    message = None
 
-    # --------------------------------------------------------
-    # RECEIVE AND VALIDATE RENDER INPUT
-    # --------------------------------------------------------
+    flat = False
 
     try:
 
@@ -30811,31 +30799,20 @@ def scan_entry_margin_control(config, account, market):
         )
 
         decision_key = (
-
             symbol
-
             + '|'
-
             + scan_config_amount(requested)
-
         )
 
     except Exception as exc:
 
-        status, reason = 'REJECTED', str(exc)
+        status = 'REJECTED'
+        reason = str(exc)
 
         message = (
-
             f'{symbol} entry rejected. '
-
             f'Invalid requested margin: {raw}.'
-
         )
-
-    # --------------------------------------------------------
-    # CALCULATE EXECUTABLE MINIMUM
-    # INDEPENDENT OF EXISTING POSITION
-    # --------------------------------------------------------
 
     if status != 'REJECTED':
 
@@ -30856,19 +30833,14 @@ def scan_entry_margin_control(config, account, market):
                 scan_floor(
 
                     requested
-
                     * scan_leverage(
                         config,
                         account,
                         side
                     )
-
                     / (
-
                         sizing['price']
-
                         * sizing['contract_multiplier']
-
                     ),
 
                     sizing['quantity_step'] * 2
@@ -30876,20 +30848,323 @@ def scan_entry_margin_control(config, account, market):
                 ) / 2 < sizing['minimum_order_quantity']
 
                 for side in ('LONG', 'SHORT')
-
             )
+
+            available = account.get(
+                'available_balance'
+            )
+
+            exposure = account.get(
+                'exposure_budget'
+            )
+
+            if available is not None:
+
+                available = scan_decimal(available)
+
+            if exposure is not None:
+
+                exposure = scan_decimal(exposure)
 
         except Exception as exc:
 
             result.update(
-
                 status='ENTRY_SIZING_PENDING',
-
                 reason=str(exc)
-
             )
 
             return result
+
+        if (
+            available is not None
+            and requested > available
+        ):
+
+            status = 'REJECTED'
+            reason = 'ABOVE_AVAILABLE_BALANCE'
+
+            message = (
+                f'{symbol} entry rejected.\n'
+                f'Requested: '
+                f'${scan_config_amount(requested)}.\n'
+                f'Available balance: '
+                f'${scan_config_amount(available)}.'
+            )
+
+        elif (
+            exposure is not None
+            and requested > exposure
+        ):
+
+            status = 'REJECTED'
+            reason = 'ABOVE_EXPOSURE_BUDGET'
+
+            message = (
+                f'{symbol} entry rejected.\n'
+                f'Requested: '
+                f'${scan_config_amount(requested)}.\n'
+                f'Exposure budget: '
+                f'${scan_config_amount(exposure)}.'
+            )
+
+        elif (
+            requested < minimum_margin
+            or insufficient
+        ):
+
+            status = 'REJECTED'
+
+            reason = (
+                'BELOW_EXECUTABLE_MINIMUM'
+                if requested < minimum_margin
+                else 'INSUFFICIENT_SYMMETRICAL_QUANTITY'
+            )
+
+            message = (
+                f'{symbol} entry rejected.\n'
+                f'Requested: '
+                f'${scan_config_amount(requested)}.\n'
+                f'Minimum acceptable margin: '
+                f'${scan_config_amount(minimum_margin)}.'
+            )
+
+        else:
+
+            try:
+
+                state = scan_entry_position_state(
+                    account
+                )
+
+            except Exception as exc:
+
+                result.update(
+                    status='POSITION_STATE_INCONSISTENT',
+                    reason=str(exc)
+                )
+
+                return result
+
+            if not state['verified']:
+
+                result.update(
+                    status=state['status'],
+                    reason=state['status']
+                )
+
+                return result
+
+            flat = state['flat'] is True
+
+            # Queue only a genuinely different margin.
+
+            if not flat and requested != active:
+
+                status = 'QUEUED'
+                reason = 'POSITION_EXISTS'
+
+                queued = requested
+
+                message = (
+                    f'{symbol} entry accepted & queued, '
+                    f'${scan_config_amount(requested)} '
+                    f'entry pending.'
+                )
+
+            else:
+
+                status = 'ACCEPTED'
+
+                active = requested
+                queued = None
+
+                if flat:
+
+                    reason = 'ENTRY_ENABLED'
+
+                    message = (
+                        f'{symbol} entry accepted, '
+                        f'${scan_config_amount(active)} '
+                        f'entry enabled.'
+                    )
+
+                else:
+
+                    reason = 'EXISTING_POSITION'
+
+                    message = (
+                        f'{symbol} entry accepted, '
+                        f'${scan_config_amount(active)} '
+                        f'retained for the next entry.'
+                    )
+
+            # An accepted request remains accepted.
+            # Position changes do not create new requests.
+
+            if (
+                previous.get('decision_key')
+                == decision_key
+
+                and previous.get('status') in (
+                    'ACCEPTED',
+                    'ACCEPTED_QUEUED',
+                    'QUEUED'
+                )
+            ):
+
+                message = None
+
+    if status == 'REJECTED':
+
+        if active is not None:
+
+            message += (
+                f'\nPrevious accepted margin retained: '
+                f'${scan_config_amount(active)}.'
+            )
+
+        if queued is not None and queued != active:
+
+            message += (
+                f'\nPrevious accepted & queued '
+                f'margin retained: '
+                f'${scan_config_amount(queued)}.'
+            )
+
+        if active is None and queued is None:
+
+            message += (
+                '\nNo previous accepted margin available.'
+            )
+
+    database_status = (
+        'ACCEPTED_QUEUED'
+        if status == 'QUEUED'
+        else status
+    )
+
+    accepted_state = {
+
+        'INITIAL_USDT': (
+            str(active)
+            if active is not None
+            else None
+        ),
+
+        'QUEUED_INITIAL_USDT': (
+            str(queued)
+            if queued is not None
+            else None
+        )
+    }
+
+    scan_configuration_commit(
+
+        'ENTRY_MARGIN',
+
+        decision_key,
+
+        database_status,
+
+        str(requested)
+        if requested is not None
+        else str(raw),
+
+        accepted_state,
+
+        str(minimum_margin)
+        if minimum_margin is not None
+        else None,
+
+        reason,
+
+        message
+    )
+
+    scan_publish_initial_usdt(config, active)
+
+    result.update(
+
+        eligible=(
+            status == 'ACCEPTED'
+            and flat
+        ),
+
+        status=status,
+
+        acceptance_status=(
+            'ACCEPTED'
+            if status in ('ACCEPTED', 'QUEUED')
+            else status
+        ),
+
+        requested_margin=requested,
+
+        accepted_margin=active,
+
+        accepted_requested_margin=(
+            requested
+            if status in ('ACCEPTED', 'QUEUED')
+            else None
+        ),
+
+        queued_margin=queued,
+
+        minimum_margin=minimum_margin,
+
+        margin=(
+            str(active)
+            if active is not None
+            else None
+        ),
+
+        minimum=(
+            str(minimum_margin)
+            if minimum_margin is not None
+            else None
+        ),
+
+        reason=reason,
+
+        retained_configuration=(
+            status != 'ACCEPTED'
+            and (
+                active is not None
+                or queued is not None
+            )
+        )
+    )
+
+    print(
+
+        'UNIT 8 ENTRY MARGIN DECISION =',
+        database_status,
+
+        'REQUESTED =',
+        requested,
+
+        'ACTIVE =',
+        active,
+
+        'QUEUED =',
+        queued,
+
+        'MINIMUM REQUIRED MARGIN =',
+        minimum_margin,
+
+        'POSITION FLAT =',
+        flat,
+
+        'UNIT 12 ENTRY ELIGIBLE =',
+        result['eligible'],
+
+        'REASON =',
+        reason,
+
+        flush=True
+    )
+
+    return result
 
         # ----------------------------------------------------
         # REJECT INVALID ENTRY MARGIN
