@@ -26948,6 +26948,122 @@ def unit15_poll_equity():
 # ON-DEMAND TELEGRAM REPORT COMMANDS
 # ============================================================
 
+# ============================================================
+# UNIT 15 TELEGRAM POLLING RECONCILIATION
+# ============================================================
+
+def unit15_get_updates(query):
+
+    try:
+
+        return unit15_telegram_api(
+
+            'getUpdates',
+
+            query
+        )
+
+    except RuntimeError as exc:
+
+        error = str(exc).lower()
+
+        if (
+
+            '409' not in error
+
+            or 'webhook is active' not in error
+        ):
+
+            raise
+
+        owner = _u15_os.getenv(
+
+            'UNIT15_TELEGRAM_POLL_OWNER',
+
+            ''
+
+        ).strip().upper()
+
+        if owner != 'RENDER':
+
+            raise RuntimeError(
+
+                'TELEGRAM HTTP 409: webhook active. '
+
+                'Select Render polling ownership '
+
+                'or disable on-demand polling.'
+
+            ) from None
+
+        reply = unit15_telegram_api(
+
+            'getWebhookInfo',
+
+            {}
+        )
+
+        info = reply.get('result')
+
+        if not isinstance(info, dict):
+
+            raise RuntimeError(
+
+                'TELEGRAM WEBHOOK INFO INVALID'
+            )
+
+        if info.get('url'):
+
+            removed = unit15_telegram_api(
+
+                'deleteWebhook',
+
+                {
+                    'drop_pending_updates': 'false'
+                }
+            )
+
+            if removed.get('result') is not True:
+
+                raise RuntimeError(
+
+                    'TELEGRAM WEBHOOK REMOVAL NOT CONFIRMED'
+                )
+
+            reply = unit15_telegram_api(
+
+                'getWebhookInfo',
+
+                {}
+            )
+
+            if (
+
+                not isinstance(reply.get('result'), dict)
+
+                or reply['result'].get('url')
+            ):
+
+                raise RuntimeError(
+
+                    'TELEGRAM WEBHOOK STILL ACTIVE'
+                )
+
+            print(
+
+                'UNIT 15 TELEGRAM WEBHOOK REMOVED',
+
+                'PENDING UPDATES RETAINED',
+
+                flush=True
+            )
+
+        return unit15_telegram_api(
+
+            'getUpdates',
+
+            query
+        )
 def unit15_poll_commands():
 
     global _UNIT15_NEXT_POLL
