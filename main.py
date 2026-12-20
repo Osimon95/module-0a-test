@@ -31522,22 +31522,13 @@ if not callable(
     )
 
 
-if not callable(
-    globals().get('unit_8_entry_margin_control')
-):
+unit_8_entry_margin_control = (
+    scan_entry_margin_control
+)
 
-    unit_8_entry_margin_control = (
-        scan_entry_margin_control
-    )
-
-
-if not callable(
-    globals().get('unit_8_render_entry_margin')
-):
-
-    unit_8_render_entry_margin = (
-        unit_8_entry_margin_control
-    )
+unit_8_render_entry_margin = (
+    scan_entry_margin_control
+)
 
 
 # ============================================================
