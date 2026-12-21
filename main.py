@@ -6350,32 +6350,88 @@ def unit_8_symbol_switch(
 # 8.7 EXISTING TELEGRAM EVENT DELIVERY
 # ============================================================
 
+# ============================================================
+# UNIT 8 CONFIGURATION TELEGRAM DELIVERY
+# ============================================================
+
 def unit_8_symbol_telegram_flush():
 
-    sender = globals().get("unit15_telegram")
-
-    if not callable(sender):
-        return 0
-
-    delivered = 0
     db = None
+    delivered = 0
 
     try:
+
         db = unit_8_symbol_switch_db()
 
         rows = db.execute("""
-            SELECT event_id, message
+            SELECT event_id, event_type, message
             FROM symbol_events
             WHERE delivered = 0
             ORDER BY event_id
         """).fetchall()
 
-        for event_id, message in rows:
+        recent = db.execute("""
+            SELECT event_id, event_type, delivered
+            FROM symbol_events
+            ORDER BY event_id DESC
+            LIMIT 5
+        """).fetchall()
 
-            if sender(message) is not True:
+        print(
+            "UNIT 8 TELEGRAM PENDING =",
+            len(rows),
+            "RECENT EVENTS =",
+            recent,
+            flush=True
+        )
+
+        if not rows:
+            return 0
+
+        sender = globals().get("unit15_send_message")
+
+        if not callable(sender):
+            sender = globals().get("unit15_telegram")
+
+        if not callable(sender):
+
+            print(
+                "UNIT 8 TELEGRAM SENDER = UNAVAILABLE",
+                flush=True
+            )
+
+            return 0
+
+        for event_id, event_type, message in rows:
+
+            reply = sender(message)
+
+            success = (
+                reply.get("delivered") is True
+                if isinstance(reply, dict)
+                else reply is True
+            )
+
+            if not success:
+
+                error = (
+                    reply.get("error")
+                    if isinstance(reply, dict)
+                    else "DELIVERY_NOT_CONFIRMED"
+                )
+
+                print(
+                    "UNIT 8 TELEGRAM DELIVERY FAILED =",
+                    event_id,
+                    event_type,
+                    error,
+                    flush=True
+                )
+
                 break
 
             with db:
+
                 db.execute("""
                     UPDATE symbol_events
                     SET delivered = 1
@@ -6384,15 +6440,33 @@ def unit_8_symbol_telegram_flush():
 
             delivered += 1
 
+            print(
+                "UNIT 8 TELEGRAM DELIVERY CONFIRMED =",
+                event_id,
+                event_type,
+                flush=True
+            )
+
     except Exception as exc:
 
-        log("UNIT 8 TELEGRAM EVENT = " + str(exc))
+        print(
+            "UNIT 8 TELEGRAM EVENT ERROR =",
+            type(exc).__name__,
+            str(exc),
+            flush=True
+        )
 
     finally:
+
         if db is not None:
             db.close()
 
     return delivered
+
+
+# ============================================================
+# 8.8 RENDER LEVERAGE
+# ============================================================
 
 
 # ============================================================
