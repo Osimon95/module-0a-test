@@ -29531,29 +29531,20 @@ def scan_normalize_contract(
 
     return {
 
-        'quantity_step':
-            float(quantity_step),
+        'quantity_step': format(quantity_step, 'f'),
 
-        'minimum_quantity':
-            float(minimum),
+        'minimum_quantity': format(minimum_quantity, 'f'),
 
-        'price_step':
-            float(price_step),
+        'price_step': format(price_step, 'f'),
 
-        'contract_multiplier':
-            1.0,
+        'contract_multiplier': 1.0,
 
-        'contract_value':
-            float(contract_value),
+        'contract_value': format(contract_value, 'f'),
 
-        'specifications_symbol':
-            symbol,
+        'specifications_symbol': symbol,
 
-        'symbol_specifications_confirmed':
-            True
+        'symbol_specifications_confirmed': True
     }
-
-
 # ============================================================
 # UNIVERSAL SYMBOL SPECIFICATION LOADER
 # ============================================================
