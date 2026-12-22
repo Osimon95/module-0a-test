@@ -29415,7 +29415,8 @@ def scan_public_contract_information(
     ) as response:
 
         payload = json.loads(
-            response.read().decode('utf-8')
+            response.read().decode('utf-8'),
+            parse_float=str
         )
 
     if (
