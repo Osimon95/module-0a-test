@@ -6050,7 +6050,10 @@ def unit_8_public_get(path, params=None):
         request, timeout=12
     ) as response:
 
-        payload = json.loads(response.read().decode())
+        payload = json.loads(
+            response.read().decode(),
+            parse_float=str
+        )
 
     if isinstance(payload, dict):
         return payload.get("data", payload)
