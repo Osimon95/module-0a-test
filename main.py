@@ -8171,7 +8171,7 @@ def fresh_reconstruction_unit_8(
     trade_plan = {
         "active_mode": mode,
         "direction": direction,
-        "quantity": float(quantity),
+        "quantity": format(quantity, "f"),
         "position_sizing": position_sizing,
         "execution_environment": environment,
         "symbol": order_symbol,
