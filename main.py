@@ -7571,31 +7571,69 @@ def fresh_reconstruction_unit_8(
 
         if contract:
 
-            step = Decimal("10") ** (
-                -int(contract["quantityPrecision"])
+            def contract_step(step_key, index_key):
+
+                raw_step = contract.get(step_key)
+
+                if raw_step is not None:
+
+                    return unit_8_v6_decimal(
+                        raw_step,
+                        step_key
+                    )
+
+                raw_index = contract[index_key]
+
+                if isinstance(raw_index, bool):
+                    raise ValueError(index_key)
+
+                index = Decimal(str(raw_index))
+
+                if (
+                    not index.is_finite()
+                    or index != index.to_integral_value()
+                ):
+                    raise ValueError(index_key)
+
+                return Decimal("1").scaleb(
+                    -int(index)
+                )
+
+            step = contract_step(
+                "size_increment",
+                "quantityPrecision"
             )
 
-            price_step = Decimal("10") ** (
-                -int(contract["pricePrecision"])
+            price_step = contract_step(
+                "tick_size",
+                "pricePrecision"
             )
 
             minimum = unit_8_v6_decimal(
-                contract["minOrderSize"], "MINIMUM"
+                contract["minOrderSize"],
+                "MINIMUM"
             )
 
-            # WEEX V3 metadata expresses order size in
-            # base-asset units, not a second contract count.
-
             precision.update({
-                "quantity_step": float(step),
-                "minimum_quantity": float(minimum),
-                "price_step": float(price_step),
+
+                "quantity_step": format(step, "f"),
+
+                "minimum_quantity": format(minimum, "f"),
+
+                "price_step": format(price_step, "f"),
+
                 "contract_multiplier": 1.0,
+
                 "symbol_specifications_confirmed": True,
+
                 "symbol": market_symbol,
+
+                "specifications_symbol": market_symbol,
             })
 
-            output["contract_value"] = contract.get("contractVal")
+            output["contract_value"] = contract.get(
+                "contractVal"
+            )
 
         elif (
             precision.get("symbol_specifications_confirmed")
