@@ -29554,7 +29554,7 @@ def scan_normalize_contract(
 
         'quantity_step': format(quantity_step, 'f'),
 
-        'minimum_quantity': format(minimum_quantity, 'f'),
+        'minimum_quantity': format(minimum, 'f'),
 
         'price_step': format(price_step, 'f'),
 
