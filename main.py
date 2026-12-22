@@ -8117,15 +8117,33 @@ def fresh_reconstruction_unit_8(
         "initial_margin_percent": unit_7_result.get(
             "initial_margin_percent", 5
         ),
-        "margin_allocation": float(margin),
-        "actual_margin": float(sizing["actual_margin"]),
-        "leverage_target": float(selected_leverage),
-        "live_mark_price": float(price),
-        "raw_quantity": float(sizing["raw_quantity"]),
-        "quantity_step": float(step),
-        "minimum_quantity": float(sizing["minimum_quantity"]),
-        "quantity": float(quantity),
-        "contract_multiplier": float(multiplier),
+        "margin_allocation": format(margin, "f"),
+
+        "actual_margin": format(
+            sizing["actual_margin"], "f"
+        ),
+
+        "leverage_target": format(
+            selected_leverage, "f"
+        ),
+
+        "live_mark_price": format(price, "f"),
+
+        "raw_quantity": format(
+            sizing["raw_quantity"], "f"
+        ),
+
+        "quantity_step": format(step, "f"),
+
+        "minimum_quantity": format(
+            sizing["minimum_quantity"], "f"
+        ),
+
+        "quantity": format(quantity, "f"),
+
+        "contract_multiplier": format(
+            multiplier, "f"
+        ),
         "position_sizing_performed": True,
         "quantity_calculated": True,
         "source": (
