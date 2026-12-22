@@ -9733,6 +9733,22 @@ def unit_12_v5_validate_payload(
 
     payload = dict(original)
 
+    quantity_text = format(quantity, "f")
+
+    if "." in quantity_text:
+
+        quantity_text = (
+            quantity_text.rstrip("0").rstrip(".")
+        )
+
+    payload["quantity"] = quantity_text
+
+    print(
+        "UNIT 12 ORDER PAYLOAD QUANTITY =",
+        repr(payload["quantity"]),
+        flush=True
+    )
+
     direction = upstream.get("direction")
 
     expected_side = {
