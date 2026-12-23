@@ -10360,9 +10360,24 @@ def fresh_reconstruction_unit_12(
         )
     ):
 
+        rejected_code = str(
+            error_code or code
+        )
+
+        reason = {
+
+            "-1058": "WEEX_API_TRADING_PAIR_UNSUPPORTED",
+
+            "-1160": "WEEX_DECIMAL_PRECISION_ERROR",
+
+        }.get(
+            rejected_code,
+            "WEEX_ORDER_REJECTED"
+        )
+
         return completed(
             "ORDER_REJECTED",
-            "WEEX_ORDER_REJECTED",
+            reason
         )
 
     order_id = data.get("orderId")
