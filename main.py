@@ -6876,8 +6876,12 @@ def unit_8_entry_margin_decision(
                 message = (
 
                     f"{symbol} entry accepted, "
-
                     f"${requested_text} entry enabled."
+
+                    if not occupied else
+
+                    f"{symbol} entry accepted, "
+                    f"${requested_text} retained for the next entry."
 
                 )
 
