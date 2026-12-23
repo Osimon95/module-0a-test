@@ -7048,6 +7048,17 @@ def unit_8_entry_margin_decision(
                     else None
 
                 ))
+                if notify and message:
+
+                    unit_8_symbol_event(
+
+                        db,
+
+                        "ENTRY_MARGIN_" + recorded,
+
+                        message
+
+                    )
 
     except Exception as exc:
 
