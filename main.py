@@ -26966,7 +26966,10 @@ def unit15_get_updates(query):
 
             ) from None
 
-        reply = unit15_get_updates(query)
+        reply = unit15_telegram_api(
+            "getWebhookInfo",
+            {}
+        )
 
         info = reply.get('result')
 
