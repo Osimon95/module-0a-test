@@ -7677,7 +7677,7 @@ def fresh_reconstruction_unit_8(
     # EXACT RENDER ENTRY MARGIN REQUEST
     # --------------------------------------------------------
 
-        raw_margin = (
+    raw_margin = (
 
         os.getenv("INITIAL_ENTRY_MARGIN_USDT")
 
