@@ -31298,7 +31298,15 @@ def scan_refresh_entry_pipeline(
 
     # Refresh immediately after an accepted symbol switch.
 
-    if symbol_decision['changed']:
+    if (
+
+        symbol_decision['changed']
+
+        or str(
+            market.get('symbol', '')
+        ).upper() != symbol_decision['market_symbol']
+
+    ):
 
         (
             loaded,
