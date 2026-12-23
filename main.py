@@ -25546,94 +25546,97 @@ def unit15_account_balance():
     for row in rows:
 
         if (
-
-            isinstance(row, dict)
-
-            and str(
-                row.get('asset')
-                or ''
-            ).upper() == asset
-
+            not isinstance(row, dict)
+            or str(
+                row.get("asset") or ""
+            ).upper() != asset
         ):
 
-            equity_fields = (
+            continue
 
-                'equity',
+        def first_number(*names):
 
-                'accountEquity',
+            for name in names:
 
-                'totalEquity',
+                value = unit15_num(
+                    row.get(name)
+                )
 
-                'marginBalance',
+                if value is not None:
 
+                    return value
+
+            return None
+
+        wallet = first_number(
+            "balance",
+            "walletBalance",
+            "totalWalletBalance"
+        )
+
+        pnl = first_number(
+            "unrealizePnl",
+            "unrealizedPnl",
+            "unrealizedPNL",
+            "unrealizedProfit"
+        )
+
+        equity = None
+
+        equity_field = None
+
+        for name in (
+            "equity",
+            "accountEquity",
+            "totalEquity",
+            "marginBalance"
+        ):
+
+            value = unit15_num(
+                row.get(name)
             )
 
-            equity_field = next(
+            if value is not None:
 
-                (
+                equity = value
 
-                    key
+                equity_field = name
 
-                    for key in equity_fields
+                break
 
-                    if unit15_num(
-                        row.get(key)
-                    ) is not None
+        if (
+            equity is None
+            and wallet is not None
+            and pnl is not None
+        ):
 
-                ),
+            equity = wallet + pnl
 
-                None
-
+            equity_field = (
+                "BALANCE_PLUS_UNREALIZED_PNL"
             )
 
-            return {
+        return {
 
-                'asset': asset,
+            "asset": asset,
 
-                'available': unit15_num(
-                    unit15_value(
-                        row,
-                        'availableBalance',
-                        'available'
-                    )
-                ),
+            "available": first_number(
+                "availableBalance",
+                "available"
+            ),
 
-                'wallet': unit15_num(
-                    unit15_value(
-                        row,
-                        'walletBalance',
-                        'balance',
-                        'totalWalletBalance'
-                    )
-                ),
+            "wallet": wallet,
 
-                'equity': (
+            "equity": equity,
 
-                    unit15_num(
-                        row.get(equity_field)
-                    )
+            "equity_field": equity_field,
 
-                    if equity_field
+            "unrealized_pnl": pnl,
 
-                    else None
-
-                ),
-
-                'equity_field': equity_field,
-
-                'unrealized_pnl': unit15_num(
-                    unit15_value(
-                        row,
-                        'unrealizedPnl',
-                        'unrealizedPNL',
-                        'unrealizedProfit'
-                    )
-                ),
-
-            }
+        }
 
     raise RuntimeError(
-        'UNIT 15 SETTLEMENT ASSET UNAVAILABLE'
+        "UNIT 15 SETTLEMENT ASSET UNAVAILABLE"
     )
 
 
