@@ -401,19 +401,19 @@ def fresh_reconstruction_unit_2():
     # --------------------------------------------------------
 
     h1_atr = unit_2_setting(
-        "H1_ATR_MULTIPLIER", 1.0
+        "H1_ATR_MULTIPLIER", 5.0
     )
 
     h2_atr = unit_2_setting(
-        "H2_ATR_MULTIPLIER", 2.0
+        "H2_ATR_MULTIPLIER", 10.0
     )
 
     r1_atr = unit_2_setting(
-        "R1_ATR_MULTIPLIER", -1.0
+        "R1_ATR_MULTIPLIER", -5.0
     )
 
     r2_atr = unit_2_setting(
-        "R2_ATR_MULTIPLIER", -2.0
+        "R2_ATR_MULTIPLIER", -10.0
     )
 
     hedge = {
