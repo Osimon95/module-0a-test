@@ -31384,6 +31384,20 @@ def scan_refresh_entry_pipeline(
     if not margin_decision.get('eligible'):
 
         return scan_idle_unit12_result(
+
+            'EXISTING_POSITION'
+
+            if margin_decision.get('reason')
+            == 'EXISTING_POSITION'
+
+            else
+
+            'ENTRY_MARGIN_'
+            + str(margin_decision.get('status'))
+
+        )
+
+        return scan_idle_unit12_result(
             'ENTRY_MARGIN_'
             + str(margin_decision.get('status'))
         )
