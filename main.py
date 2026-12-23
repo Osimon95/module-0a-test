@@ -29312,86 +29312,37 @@ def scan_public_contract_information(
 # UNIVERSAL CONTRACT NORMALIZATION
 # ============================================================
 
-def scan_normalize_contract(
-    symbol,
-    selected
-):
+def scan_normalize_contract(symbol, selected):
 
-    if str(
-        selected.get(
-            'quoteAsset',
-            'USDT'
-        )
-    ).upper() != 'USDT':
-
-        raise ValueError(
-            'NOT_USDT_QUOTED'
-        )
-
-    quantity_step = (
-
-        scan_positive_decimal(
-            selected['size_increment'],
-            'QUANTITY_STEP'
-        )
-
-        if selected.get('size_increment') is not None
-
-        else scan_precision_step(
-            selected['quantityPrecision'],
-            'QUANTITY_PRECISION'
-        )
-    )
-
-    price_step = (
-
-        scan_positive_decimal(
-            selected['tick_size'],
-            'PRICE_STEP'
-        )
-
-        if selected.get('tick_size') is not None
-
-        else scan_precision_step(
-            selected['pricePrecision'],
-            'PRICE_PRECISION'
-        )
-    )
-
-    minimum = scan_positive_decimal(
-        selected['minOrderSize'],
-        'MINIMUM_ORDER_SIZE'
-    )
-
-    contract_value = scan_positive_decimal(
-        selected.get('contractVal', 1),
-        'CONTRACT_VALUE'
+    specs = unit_8_contract_precision(
+        selected
     )
 
     return {
 
-        'quantity_step':
-            float(quantity_step),
+        "quantity_step": float(
+            specs["quantity_step"]
+        ),
 
-        'minimum_quantity':
-            float(minimum),
+        "minimum_quantity": float(
+            specs["minimum_quantity"]
+        ),
 
-        'price_step':
-            float(price_step),
+        "price_step": float(
+            specs["price_step"]
+        ),
 
-        'contract_multiplier':
-            1.0,
+        "contract_multiplier": 1.0,
 
-        'contract_value':
-            float(contract_value),
+        "contract_value": float(
+            specs["contract_value"]
+        ),
 
-        'specifications_symbol':
-            symbol,
+        "specifications_symbol": symbol,
 
-        'symbol_specifications_confirmed':
-            True
+        "symbol_specifications_confirmed": True,
+
     }
-
 
 # ============================================================
 # UNIVERSAL SYMBOL SPECIFICATION LOADER
