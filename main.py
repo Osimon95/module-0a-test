@@ -29391,6 +29391,37 @@ def scan_load_symbol_specifications(
             symbol
         )
 
+        print(
+
+            "UNIT 9 EXCHANGE PRECISION FIELDS =",
+
+            symbol,
+
+            {
+
+                key: selected.get(key)
+
+                for key in (
+
+                    "quantityPrecision",
+
+                    "pricePrecision",
+
+                    "size_increment",
+
+                    "tick_size",
+
+                    "minOrderSize",
+
+                    "contractVal"
+
+                )
+
+            },
+
+            flush=True
+
+        )
         precision.update(
             scan_normalize_contract(
                 symbol,
