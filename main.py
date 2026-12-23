@@ -6058,6 +6058,66 @@ def unit_8_public_get(path, params=None):
     return payload
 
 
+def unit_8_contract_precision(contract):
+
+    if str(
+        contract.get("quoteAsset", "USDT")
+    ).upper() != "USDT":
+
+        raise ValueError("NOT_USDT_QUOTED")
+
+    def step_value(increment, precision):
+
+        raw = contract.get(increment)
+
+        if raw is not None:
+
+            return unit_8_v6_decimal(
+                raw,
+                increment
+            )
+
+        index = Decimal(
+            str(contract[precision])
+        )
+
+        if (
+            not index.is_finite()
+            or index != index.to_integral_value()
+            or not -18 <= index <= 18
+        ):
+
+            raise ValueError(
+                "INVALID_" + precision
+            )
+
+        return Decimal("1").scaleb(
+            -int(index)
+        )
+
+    return {
+
+        "quantity_step": step_value(
+            "size_increment",
+            "quantityPrecision"
+        ),
+
+        "price_step": step_value(
+            "tick_size",
+            "pricePrecision"
+        ),
+
+        "minimum_quantity": unit_8_v6_decimal(
+            contract["minOrderSize"],
+            "MINIMUM_ORDER_SIZE"
+        ),
+
+        "contract_value": unit_8_v6_decimal(
+            contract.get("contractVal", 1),
+            "CONTRACT_VALUE"
+        ),
+
+    }
 def unit_8_verify_market_contract(market_symbol):
 
     result = {
