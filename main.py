@@ -6863,7 +6863,11 @@ def unit_8_entry_margin_decision(
 
                 decision = "ACCEPTED"
 
-                reason = "ENTRY_MARGIN_ACCEPTED"
+                reason = (
+                    "EXISTING_POSITION"
+                    if occupied
+                    else "ENTRY_MARGIN_ACCEPTED"
+                )
 
                 accepted = requested
 
