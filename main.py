@@ -7594,7 +7594,10 @@ def fresh_reconstruction_unit_8(
             )
         elif (
             precision.get("symbol_specifications_confirmed")
-            and precision.get("symbol") == market_symbol
+            and precision.get(
+                "specifications_symbol",
+                precision.get("symbol")
+            ) == market_symbol
         ):
 
             step = unit_8_v6_decimal(
