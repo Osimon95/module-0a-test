@@ -7557,32 +7557,41 @@ def fresh_reconstruction_unit_8(
 
         if contract:
 
-            step = Decimal("10") ** (
-                -int(contract["quantityPrecision"])
+            specs = unit_8_contract_precision(
+                contract
             )
 
-            price_step = Decimal("10") ** (
-                -int(contract["pricePrecision"])
-            )
+            step = specs["quantity_step"]
 
-            minimum = unit_8_v6_decimal(
-                contract["minOrderSize"], "MINIMUM"
-            )
+            minimum = specs["minimum_quantity"]
 
-            # WEEX V3 metadata expresses order size in
-            # base-asset units, not a second contract count.
+            price_step = specs["price_step"]
 
             precision.update({
+
                 "quantity_step": float(step),
+
                 "minimum_quantity": float(minimum),
+
                 "price_step": float(price_step),
+
                 "contract_multiplier": 1.0,
+
+                "contract_value": float(
+                    specs["contract_value"]
+                ),
+
                 "symbol_specifications_confirmed": True,
+
                 "symbol": market_symbol,
+
+                "specifications_symbol": market_symbol,
+
             })
 
-            output["contract_value"] = contract.get("contractVal")
-
+            output["contract_value"] = contract.get(
+                "contractVal"
+            )
         elif (
             precision.get("symbol_specifications_confirmed")
             and precision.get("symbol") == market_symbol
