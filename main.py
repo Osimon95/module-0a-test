@@ -6306,17 +6306,28 @@ def unit_8_symbol_switch(
 
             elif positions:
 
+                changed_queue = (
+                    queued_market,
+                    queued_demo
+                ) != requested
+
                 queued_market, queued_demo = requested
 
                 status = "SYMBOL_CHANGE_QUEUED"
 
-                unit_8_symbol_event(
-                    db,
-                    status,
-                    "WEEX symbol change queued: "
-                    + requested_market
-                    + ". Existing position management continues."
-                )
+                if changed_queue:
+
+                    unit_8_symbol_event(
+
+                        db,
+
+                        status,
+
+                        "WEEX symbol change queued: "
+                        + requested_market
+                        + ". Existing position management continues."
+
+                    )
 
             else:
 
