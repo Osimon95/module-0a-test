@@ -27094,12 +27094,8 @@ def unit15_poll_commands():
 
     try:
 
-        updates = unit15_telegram_api(
-
-            'getUpdates',
-
+        updates = unit15_get_updates(
             params
-
         ).get(
             'result',
             []
