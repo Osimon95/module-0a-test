@@ -10287,9 +10287,24 @@ def fresh_reconstruction_unit_12(
 
     if not 200 <= http < 300:
 
+        code = str(
+            result.get("weex_error_code")
+        )
+
+        reason = {
+
+            "-1058": "WEEX_API_TRADING_PAIR_UNSUPPORTED",
+
+            "-1160": "WEEX_DECIMAL_PRECISION_ERROR",
+
+        }.get(
+            code,
+            "WEEX_HTTP_" + str(http)
+        )
+
         return completed(
             "ORDER_REJECTED",
-            "WEEX_HTTP_" + str(http),
+            reason
         )
 
     if not isinstance(response, dict):
