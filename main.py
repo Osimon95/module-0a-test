@@ -10348,6 +10348,88 @@ def fresh_reconstruction_unit_12(
 
     base, path = unit_12_v5_route(config)
 
+        # SUBMISSION DIAGNOSTICS ONLY
+    if environment == "DEMO":
+
+        log("UNIT 12 ACTUAL SUBMISSION URL = " + base + path)
+
+        log(
+            "UNIT 12 ACTUAL ORDER PAYLOAD = "
+            + json.dumps(payload)
+        )
+
+        if not globals().get("_WEEX_DIRECTORY_DIAGNOSTIC_DONE"):
+
+            globals()["_WEEX_DIRECTORY_DIAGNOSTIC_DONE"] = True
+
+            for host in (
+                "https://api-contract.weex.com",
+                "https://api-sim.weex.com"
+            ):
+
+                try:
+                    request_diag = urllib.request.Request(
+                        host + "/capi/v3/market/apiTradingSymbols",
+                        method="GET",
+                        headers={
+                            "Accept": "application/json",
+                            "User-Agent": "WEEX-Diagnostic"
+                        }
+                    )
+
+                    with urllib.request.urlopen(
+                        request_diag,
+                        timeout=5
+                    ) as response_diag:
+
+                        directory = json.loads(
+                            response_diag.read().decode("utf-8")
+                        )
+
+                    if isinstance(directory, dict):
+                        directory = directory.get("data", directory)
+
+                    if isinstance(directory, dict):
+                        directory = directory.get("symbols", [])
+
+                    supported = {
+                        str(
+                            item.get("symbol", "")
+                            if isinstance(item, dict)
+                            else item
+                        ).upper()
+                        for item in directory
+                    }
+
+                    log(
+                        "UNIT 12 API DIRECTORY = "
+                        + host
+                    )
+
+                    for market_diag in (
+                        "FRAXUSDT",
+                        "HOMEUSDT",
+                        "XLMUSDT",
+                        "NEARUSDT",
+                        "BTCUSDT"
+                    ):
+                        demo_diag = market_diag[:-4] + "SUSDT"
+
+                        log(
+                            "UNIT 12 API SYMBOL CHECK = "
+                            + market_diag
+                            + " USDT_SUPPORTED = "
+                            + str(market_diag in supported)
+                            + " SUSDT_SUPPORTED = "
+                            + str(demo_diag in supported)
+                        )
+
+                except Exception as exc_diag:
+
+                    log(
+                        "UNIT 12 API DIRECTORY ERROR = "
+                        + host + " " + str(exc_diag)
+                    )
     client_id = payload["newClientOrderId"]
 
     result.update({
