@@ -8221,7 +8221,7 @@ def fresh_reconstruction_unit_8(
         short_leverage
     )
 
-        if direction == "LONG":
+    if direction == "LONG":
         minimum_required = minimum_long
         minimum_basis = "LONG_" + leverage_source
 
