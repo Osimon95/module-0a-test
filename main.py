@@ -9513,9 +9513,10 @@ def fresh_reconstruction_unit_11(
             reason="QUANTITY_DATA_PENDING",
         )
 
-    quantity_text = format(
-        quantity, "f"
-    )
+    quantity_text = format(quantity, "f")
+
+    if "." in quantity_text:
+        quantity_text = quantity_text.rstrip("0").rstrip(".")
 
     # ========================================================
     # LONG AND SHORT ORDER MAPPING
