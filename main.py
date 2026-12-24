@@ -6234,7 +6234,12 @@ def unit_8_credentials(config=None):
 # 8.3 SHARED SIGNED GET REQUEST
 # ============================================================
 
-def unit_8_v6_signed_get(path, params=None, config=None):
+def unit_8_v6_signed_get(
+    path,
+    params=None,
+    config=None,
+    base_url="https://api-contract.weex.com"
+):
 
     config = config or FRESH_RECONSTRUCTION_CONFIG
 
