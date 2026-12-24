@@ -6831,6 +6831,89 @@ def unit_8_inspect_demo_contract(demo_symbol, config=None):
 
         result["reason"] = str(exc)
 
+        cfg = config or FRESH_RECONSTRUCTION_CONFIG
+
+    def leverage_count(record):
+        fields = (
+            ("crossLeverage", "crossLeverage")
+            if record.get("marginType") == "CROSSED"
+            else (
+                "isolatedLongLeverage",
+                "isolatedShortLeverage"
+            )
+        )
+
+        count = 0
+
+        for field in fields:
+            try:
+                unit_8_v6_decimal(
+                    record.get(field), field
+                )
+                count += 1
+            except Exception:
+                pass
+
+        return count
+
+    original = result.get("configuration") or {}
+
+    if original:
+        result["read_base_url"] = (
+            "https://api-contract.weex.com"
+        )
+        result["read_symbol"] = demo_symbol
+
+    if (
+        cfg.get("execution_environment") == "DEMO"
+        and leverage_count(original) < 2
+    ):
+        market = (
+            cfg.get("exchange") or {}
+        ).get("market_symbol")
+
+        if market:
+            try:
+                data = unit_8_v6_signed_get(
+                    "/capi/v3/account/symbolConfig",
+                    {"symbol": market},
+                    cfg,
+                    base_url="https://api-sim.weex.com",
+                )
+
+                rows = (
+                    data if isinstance(data, list)
+                    else [data]
+                )
+
+                record = next(
+                    (
+                        r for r in rows
+                        if isinstance(r, dict)
+                        and str(
+                            r.get("symbol", "")
+                        ).upper() == market.upper()
+                    ),
+                    None,
+                )
+
+                if (
+                    record
+                    and leverage_count(record)
+                    > leverage_count(original)
+                ):
+                    result.update(
+                        authenticated_read=True,
+                        symbol_returned=True,
+                        configuration=record,
+                        status="READ_COMPLETE",
+                        reason="ACCOUNT_CONFIG_SYMBOL_MATCH",
+                        read_base_url="https://api-sim.weex.com",
+                        read_symbol=market,
+                    )
+
+            except Exception as exc:
+                result["simulation_config_error"] = str(exc)
     return result
 
 
