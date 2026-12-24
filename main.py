@@ -2304,6 +2304,197 @@ def fresh_reconstruction_unit_4():
         ),
     }
 
+        # DECIMAL DIAGNOSTICS - LOG ONLY
+    try:
+        def decimal_failed(checks):
+            return [
+                name for name, passed in checks.items()
+                if not passed
+            ]
+
+        precision_diag = config.get("market_precision", {})
+        precision_symbol = precision_diag.get(
+            "specifications_symbol",
+            precision_diag.get("symbol")
+        )
+
+        precision_confirmed = bool(
+            precision_diag.get("symbol_specifications_confirmed")
+            and precision_symbol == market_symbol
+        )
+
+        tick_diag = (
+            float(precision_diag["price_step"])
+            if precision_confirmed
+            and precision_diag.get("price_step")
+            else None
+        )
+
+        if tick_diag is not None and not (
+            math.isfinite(tick_diag) and tick_diag > 0
+        ):
+            tick_diag = None
+
+        log("UNIT 4 DECIMAL MARKET " + market_symbol + " = " + str({
+            "mark": live_mark,
+            "last_OHLC": (
+                latest["open"], latest["high"],
+                latest["low"], latest_close
+            ),
+            "previous_close": previous_close,
+            "ATR14": atr14,
+            "ATR_pct": atr_percent,
+            "tick": tick_diag,
+            "tick_pct": tick_diag / latest_close * 100 if tick_diag else None,
+            "ATR_ticks": atr14 / tick_diag if tick_diag else None,
+            "precision_confirmed": precision_confirmed,
+            "quantity_step": precision_diag.get("quantity_step") if precision_confirmed else None,
+            "minimum_quantity": precision_diag.get("minimum_quantity") if precision_confirmed else None,
+            "contract_value": precision_diag.get("contract_value") if precision_confirmed else None,
+            "flat_close_transitions_last20": sum(
+                x["close"] == y["close"]
+                for x, y in zip(closed[-21:-1], closed[-20:])
+            ),
+            "EMA_sep_pct": separation,
+            "moves_pct": moves,
+            "votes": votes,
+            "direction": direction,
+        }))
+
+        breakout_checks = {}
+        structure_checks = {}
+
+        for side_diag, breakout_distance_diag in (
+            ("LONG", long_breakout_distance),
+            ("SHORT", short_breakout_distance)
+        ):
+
+            fast_breakout_ok = (
+                not b["require_fast_momentum"]
+                or unit_4_v5_same_direction(
+                    momentum_at(b["fast_momentum_minutes"]),
+                    side_diag
+                )
+            )
+
+            slow_breakout_ok = (
+                not b["require_slow_momentum"]
+                or unit_4_v5_same_direction(
+                    momentum_at(b["slow_momentum_minutes"]),
+                    side_diag
+                )
+            )
+
+            breakout_checks[side_diag] = decimal_failed({
+                "ATR_POSITIVE": atr14 > 0,
+                "ENABLED": b["enabled"],
+                "DIRECTION": direction == side_diag,
+                "VOTES": votes_sufficient(side_diag, b["direction_votes_required"]),
+                "FAST_MOMENTUM": fast_breakout_ok,
+                "SLOW_MOMENTUM": slow_breakout_ok,
+                "MIN_ATR_PCT": atr_percent >= breakout_atr_min,
+                "CONFIRMATION_DISTANCE": breakout_distance_diag > confirmation,
+                "MAX_EXTENSION": breakout_distance_diag <= breakout_max_extension,
+            })
+
+            signed_diag = atr_ratio(
+                latest_close - ema19
+                if side_diag == "LONG"
+                else ema19 - latest_close
+            )
+
+            pullback_diag = (
+                abs(signed_diag) <= structure_pullback
+            )
+
+            continuation_diag = (
+                s["allow_continuation_entry"]
+                and 0 <= signed_diag <= structure_max_extension
+            )
+
+            structure_checks[side_diag] = decimal_failed({
+                "ATR_POSITIVE": atr14 > 0,
+                "ENABLED": s["enabled"],
+                "EMA_SIDE": structure_side == side_diag,
+                "DIRECTION": direction == side_diag,
+                "VOTES": votes_sufficient(side_diag, s["direction_votes_required"]),
+                "FAST_MOMENTUM": not s["require_fast_momentum"] or unit_4_v5_same_direction(fast_structure_move, side_diag),
+                "SLOW_MOMENTUM": not s["require_slow_momentum"] or unit_4_v5_same_direction(slow_structure_move, side_diag),
+                "MIN_EMA_SEP_PCT": separation >= structure_min_separation,
+                "MAX_EXTENSION": abs(signed_diag) <= structure_max_extension,
+                "PULLBACK_OR_CONTINUATION": pullback_diag or continuation_diag,
+            })
+
+        log("UNIT 4 DECIMAL BREAKOUT " + market_symbol + " = " + str({
+            "support": support,
+            "resistance": resistance,
+            "distance_ATR": (
+                long_breakout_distance,
+                short_breakout_distance
+            ),
+            "confirm_ATR": confirmation,
+            "max_ATR": breakout_max_extension,
+            "develop_proximity_ATR": proximity,
+            "ATR_pct_min": breakout_atr_min,
+            "confirmed": (
+                breakout_confirmed_long,
+                breakout_confirmed_short
+            ),
+            "developing": (
+                breakout_developing_long,
+                breakout_developing_short
+            ),
+            "failed_confirmation_checks": breakout_checks,
+        }))
+
+        log("UNIT 4 DECIMAL STRUCTURE " + market_symbol + " = " + str({
+            "EMA_side": structure_side,
+            "EMA_sep_pct": separation,
+            "min_EMA_sep_pct": structure_min_separation,
+            "signed_LONG_distance_ATR": atr_ratio(latest_close - ema19),
+            "pullback_ATR": structure_pullback,
+            "max_extension_ATR": structure_max_extension,
+            "momentum_pct": (
+                fast_structure_move,
+                slow_structure_move
+            ),
+            "developing": (
+                structure_developing_long,
+                structure_developing_short
+            ),
+            "failed_checks": structure_checks,
+        }))
+
+        log("UNIT 4 DECIMAL SCALP " + market_symbol + " = " + str({
+            "EMA_compression_ATR": (
+                compression_atr,
+                p["ema_compression_atr_max"]
+            ),
+            "range_ATR": (
+                scalp_range_atr,
+                p["range_atr_max"]
+            ),
+            "momentum15_ATR": (
+                momentum15_atr,
+                p["momentum_atr_max"]
+            ),
+            "higher_mode_developing": higher_mode_developing,
+            "sideways": sideways_candidate,
+            "failed_sideways_checks": decimal_failed({
+                "ATR_POSITIVE": atr14 > 0,
+                "ENABLED": p["enabled"],
+                "EMA_COMPRESSION": compression_atr <= p["ema_compression_atr_max"],
+                "RANGE": scalp_range_atr <= p["range_atr_max"],
+                "MOMENTUM15": momentum15_atr <= p["momentum_atr_max"],
+                "HIGHER_MODES_CLEAR": not higher_mode_developing,
+            }),
+        }))
+
+    except Exception as decimal_diag_error:
+        log(
+            "UNIT 4 DECIMAL DIAGNOSTIC ONLY ERROR = "
+            + str(decimal_diag_error)
+        )
     # --------------------------------------------------------
     # COMPACT RENDER REPORT
     # --------------------------------------------------------
