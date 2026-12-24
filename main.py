@@ -8221,16 +8221,44 @@ def fresh_reconstruction_unit_8(
         short_leverage
     )
 
-    minimum_required = (
+        if direction == "LONG":
+        minimum_required = minimum_long
+        minimum_basis = "LONG_" + leverage_source
 
-        max(minimum_long, minimum_short)
+    elif direction == "SHORT":
+        minimum_required = minimum_short
+        minimum_basis = "SHORT_" + leverage_source
 
-        if minimum_long is not None
+    else:
+        minimum_required = (
+            max(minimum_long, minimum_short)
+            if minimum_long is not None
+            and minimum_short is not None
+            else None
+        )
 
-        and minimum_short is not None
+        minimum_basis = "BOTH_DIRECTIONS_PREVIEW"
 
-        else None
-
+    log(
+        "UNIT 8 MINIMUM MARGIN BASIS = " + str({
+            "basis": minimum_basis,
+            "quantity_step": f(step),
+            "minimum_lot": f(minimum),
+            "long_leverage": f(long_leverage),
+            "short_leverage": f(short_leverage),
+            "minimum_long": f(minimum_long),
+            "minimum_short": f(minimum_short),
+            "minimum_required": f(minimum_required),
+            "exchange_config_host": inspection.get(
+                "read_base_url"
+            ),
+            "exchange_config_symbol": inspection.get(
+                "read_symbol"
+            ),
+            "simulation_config_error": inspection.get(
+                "simulation_config_error"
+            ),
+        })
     )
 
     key = unit_8_credentials(config)[0] or ""
