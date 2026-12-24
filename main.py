@@ -3698,6 +3698,89 @@ def fresh_reconstruction_unit_5(
             key, value
         )
 
+        # DECIMAL DIAGNOSTICS - LOG ONLY
+    try:
+        def decimal_failed(checks):
+            return [
+                name for name, passed in checks.items()
+                if not passed
+            ]
+
+        log("UNIT 5 DECIMAL BREAKOUT " + symbol + " = " + str({
+            "side": breakout_side,
+            "direction_evidence": direction_evidence,
+            "votes": (long_votes, short_votes),
+            "developing_side": developing_breakout_direction,
+            "qualified": breakout_qualified,
+            "failed_checks": decimal_failed({
+                "ENABLED": breakout_enabled,
+                "CONFIRMED_SIDE": breakout_side != "NONE",
+                "DIRECTION_MATCH": breakout_side == direction_evidence,
+                "VOTES": breakout_votes_ok,
+            }),
+        }))
+
+        log("UNIT 5 DECIMAL STRUCTURE " + symbol + " = " + str({
+            "side": structure_side,
+            "direction_evidence": direction_evidence,
+            "extension_ATR": (
+                extension_atr,
+                max_structure_extension
+            ),
+            "qualified": structure_qualified,
+            "failed_checks": decimal_failed({
+                "ENABLED": structure_enabled,
+                "VALID_SIDE": structure_side in ("LONG", "SHORT"),
+                "DIRECTION_MATCH": structure_side == direction_evidence,
+                "UNIT4_STRUCTURE_EVIDENCE": structure_developing_same_side,
+                "VOTES": structure_votes_ok,
+                "MAX_EXTENSION": structure_extension_ok,
+            }),
+        }))
+
+        log("UNIT 5 DECIMAL SCALP " + symbol + " = " + str({
+            "EMA_sep_pct_actual_min": (
+                separation,
+                scalp_ema_min
+            ),
+            "move5_pct_actual_min": (
+                scalp_move,
+                scalp_move_min
+            ),
+            "direction_1m_5m_15m": (
+                directions[1],
+                directions[5],
+                directions[15]
+            ),
+            "preliminary_side": scalp_direction_candidate,
+            "original_signal": original_scalp_signal,
+            "price_first_signal": price_first_scalp_signal,
+            "failed_original_checks": decimal_failed({
+                "EMA_MOMENTUM_SIDE": scalp_direction in ("LONG", "SHORT"),
+                "EMA_SEPARATION_PCT": separation >= scalp_ema_min,
+                "MOVE5_PCT": scalp_move >= scalp_move_min,
+            }),
+            "failed_price_first_checks": decimal_failed({
+                "MOVE5_SIDE": directions[5] in ("LONG", "SHORT"),
+                "MOVE5_PCT": scalp_move >= scalp_move_min,
+                "MOVE1_MOVE5_AGREEMENT": directions[1] == directions[5],
+            }),
+            "enabled": scalp_enabled,
+            "preliminary": scalp_preliminary,
+            "sideways_required": scalp_require_sideways,
+            "sideways_pass": scalp_sideways_ok,
+            "higher_mode_developing": higher_mode_developing,
+            "candidate": (
+                candidate_mode,
+                candidate_stage
+            ),
+        }))
+
+    except Exception as decimal_diag_error:
+        log(
+            "UNIT 5 DECIMAL DIAGNOSTIC ONLY ERROR = "
+            + str(decimal_diag_error)
+        )
     # --------------------------------------------------------
     # 5.10 COMPACT RENDER REPORT
     # --------------------------------------------------------
