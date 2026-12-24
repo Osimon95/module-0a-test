@@ -6277,7 +6277,7 @@ def unit_8_v6_signed_get(
     ).decode()
 
     request = urllib.request.Request(
-        "https://api-contract.weex.com" + target,
+        base_url.rstrip("/") + target,
         method="GET",
         headers={
             "ACCESS-KEY": key,
