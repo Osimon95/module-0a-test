@@ -15031,13 +15031,10 @@ def unit_14_atr_references(
 
     thresholds = unit_14_atr_thresholds()
 
-    h1 = thresholds['h1']
-
-    h2 = thresholds['h2']
-
-    r1 = thresholds['r1']
-
-    r2 = thresholds['r2']
+        'h1_reached': adverse_atr + D("1e-10") >= h1,
+        'h2_reached': adverse_atr + D("1e-10") >= h2,
+        'r1_reached': recovery_atr - D("1e-10") <= r1,
+        'r2_reached': recovery_atr - D("1e-10") <= r2,
 
     if atr <= 0:
 
