@@ -19278,6 +19278,11 @@ def unit_14_cycle_atr(
     )
 
     print(
+        'UNIT 14 MARK PRICE =',
+        format(references['mark'], 'f'),
+        flush=True
+    )
+    print(
         'UNIT 14 ADVERSE ATR INDEX =',
         references['adverse_atr'],
         flush=True
