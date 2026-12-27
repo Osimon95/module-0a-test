@@ -22239,6 +22239,13 @@ def fresh_reconstruction_unit_14(
     unit_14_set_context(config)
 
     print(
+        'UNIT 14 BREAK EVEN =',
+        'ENABLED' if unit_2_enabled(
+            'BREAK_EVEN_ENABLED', True
+        ) else 'DISABLED',
+        flush=True
+    )
+    print(
         "UNIT 14 HEDGE STAGE RENDER INPUT =",
         os.getenv("HEDGE_STAGE_MODES"),
         flush=True
