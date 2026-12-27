@@ -19949,6 +19949,87 @@ def unit_14_stage_dispatch(
     r1_active = unit_14_stage_activated(cycle_id, "R1")
     r2_active = unit_14_stage_activated(cycle_id, "R2")
 
+    # PERSIST ACTUAL SAMPLED CROSSINGS
+    try:
+        peak_index = (
+            references["entry"] - references["peak"]
+            if original == "LONG"
+            else references["peak"] - references["entry"]
+        ) / references["atr"]
+
+        history = unit_14_state_get(
+            cycle_id,
+            "ATR_CROSSING_OBSERVATIONS_V1",
+            {}
+        ) or {}
+
+        stage_states = {
+            "H1": (h1_active, h1_done),
+            "H2": (h2_active, h2_done),
+            "R1": (r1_active, r1_done),
+            "R2": (r2_active, r2_done),
+        }
+
+        changed = False
+
+        for stage, (active, done) in stage_states.items():
+            key = stage.lower()
+
+            reached = bool(
+                references[key + "_reached"]
+            )
+
+            if reached:
+                history[stage] = {
+                    "time_ms": int(time.time() * 1000),
+                    "mark": str(references["mark"]),
+                    "atr": str(references["atr"]),
+                    "threshold": str(
+                        references[key + "_threshold"]
+                    ),
+                    "index": str(
+                        references["adverse_atr"]
+                        if stage in ("H1", "H2")
+                        else references["recovery_atr"]
+                    ),
+                    "enabled": enabled(stage),
+                    "activated": active,
+                    "completed": done,
+                    "tp1_completed": tp1_completed,
+                }
+
+                changed = True
+
+            print(
+                "UNIT 14 CROSSING", stage,
+                "CURRENT =", reached,
+                "ENABLED =", enabled(stage),
+                "ACTIVATED =", active,
+                "COMPLETED =", done,
+                "LAST_OBSERVED =", history.get(stage),
+                flush=True,
+            )
+
+        if changed:
+            unit_14_state_set(
+                cycle_id,
+                "ATR_CROSSING_OBSERVATIONS_V1",
+                history
+            )
+
+        print(
+            "UNIT 14 PEAK INDEX AT CURRENT ATR =",
+            peak_index,
+            "TP1 COMPLETED =", tp1_completed,
+            flush=True,
+        )
+
+    except Exception as exc:
+        print(
+            "UNIT 14 CROSSING LOG ERROR =",
+            str(exc),
+            flush=True,
+        )
     # RESTART AFTER DIRECT R1
 
     if (
