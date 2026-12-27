@@ -20351,6 +20351,25 @@ def unit_14_stage_dispatch(
 
         status = backup_result["status"]
 
+    print(
+        "UNIT 14 BACKUP STATUS =",
+        backup_result.get("status", "NOT_EVALUATED")
+        if final_r2 else "WAITING_R2_COMPLETION",
+        "R2 COMPLETED =", final_r2,
+        "NEXT BACKUP =", backup_result.get(
+            "backup_next_stage"
+        ),
+        "TRIGGER REACHED =", backup_result.get(
+            "backup_trigger_reached"
+        ),
+        "ATTEMPTED =", backup_result.get(
+            "backup_execution_attempted", False
+        ),
+        "FILLED =", backup_result.get(
+            "backups_filled"
+        ),
+        flush=True,
+    )
     # FINAL ACCOUNTING
 
     result = {
