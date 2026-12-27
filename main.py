@@ -21310,6 +21310,37 @@ def unit_14_post_tp_management(
         'TP3-C'
     )
 
+    be_enabled = unit_2_enabled(
+        'BREAK_EVEN_ENABLED', True
+    )
+
+    if be_active and not be_enabled:
+
+        previous = unit_14_stage_reconcile_order(
+            cycle_id, 'BE-C'
+        )
+
+        if previous.get('pending'):
+
+            unit_14_refresh_action(
+                cycle_id, 'BE-C', symbol
+            )
+
+            result['status'] = (
+                'BREAK_EVEN_DISABLED_RECONCILING'
+            )
+
+            return result
+
+        unit_14_profit_state_set(
+            cycle_id,
+            'CLOSE_ACTIVATED',
+            False,
+            action='BE-C'
+        )
+
+        be_active = False
+
     action = None
 
     if be_active:
