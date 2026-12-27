@@ -15016,107 +15016,64 @@ def unit_14_atr_references(
     mark,
     atr
 ):
-
     D = Decimal
-
     side = str(original_side).upper()
-
     entry = D(str(original_entry))
-
     peak = D(str(adverse_peak))
-
     mark = D(str(mark))
-
     atr = D(str(atr))
 
-thresholds = unit_14_atr_thresholds()
+    thresholds = unit_14_atr_thresholds()
+    h1 = thresholds['h1']
+    h2 = thresholds['h2']
+    r1 = thresholds['r1']
+    r2 = thresholds['r2']
 
-    'h1_reached': adverse_atr + D("1e-10") >= h1,
-    'h2_reached': adverse_atr + D("1e-10") >= h2,
-    'r1_reached': recovery_atr - D("1e-10") <= r1,
-    'r2_reached': recovery_atr - D("1e-10") <= r2,
+    tolerance = D("1e-10")
 
     if atr <= 0:
-
-        raise ValueError(
-            'Dynamic ATR must be positive'
-        )
+        raise ValueError('Dynamic ATR must be positive')
 
     if side == 'LONG':
-
         adverse_atr = (entry - mark) / atr
-
         recovery_atr = (peak - mark) / atr
-
         h1_price = entry - h1 * atr
-
         h2_price = entry - h2 * atr
-
         r1_price = peak - r1 * atr
-
         r2_price = peak - r2 * atr
 
     elif side == 'SHORT':
-
         adverse_atr = (mark - entry) / atr
-
         recovery_atr = (mark - peak) / atr
-
         h1_price = entry + h1 * atr
-
         h2_price = entry + h2 * atr
-
         r1_price = peak + r1 * atr
-
         r2_price = peak + r2 * atr
 
     else:
-
-        raise ValueError(
-            'Invalid original position side'
-        )
+        raise ValueError('Invalid original position side')
 
     return {
-
         'side': side,
-
         'entry': entry,
-
         'peak': peak,
-
         'mark': mark,
-
         'atr': atr,
-
         'adverse_atr': adverse_atr,
-
         'recovery_atr': recovery_atr,
-
         'h1_price': h1_price,
-
         'h2_price': h2_price,
-
         'r1_price': r1_price,
-
         'r2_price': r2_price,
-
-        'h1_reached': adverse_atr >= h1,
-
-        'h2_reached': adverse_atr >= h2,
-
-        'r1_reached': recovery_atr <= r1,
-
-        'r2_reached': recovery_atr <= r2,
-
+        'h1_reached': adverse_atr + tolerance >= h1,
+        'h2_reached': adverse_atr + tolerance >= h2,
+        'r1_reached': recovery_atr - tolerance <= r1,
+        'r2_reached': recovery_atr - tolerance <= r2,
         'h1_threshold': h1,
-
         'h2_threshold': h2,
-
         'r1_threshold': r1,
-
         'r2_threshold': r2
     }
-
 
 def unit_14_update_adverse_peak(
     original_side,
