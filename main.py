@@ -21394,6 +21394,10 @@ def unit_14_post_tp_management(
 
             action = 'TP3-C'
 
+    elif handover['tp1_completed'] and not be_enabled:
+
+        result['status'] = 'BREAK_EVEN_DISABLED'
+
     elif handover['tp1_completed']:
 
         protection = unit_14_atr_breakeven(
