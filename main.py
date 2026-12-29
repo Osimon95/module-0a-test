@@ -8738,7 +8738,6 @@ def unit_9_candidate_tp_roi(
         strategy = config["strategy"]
 
         slip = Decimal("0.04")
-        )
 
         taker = D(
             strategy.get(
