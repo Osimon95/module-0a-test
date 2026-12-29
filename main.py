@@ -26864,7 +26864,7 @@ def unit15_format_report(
         'Exchange order-history estimates; '
         'not independent virtual-lot cycle totals.',
 
-        'Fees/funding and net trading P&L: Unverified',
+        *unit15_income_cost_lines(start, end),
 
     ]
 
