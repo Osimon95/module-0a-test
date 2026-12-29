@@ -8621,7 +8621,127 @@ def unit_9_v4_entry_margin(unit_7_result=None):
     return unit_9_v4_decimal(raw, "ENTRY_MARGIN"), source
 
 
-def fresh_reconstruction_unit_9(config, unit_8_result):
+def unit_9_candidate_tp_roi(
+    config, upstream, sizing, candidate, accepted_tp1
+):
+    from decimal import ROUND_UP, ROUND_DOWN
+
+    if not unit_2_enabled(
+        "CANDIDATE_TP_ROI_QUALIFICATION", False
+    ):
+        return {
+            "eligible": True,
+            "status": "DISABLED",
+            "reason": "NONE"
+        }
+
+    if candidate is None or accepted_tp1 is None:
+        return {
+            "eligible": False,
+            "status": "PENDING",
+            "reason": "CANDIDATE_TP_ROI_AWAITING_SCAN"
+        }
+
+    D = unit_9_v4_decimal
+
+    try:
+        mode = upstream["active_mode"]
+        side = upstream["direction"]
+
+        if (
+            candidate.get("market_symbol") != upstream.get("market_symbol")
+            or candidate.get("active_mode") != mode
+            or candidate.get("direction") != side
+            or side not in ("LONG", "SHORT")
+        ):
+            raise ValueError("CANDIDATE_MISMATCH")
+
+        if not upstream.get("exchange_leverage_verified"):
+            raise ValueError("EXCHANGE_LEVERAGE_PENDING")
+
+        leverage = D(sizing["leverage_target"], "LEVERAGE")
+        price = D(sizing["live_mark_price"], "MARK_PRICE")
+        tick = D(upstream["price_step"], "PRICE_STEP")
+        floor = D(accepted_tp1, "TP1_ROI")
+        sign = Decimal(1 if side == "LONG" else -1)
+
+        strategy = config["strategy"]
+
+        fee = max(
+            D(candidate["estimated_round_trip_fee_pct"], "ROUND_TRIP_FEE", True),
+            2 * D(strategy.get(
+                "estimated_taker_fee_percent",
+                strategy.get("futures_taker_fee_percent", "0.08")
+            ), "TAKER_FEE", True)
+        )
+
+        if mode in ("STRUCTURE", "BREAKOUT"):
+            target = D(candidate["target_price"], "PROJECTED_TARGET")
+
+        elif mode == "SCALP":
+            close = D(candidate["latest_close"], "LATEST_CLOSE")
+            move = D(candidate["estimated_move_pct"], "PROJECTED_MOVE", True)
+            target = close * (1 + sign * move / 100)
+            cap = price * (1 + sign * move / 100)
+            target = min(target, cap) if side == "LONG" else max(target, cap)
+            target = D(target, "PROJECTED_TARGET")
+
+        else:
+            raise ValueError("UNKNOWN_CANDIDATE_MODE")
+
+        projected = max(
+            Decimal(0),
+            sign * (target - price) / price * 100
+        )
+
+        net_roi = (projected - fee) * leverage
+
+        raw_tp1 = price * (
+            1 + sign * (floor / leverage + fee) / 100
+        )
+
+        tp1_price = (
+            raw_tp1 / tick
+        ).to_integral_value(
+            rounding=ROUND_UP if side == "LONG" else ROUND_DOWN
+        ) * tick
+
+        required = abs(tp1_price - price) / price * 100
+
+        passed = (
+            tp1_price > 0
+            and sign * (target - tp1_price) >= 0
+        )
+
+        return {
+            "eligible": passed,
+            "status": "PASS" if passed else "FAIL",
+            "reason": "NONE" if passed else "INSUFFICIENT_PROJECTED_TP1_ROI",
+            "mode": mode,
+            "direction": side,
+            "leverage": format(leverage, "f"),
+            "mark_price": format(price, "f"),
+            "projected_target": format(target, "f"),
+            "required_tp1_price": format(tp1_price, "f"),
+            "projected_move_pct": format(projected, ".6f"),
+            "round_trip_fee_pct": format(fee, ".6f"),
+            "projected_net_roi_pct": format(net_roi, ".6f"),
+            "accepted_tp1_roi_pct": format(floor, "f"),
+            "required_move_pct": format(required, ".6f")
+        }
+
+    except (ValueError, ArithmeticError, TypeError, KeyError) as exc:
+        return {
+            "eligible": False,
+            "status": "PENDING",
+            "reason": "CANDIDATE_PROFIT_DATA_PENDING",
+            "detail": str(exc)
+        }
+
+
+def fresh_reconstruction_unit_9(
+    config, unit_8_result, profit_candidate=None, accepted_tp1=None
+):
     upstream = unit_8_result
     exchange = config.get("exchange", {})
     environment = upstream.get(
