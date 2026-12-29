@@ -8803,16 +8803,8 @@ def unit_9_candidate_tp_roi(
         else:
             raise ValueError("UNKNOWN_CANDIDATE_MODE")
 
-        hours = D(
-            os.getenv("CANDIDATE_COST_HORIZON_HOURS", "24"),
-            "COST_HORIZON"
-        )
-
-        reserve = D(
-            os.getenv("CANDIDATE_EXTRA_ROUND_TRIPS", "0"),
-            "EXTRA_ROUND_TRIPS", True
-        ) * trade_cost
-
+        hours = Decimal("24")
+        reserve = Decimal("0")
         funding = unit_9_funding_projection(
             config, symbol, side, hours
         )
