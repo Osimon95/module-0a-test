@@ -8857,7 +8857,23 @@ def fresh_reconstruction_unit_9(
     if margin is None or plan_margin != margin:
         return finish("IDLE", "ACCEPTED_MARGIN_HANDOVER_PENDING")
 
-    # No requalification, resizing, leverage mutation or new order.
+    profit_check = unit_9_candidate_tp_roi(
+        config, upstream, sizing, profit_candidate, accepted_tp1
+    )
+
+    result["candidate_profit_qualification"] = profit_check
+
+    print(
+        "UNIT 9 CANDIDATE PROFIT QUALIFICATION =",
+        profit_check,
+        flush=True
+    )
+
+    if not profit_check["eligible"]:
+        result["signal_qualified"] = False
+        return finish("IDLE", profit_check["reason"])
+
+    # No resizing, leverage mutation or new order.
     execution_candidate = {
         "active_mode": mode,
         "direction": direction,
