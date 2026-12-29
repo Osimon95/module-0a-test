@@ -5042,6 +5042,12 @@ def fresh_reconstruction_unit_6(
 
         "target_price":
             target_price,
+
+        "support20":
+            support,
+
+        "resistance20":
+            resistance,
     }
 
     # ========================================================
