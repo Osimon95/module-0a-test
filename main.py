@@ -8627,6 +8627,70 @@ def unit_9_v4_entry_margin(unit_7_result=None):
     return unit_9_v4_decimal(raw, "ENTRY_MARGIN"), source
 
 
+def unit_9_funding_projection(
+    config, symbol, side, hours
+):
+    import json
+    import time
+    import urllib.parse
+    import urllib.request
+
+    base, _ = unit_12_v5_route(config)
+
+    url = (
+        base + "/capi/v3/market/premiumIndex?"
+        + urllib.parse.urlencode({"symbol": symbol})
+    )
+
+    with urllib.request.urlopen(
+        url, timeout=4
+    ) as response:
+        data = json.loads(response.read())
+
+    if isinstance(data, dict):
+        data = data.get("data", data)
+
+    rows = data if isinstance(data, list) else [data]
+
+    row = next(
+        item for item in rows
+        if isinstance(item, dict)
+        and item.get("symbol") == symbol
+    )
+
+    rate = Decimal(str(row["forecastFundingRate"]))
+    next_ms = int(row["nextFundingTime"])
+    interval_ms = int(row["collectCycle"]) * 60000
+
+    now_ms = int(time.time() * 1000)
+    end_ms = now_ms + int(hours * 3600000)
+
+    if (
+        not rate.is_finite()
+        or interval_ms <= 0
+        or next_ms < now_ms
+    ):
+        raise ValueError("FUNDING_DATA_INVALID")
+
+    count = (
+        0 if next_ms > end_ms
+        else 1 + (end_ms - next_ms) // interval_ms
+    )
+
+    paying_rate = max(
+        Decimal(0),
+        rate if side == "LONG" else -rate
+    )
+
+    return {
+        "forecast_rate_pct": rate * 100,
+        "next_funding_ms": next_ms,
+        "settlements": count,
+        "estimated_cost_pct": paying_rate * count * 100,
+        "source": base
+    }
+
+
 def unit_9_candidate_tp_roi(
     config, upstream, sizing, candidate, accepted_tp1
 ):
@@ -8651,72 +8715,134 @@ def unit_9_candidate_tp_roi(
     D = unit_9_v4_decimal
 
     try:
-        mode = upstream["active_mode"]
         side = upstream["direction"]
+        mode = upstream["active_mode"]
+        symbol = upstream["market_symbol"]
 
         if (
-            candidate.get("market_symbol") != upstream.get("market_symbol")
-            or candidate.get("active_mode") != mode
+            side not in ("LONG", "SHORT")
             or candidate.get("direction") != side
-            or side not in ("LONG", "SHORT")
+            or candidate.get("active_mode") != mode
+            or candidate.get("market_symbol") != symbol
         ):
             raise ValueError("CANDIDATE_MISMATCH")
 
         if not upstream.get("exchange_leverage_verified"):
             raise ValueError("EXCHANGE_LEVERAGE_PENDING")
 
-        leverage = D(sizing["leverage_target"], "LEVERAGE")
         price = D(sizing["live_mark_price"], "MARK_PRICE")
+        leverage = D(sizing["leverage_target"], "LEVERAGE")
         tick = D(upstream["price_step"], "PRICE_STEP")
         floor = D(accepted_tp1, "TP1_ROI")
         sign = Decimal(1 if side == "LONG" else -1)
 
         strategy = config["strategy"]
 
-        fee = max(
-            D(candidate["estimated_round_trip_fee_pct"], "ROUND_TRIP_FEE", True),
-            2 * D(strategy.get(
+        slip = D(
+            os.getenv("CANDIDATE_SLIPPAGE_PERCENT", "0.04"),
+            "SLIPPAGE", True
+        )
+
+        taker = D(
+            strategy.get(
                 "estimated_taker_fee_percent",
                 strategy.get("futures_taker_fee_percent", "0.08")
-            ), "TAKER_FEE", True)
+            ),
+            "TAKER_FEE", True
+        )
+
+        trade_cost = max(
+            D(
+                candidate["estimated_round_trip_fee_pct"],
+                "FEE", True
+            ),
+            2 * taker + slip
         )
 
         if mode in ("STRUCTURE", "BREAKOUT"):
-            target = D(candidate["target_price"], "PROJECTED_TARGET")
+
+            target = D(candidate["target_price"], "TARGET")
 
         elif mode == "SCALP":
+
+            support = D(candidate["support20"], "SUPPORT")
+            resistance = D(candidate["resistance20"], "RESISTANCE")
+            width = resistance - support
+
+            if width <= 2 * tick:
+                return {
+                    "eligible": False,
+                    "status": "FAIL",
+                    "reason": "SIDEWAYS_RANGE_TOO_NARROW"
+                }
+
+            location = (price - support) / width
+            edge = Decimal("0.25")
+
+            if not (
+                0 <= location <= edge if side == "LONG"
+                else 1 - edge <= location <= 1
+            ):
+                return {
+                    "eligible": False,
+                    "status": "FAIL",
+                    "reason": "SIDEWAYS_ENTRY_OUTSIDE_EDGE",
+                    "range_location": str(location)
+                }
+
             close = D(candidate["latest_close"], "LATEST_CLOSE")
-            move = D(candidate["estimated_move_pct"], "PROJECTED_MOVE", True)
+            move = D(candidate["estimated_move_pct"], "MOVE", True)
+
             target = close * (1 + sign * move / 100)
             cap = price * (1 + sign * move / 100)
-            target = min(target, cap) if side == "LONG" else max(target, cap)
-            target = D(target, "PROJECTED_TARGET")
+
+            target = (
+                min(target, cap, resistance - tick)
+                if side == "LONG"
+                else max(target, cap, support + tick)
+            )
 
         else:
             raise ValueError("UNKNOWN_CANDIDATE_MODE")
+
+        hours = D(
+            os.getenv("CANDIDATE_COST_HORIZON_HOURS", "24"),
+            "COST_HORIZON"
+        )
+
+        reserve = D(
+            os.getenv("CANDIDATE_EXTRA_ROUND_TRIPS", "0"),
+            "EXTRA_ROUND_TRIPS", True
+        ) * trade_cost
+
+        funding = unit_9_funding_projection(
+            config, symbol, side, hours
+        )
+
+        total_cost = (
+            trade_cost
+            + reserve
+            + funding["estimated_cost_pct"]
+        )
 
         projected = max(
             Decimal(0),
             sign * (target - price) / price * 100
         )
 
-        net_roi = (projected - fee) * leverage
+        net = (projected - total_cost) * leverage
 
-        raw_tp1 = price * (
-            1 + sign * (floor / leverage + fee) / 100
+        raw = price * (
+            1 + sign * (floor / leverage + total_cost) / 100
         )
 
-        tp1_price = (
-            raw_tp1 / tick
-        ).to_integral_value(
+        tp1 = (raw / tick).to_integral_value(
             rounding=ROUND_UP if side == "LONG" else ROUND_DOWN
         ) * tick
 
-        required = abs(tp1_price - price) / price * 100
-
         passed = (
-            tp1_price > 0
-            and sign * (target - tp1_price) >= 0
+            tp1 > 0
+            and sign * (target - tp1) >= 0
         )
 
         return {
@@ -8725,25 +8851,29 @@ def unit_9_candidate_tp_roi(
             "reason": "NONE" if passed else "INSUFFICIENT_PROJECTED_TP1_ROI",
             "mode": mode,
             "direction": side,
-            "leverage": format(leverage, "f"),
-            "mark_price": format(price, "f"),
-            "projected_target": format(target, "f"),
-            "required_tp1_price": format(tp1_price, "f"),
-            "projected_move_pct": format(projected, ".6f"),
-            "round_trip_fee_pct": format(fee, ".6f"),
-            "projected_net_roi_pct": format(net_roi, ".6f"),
-            "accepted_tp1_roi_pct": format(floor, "f"),
-            "required_move_pct": format(required, ".6f")
+            "leverage": str(leverage),
+            "mark_price": str(price),
+            "projected_target": str(target),
+            "required_tp1_price": str(tp1),
+            "projected_move_pct": str(projected),
+            "round_trip_cost_pct": str(trade_cost),
+            "hedge_reserve_pct": str(reserve),
+            "funding_estimated_pct": str(funding["estimated_cost_pct"]),
+            "funding_rate_pct": str(funding["forecast_rate_pct"]),
+            "funding_settlements": funding["settlements"],
+            "next_funding_ms": funding["next_funding_ms"],
+            "funding_source": funding["source"],
+            "projected_net_roi_pct": str(net),
+            "accepted_tp1_roi_pct": str(floor)
         }
 
-    except (ValueError, ArithmeticError, TypeError, KeyError) as exc:
+    except Exception as exc:
         return {
             "eligible": False,
             "status": "PENDING",
             "reason": "CANDIDATE_PROFIT_DATA_PENDING",
             "detail": str(exc)
         }
-
 
 def fresh_reconstruction_unit_9(
     config, unit_8_result, profit_candidate=None, accepted_tp1=None
