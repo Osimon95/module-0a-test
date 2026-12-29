@@ -32152,7 +32152,9 @@ def scan_refresh_entry_pipeline(
 
     entry = fresh_reconstruction_unit_9(
         config,
-        account
+        account,
+        profit_candidate=execution,
+        accepted_tp1=tp_decision.get("accepted_tp1")
     )
 
     globals()[
