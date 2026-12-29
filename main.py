@@ -8738,9 +8738,7 @@ def unit_9_candidate_tp_roi(
 
         strategy = config["strategy"]
 
-        slip = D(
-            os.getenv("CANDIDATE_SLIPPAGE_PERCENT", "0.04"),
-            "SLIPPAGE", True
+        slip = Decimal("0.04")
         )
 
         taker = D(
