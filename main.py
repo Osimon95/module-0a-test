@@ -26657,6 +26657,127 @@ def unit15_fmt(value, signed=False):
 # TELEGRAM PERFORMANCE REPORT FORMAT
 # ============================================================
 
+def unit15_income_cost_lines(start, end):
+
+    try:
+        config = FRESH_RECONSTRUCTION_CONFIG
+
+        body = {
+            "startTime": int(start.timestamp() * 1000),
+            "endTime": int(end.timestamp() * 1000),
+            "limit": 100
+        }
+
+        seen = set()
+        cursors = set()
+        totals = {}
+
+        for _ in range(100):
+
+            http, data = unit_12_v5_request(
+                "POST",
+                "/capi/v3/account/income",
+                body,
+                config=config
+            )
+
+            if http != 200 or not isinstance(data, dict):
+                raise ValueError("INCOME_HTTP_" + str(http))
+
+            data = data.get("data", data)
+
+            if not isinstance(data.get("items"), list):
+                raise ValueError("INCOME_RESPONSE_UNAVAILABLE")
+
+            for row in data["items"]:
+
+                bill = str(row["billId"])
+
+                if bill in seen:
+                    continue
+
+                seen.add(bill)
+
+                key = (
+                    str(row["asset"]),
+                    str(row["incomeType"])
+                )
+
+                item = totals.setdefault(
+                    key, [Decimal(0), Decimal(0), 0, 0]
+                )
+
+                income = Decimal(str(row["income"]))
+
+                if not income.is_finite():
+                    raise ValueError("INVALID_INCOME")
+
+                item[0] += income
+
+                if row.get("fillFee") is not None:
+
+                    fee = Decimal(str(row["fillFee"]))
+
+                    if not fee.is_finite():
+                        raise ValueError("INVALID_FILL_FEE")
+
+                    item[1] += fee
+                    item[3] += 1
+
+                item[2] += 1
+
+            if data.get("hasNextPage") is False:
+                break
+
+            cursor = data["nextKey"]
+
+            key = (
+                int(cursor["nextKeyId"]),
+                int(cursor["nextKeyTime"])
+            )
+
+            if key in cursors:
+                raise ValueError("REPEATED_INCOME_CURSOR")
+
+            cursors.add(key)
+
+            body.update(
+                nextKeyId=key[0],
+                nextKeyTime=key[1]
+            )
+
+        else:
+            raise ValueError("INCOME_PAGINATION_INCOMPLETE")
+
+        lines = ["", "ACTUAL ACCOUNT BILL COST AUDIT"]
+
+        for (asset, kind), values in sorted(totals.items()):
+
+            income, fee, count, fee_count = values
+
+            lines.append(
+                f"{kind} {asset}: income={income:+f}; "
+                f"fillFee(raw)={fee:+f}; records={count}; "
+                f"fee fields={fee_count}"
+            )
+
+        if not totals:
+            lines.append("No account bills returned in window.")
+
+        lines.append(
+            "Net cycle P&L remains unverified; "
+            "bill amounts not attributed to individual virtual positions."
+        )
+
+        return lines
+
+    except Exception as exc:
+
+        return [
+            "Account bill cost audit unavailable: " + str(exc),
+            "Fees/funding and net trading P&L: Unverified"
+        ]
+        
 def unit15_format_report(
     hours,
     notification,
