@@ -13102,6 +13102,244 @@ def unit_13_position_profit(
 # INDEPENDENT TP1 AND TP2 STAGE EXECUTION
 # ============================================================
 
+def unit_13_tp_trailing_state(
+    symbol, side, cycle, stage, state=None, scope=None
+):
+    key = (
+        scope or unit_13_scope(),
+        symbol, side, cycle, stage
+    )
+
+    with closing(unit_13_db()) as db, db:
+
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS unit13_tp_trailing_v1 (
+                environment TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                side TEXT NOT NULL,
+                cycle_id TEXT NOT NULL,
+                stage TEXT NOT NULL,
+                state_json TEXT NOT NULL,
+                PRIMARY KEY(
+                    environment,symbol,side,cycle_id,stage
+                )
+            )
+        """)
+
+        if state is not None:
+            db.execute("""
+                INSERT INTO unit13_tp_trailing_v1
+                VALUES (?,?,?,?,?,?)
+                ON CONFLICT(
+                    environment,symbol,side,cycle_id,stage
+                )
+                DO UPDATE SET state_json=excluded.state_json
+            """, key + (json.dumps(state),))
+
+        row = db.execute("""
+            SELECT state_json FROM unit13_tp_trailing_v1
+            WHERE environment=? AND symbol=? AND side=?
+            AND cycle_id=? AND stage=?
+        """, key).fetchone()
+
+    return json.loads(row['state_json']) if row else {}
+
+
+def unit_13_tp_trailing_net_roi(
+    entry, mark, leverage, fee, side
+):
+    D = unit_13_v4_D
+
+    sign = D(1) if side == 'LONG' else D(-1)
+
+    return (
+        sign * (D(mark) - D(entry)) / D(entry) * 100
+        - 2 * D(fee)
+    ) * D(leverage)
+
+
+def unit_13_tp_trailing_update(
+    details, stage, mark, committed=False
+):
+    D = unit_13_v4_D
+
+    symbol = details['symbol']
+    side = details['side']
+    cycle = details['cycle_id']
+
+    entry = D(details['entry'])
+    leverage = D(details['leverage'])
+    fee = D(details['fee'])
+    tick = D(details['price_step'])
+
+    floor = D(
+        details['tp1_floor']
+        if stage == 'TP1'
+        else details['tp2_floor']
+    )
+
+    target = (
+        details['t1']
+        if stage == 'TP1'
+        else details['t2']
+    )
+
+    current = unit_13_tp_trailing_net_roi(
+        entry, mark, leverage, fee, side
+    )
+
+    previous = unit_13_tp_trailing_state(
+        symbol, side, cycle, stage
+    )
+
+    basis = [
+        str(v.normalize())
+        for v in (entry, leverage, fee)
+    ]
+
+    state = dict(previous)
+
+    if not state.get('triggered') and not committed:
+
+        if state.get('basis') != basis:
+            state = {}
+
+        try:
+            atr = D(
+                FRESH_RECONSTRUCTION_ANALYSIS_SNAPSHOT['atr14']
+            )
+
+            if atr <= 0:
+                raise ValueError('ATR_UNAVAILABLE')
+
+            source = 'DYNAMIC_ATR'
+
+        except (
+            KeyError, NameError, ValueError,
+            ArithmeticError, TypeError
+        ):
+            atr = entry * D(details['trail_ref']) / 100
+            source = 'EXISTING_TRAILING_REFERENCE'
+
+        factor = (
+            D('0.75')
+            if stage == 'TP1'
+            else D('1')
+        )
+
+        distance = (
+            max(tick, atr * factor)
+            / entry * leverage * 100
+        )
+
+        was_armed = bool(state.get('armed'))
+
+        if was_armed and D(state['best_roi']) < floor:
+            state = {}
+            was_armed = False
+
+        if was_armed or unit_13_target_reached(
+            side, mark, target
+        ):
+
+            best = max(
+                current,
+                D(state.get('best_roi', current))
+            )
+
+            stop = max(
+                floor,
+                best - distance,
+                D(state.get('stop_roi', floor))
+            )
+
+            triggered = (
+                was_armed
+                and current <= stop
+                and current < best
+            )
+
+            state.update(
+                armed=True,
+                best_roi=str(best),
+                stop_roi=str(stop),
+                triggered=triggered
+            )
+
+            if triggered:
+                state['trigger_roi'] = str(current)
+
+        else:
+            state.update(
+                armed=False,
+                triggered=False
+            )
+
+        state.update(
+            activation_floor=str(floor),
+            trail_distance_roi=str(distance),
+            atr_source=source,
+            basis=basis
+        )
+
+    elif not state.get('triggered'):
+
+        state.update(
+            triggered=True,
+            legacy_commit=True,
+            activation_floor=str(floor),
+            basis=basis
+        )
+
+    state['current_net_roi'] = str(current)
+
+    unit_13_tp_trailing_state(
+        symbol, side, cycle, stage, state
+    )
+
+    print(
+        'UNIT 13',
+        symbol,
+        side,
+        cycle,
+        stage,
+        'NET ROI TRAILING =',
+        state,
+        flush=True
+    )
+
+    return state
+
+
+def unit_13_tp_trailing_notification(
+    record, scope=None
+):
+    try:
+        state = unit_13_tp_trailing_state(
+            record['symbol'],
+            record['position_side'],
+            record['cycle_id'],
+            record['stage'],
+            scope=scope
+        )
+
+        if not state.get('armed') or 'stop_roi' not in state:
+            return ''
+
+        return (
+            '\nActivation net ROI: '
+            + state['activation_floor'] + '%'
+            + '\nHighest observed net ROI: '
+            + state['best_roi'] + '%'
+            + '\nTrailing floor: '
+            + state['stop_roi'] + '%'
+            + '\nROI at trigger: '
+            + state.get('trigger_roi', 'unverified')
+            + '% (estimated, excludes funding)'
+        )
+
+    except Exception:
+        return ''
 def unit_13_execute_stage(
     details,
     stage,
