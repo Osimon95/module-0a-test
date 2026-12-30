@@ -14256,6 +14256,11 @@ def unit_13_manage_position(
 
     reason = 'DYNAMIC_TP_TARGET_NOT_REACHED'
 
+    if any(
+        stage.get('trailing', {}).get('armed')
+        for stage in stages
+    ):
+        reason = 'DYNAMIC_TP1_TP2_TRAILING_MONITORING'
     if executions:
 
         status = (
