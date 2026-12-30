@@ -13408,25 +13408,58 @@ def unit_13_execute_stage(
 
         return outcome
 
-    activated = unit_13_activate_stage(
-        symbol,
-        side,
-        cycle,
-        stage,
-
-        reached
-        or confirmed > 0
-        or pending > 0
+    old_activation = unit_13_activate_stage(
+        symbol, side, cycle, stage, False
     )
+
+    prior_order = any(
+        row.get('stage') == stage
+        for row in reconciliation.get('orders', [])
+    )
+
+    committed = (
+        confirmed > 0
+        or pending > 0
+        or (old_activation and prior_order)
+    )
+
+    trailing = unit_13_tp_trailing_update(
+        details, stage, mark, committed
+    )
+
+    outcome['trailing'] = trailing
+
+    activated = bool(trailing.get('triggered'))
 
     outcome['execution_activated'] = activated
 
     if not activated:
 
-        outcome['status'] = 'TARGET_NOT_REACHED'
+        outcome['status'] = (
+            'TP_TRAILING_MONITORING'
+            if trailing.get('armed')
+            else 'TARGET_NOT_REACHED'
+        )
 
         return outcome
 
+    unit_13_activate_stage(
+        symbol, side, cycle, stage, True
+    )
+
+    if (
+        stage == 'TP2'
+        and not committed
+        and details['q1'] > 0
+        and not unit_13_stage_completed(
+            details['q1'],
+            reconciliation['filled']['TP1']
+        )
+    ):
+
+        outcome['status'] = 'WAITING_TP1_CONFIRMATION'
+
+        return outcome
     shared = details.get('scan_capacity')
 
     capacity = (
