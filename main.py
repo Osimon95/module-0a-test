@@ -32869,6 +32869,9 @@ def scan_queue_unit13_notifications(unit13):
             f'Order ID: {order_id}'
         )
 
+        message += unit_13_tp_trailing_notification(
+            record, scan_scope()
+        )
         try:
 
             unit15_queue_notification(
