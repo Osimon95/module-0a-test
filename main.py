@@ -29516,6 +29516,9 @@ def unit15_process_unit13_result(
 
         )
 
+        message += unit_13_tp_trailing_notification(
+            row, scope
+        )
         count += int(
 
             unit15_queue_scoped_notification(
