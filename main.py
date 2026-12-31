@@ -35543,6 +35543,282 @@ def scan_manual_position_control():
 # ALL UNITS AND CONTROLLERS NOW DEFINED
 # ============================================================
 
+# ============================================================
+# UNIT 13/14 - CONFIRMED HEDGE OPENING RECONCILIATION
+# ============================================================
+
+_unit13_inherit_original = unit_13_register_inherited
+
+
+def unit_13_reconcile_hedge_openings(position, identity, history):
+    D = unit_13_v4_D
+    symbol = position['symbol']
+    side = unit_13_side(position)
+    parent = identity['cycle_id']
+    env = unit_13_scope()
+    actual = unit_13_size(position)
+    vid = unit_13_virtual_id(parent, symbol, side, 'E0')
+
+    lots = unit_13_virtual_lots(parent, symbol, side)
+    e0 = next((x for x in lots if x['entry_stage'] == 'E0'), None)
+    if not e0:
+        return
+
+    other = D(0)
+    for lot in lots:
+        rec = unit_13_reconcile_cycle(
+            symbol, side, lot['ledger_cycle_id'], history
+        )
+        if rec.get('history_error') or any(
+            rec['unresolved_quantity'].values()
+        ):
+            return
+
+        adj = unit_13_virtual_adjustments(lot['virtual_id'])
+
+        if lot['entry_stage'] == 'E0':
+            e0_rec, e0_adj = rec, adj
+            old_remaining = unit_13_adjusted_remaining(lot, rec, adj)
+        else:
+            other += unit_13_adjusted_remaining(lot, rec, adj)
+
+    if old_remaining + other == actual:
+        return
+
+    # Identify the associated conversion cycle.
+
+    unit_14_set_context(unit_13_config())
+    owners = []
+
+    for cycle in unit_14_active_cycles(symbol):
+        cid = cycle['cycle_id']
+
+        known = unit_14_state_get(
+            cid, 'ASSOCIATED_POSITION_CYCLES', [cid]
+        )
+
+        if parent in known and cycle['original_side'] != side:
+            owners.append(cid)
+
+    if len(owners) != 1:
+        print(
+            'UNIT 13 HEDGE RECONCILIATION = OWNER_NOT_UNIQUE',
+            symbol, side, parent, flush=True
+        )
+        return
+
+    cid = owners[0]
+
+    orders = {
+        str(h['orderId']): h
+        for h in history
+        if h.get('orderId')
+    }
+
+    fills = {}
+    bound = False
+
+    # Recover confirmed H1/H2 opening transactions.
+
+    for row in unit_14_confirmed_transaction_records(symbol):
+
+        if (
+            row['cycle_id'] != cid
+            or row['action'] not in ('H1-H', 'H2-H')
+            or row['position_side'] != side
+            or row.get('is_close')
+        ):
+            continue
+
+        oid = str(row['exchange_order_id'])
+        qty = D(row['confirmed_filled'])
+
+        context = unit_14_state_get(
+            cid,
+            'ORDER_CONTEXT_' + row['client_id'],
+            {}
+        ) or {}
+
+        h = orders.get(oid, {})
+
+        if (
+            context.get('parent_cycle_id') not in (None, parent)
+            or (
+                h.get('positionId')
+                and identity.get('position_id')
+                and str(h['positionId']) != identity['position_id']
+            )
+        ):
+            print(
+                'UNIT 13 HEDGE RECONCILIATION = POSITION_MISMATCH',
+                oid, flush=True
+            )
+            return
+
+        bound = bound or context.get('parent_cycle_id') == parent
+
+        bound = bound or bool(
+            h.get('positionId')
+            and identity.get('position_id')
+            and str(h['positionId']) == identity['position_id']
+        )
+
+        price = unit_14_fill_price(row)
+
+        if D(h.get('executedQty') or h.get('filledQty') or 0) == qty:
+            price = D(h.get('avgPrice') or price or 0)
+
+        if qty <= 0 or price <= 0:
+            print(
+                'UNIT 13 HEDGE RECONCILIATION = FILL_DATA_MISSING',
+                oid, flush=True
+            )
+            return
+
+        if oid in fills and fills[oid] != (qty, price):
+            return
+
+        fills[oid] = (qty, price)
+
+    if not fills:
+        return
+
+    if not bound:
+        print(
+            'UNIT 13 HEDGE RECONCILIATION = ORDER_PARENT_UNVERIFIED',
+            symbol, side, parent, flush=True
+        )
+        return
+
+    # Preserve previously confirmed closing transactions.
+
+    opening = sum(
+        (q for q, p in fills.values()),
+        D(0)
+    )
+
+    remaining = (
+        opening
+        - sum(e0_rec['filled'].values(), D(0))
+        - sum(
+            (
+                q for a, q in e0_adj.items()
+                if a != 'RECOVERY_OPEN'
+            ),
+            D(0)
+        )
+        + e0_adj.get('RECOVERY_OPEN', D(0))
+    )
+
+    if remaining < 0 or remaining + other != actual:
+        print(
+            'UNIT 13 HEDGE RECONCILIATION = QUANTITY_MISMATCH',
+            'EXPECTED =', remaining + other,
+            'EXCHANGE =', actual,
+            flush=True
+        )
+        return
+
+    # Restore confirmed openings atomically.
+    # Preserve all TP and independent backup records.
+
+    with closing(unit_13_db()) as db, db:
+
+        db.execute('BEGIN IMMEDIATE')
+
+        old = db.execute("""
+            SELECT * FROM unit13_virtual_openings
+            WHERE environment=?
+            AND virtual_id=?
+            AND superseded=0
+        """, (env, vid)).fetchall()
+
+        for r in old:
+            if (
+                r['source'] != 'EXCHANGE_SNAPSHOT'
+                and r['order_key'] not in fills
+            ):
+                return
+
+        for oid, (qty, price) in fills.items():
+
+            r = db.execute("""
+                SELECT * FROM unit13_virtual_openings
+                WHERE environment=?
+                AND symbol=?
+                AND order_key=?
+            """, (env, symbol, oid)).fetchone()
+
+            if r and (
+                r['virtual_id'] != vid
+                or D(r['confirmed_quantity']) > qty
+            ):
+                return
+
+        for oid, (qty, price) in fills.items():
+
+            db.execute("""
+                INSERT OR REPLACE INTO
+                unit13_virtual_openings
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,0)
+            """, (
+                env,
+                symbol,
+                oid,
+                parent,
+                side,
+                'E0',
+                vid,
+                oid,
+                unit_13_amount(qty),
+                unit_13_amount(qty * price),
+                'CONFIRMED_ORDER_FILL'
+            ))
+
+        db.execute("""
+            UPDATE unit13_virtual_openings
+            SET superseded=1
+            WHERE environment=?
+            AND virtual_id=?
+            AND source='EXCHANGE_SNAPSHOT'
+        """, (env, vid))
+
+    print(
+        'UNIT 13 HEDGE RECONCILIATION = RESTORED',
+        'SYMBOL =', symbol,
+        'SIDE =', side,
+        'CONFIRMED OPENING =', opening,
+        'VIRTUAL REMAINING =', remaining + other,
+        'EXCHANGE QUANTITY =', actual,
+        'UNATTRIBUTED =', actual - remaining - other,
+        flush=True
+    )
+
+
+def unit_13_register_inherited(position, identity, history):
+
+    result = _unit13_inherit_original(
+        position, identity, history
+    )
+
+    try:
+        unit_13_reconcile_hedge_openings(
+            position, identity, history
+        )
+
+    except Exception as exc:
+        print(
+            'UNIT 13 HEDGE RECONCILIATION ERROR =',
+            str(exc),
+            flush=True
+        )
+
+    return result
+
+
+# ============================================================
+# END UNIT 13/14 RECONCILIATION CORRECTION
+# ============================================================
 scan_forever()
 
 
