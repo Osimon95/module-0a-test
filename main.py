@@ -33518,6 +33518,37 @@ def scan_validation_v3():
 # CONTINUOUS SCAN SUPERVISOR
 # ============================================================
 
+# ============================================================
+# UNIT 14 - RETAIN COMPLETED R2 CYCLE FOR B1-B5
+# ============================================================
+
+if '_unit14_restart_before_r2_fix' not in globals():
+    _unit14_restart_before_r2_fix = unit_14_restart_hedge_sequence
+
+
+def unit_14_restart_hedge_sequence(cycle, config, mark, atr):
+
+    cycle_id = cycle['cycle_id']
+
+    if unit_14_stage_completed(cycle_id, 'R2'):
+
+        print(
+            'UNIT 14 HEDGE RESTART = DISABLED_AFTER_R2',
+            'CYCLE =', cycle_id,
+            'NEXT = B1_B5_MONITORING',
+            flush=True
+        )
+
+        return None
+
+    return _unit14_restart_before_r2_fix(
+        cycle, config, mark, atr
+    )
+
+
+# ============================================================
+# END UNIT 14 R2 SEQUENCE CORRECTION
+# ============================================================
 def scan_forever():
 
     global SCAN_INTERVAL_SECONDS
