@@ -35850,6 +35850,629 @@ def unit_13_register_inherited(position, identity, history):
 # ============================================================
 # END UNIT 13/14 RECONCILIATION CORRECTION
 # ============================================================
+
+# ============================================================
+# UNIT 8/13/14 - INDEPENDENT TP1, TP2 AND TP3
+# ============================================================
+
+if '_tp_old_stage' not in globals():
+    _tp_old_publish = scan_publish_tp_values
+    _tp_old_restore = scan_previous_tp_values
+    _tp_old_stage = unit_13_execute_stage
+    _tp_old_profit = unit_14_post_tp_management
+
+
+def scan_parse_tp_roi(raw):
+
+    values = {}
+
+    for item in str(raw).split(','):
+        key, value = item.strip().split(':', 1)
+        key = key.strip().upper()
+
+        if key not in ('TP1', 'TP2', 'TP3') or key in values:
+            raise ValueError('INVALID_TP_KEY')
+
+        values[key] = scan_positive_decimal(value.strip(), key)
+
+    if not {'TP1', 'TP2'} <= values.keys():
+        raise ValueError('TP1_AND_TP2_REQUIRED')
+
+    values.setdefault('TP3', values['TP2'])
+
+    return values
+
+
+def scan_previous_tp_values(config):
+
+    values = _tp_old_restore(config)
+
+    if values:
+        saved = scan_configuration_read('TP_NET_ROI') or {}
+        accepted = saved.get('accepted') or {}
+
+        values['TP3'] = scan_decimal(
+            accepted.get('TP3', values['TP2'])
+        )
+
+    return values
+
+
+def scan_publish_tp_values(config, accepted):
+
+    result = _tp_old_publish(config, accepted)
+
+    if accepted:
+        value = scan_decimal(
+            accepted.get('TP3', accepted['TP2'])
+        )
+
+        config['strategy']['tp3_net_roi_floor_percent'] = float(value)
+
+        print(
+            'UNIT 8 ACCEPTED TP3 NET ROI =',
+            value,
+            flush=True
+        )
+
+    return result
+
+
+def independent_tp_price(entry, leverage, side, step, floor, fee):
+
+    D = unit_13_v4_D
+
+    entry, leverage, step, floor, fee = map(
+        D, (entry, leverage, step, floor, fee)
+    )
+
+    sign = D(1) if side == 'LONG' else D(-1)
+
+    raw = entry * (
+        1 + sign * (floor + 2 * fee * leverage) / leverage / 100
+    )
+
+    rounding = ROUND_UP if sign > 0 else ROUND_DOWN
+
+    return (
+        (raw / step).to_integral_value(rounding=rounding) * step
+    )
+
+
+def unit_13_v4_targets(
+    entry, leverage, side, price_step,
+    tp1_floor, tp2_floor, taker_fee
+):
+
+    return tuple(
+        independent_tp_price(
+            entry, leverage, side, price_step, f, taker_fee
+        )
+        for f in (tp1_floor, tp2_floor)
+    )
+
+
+def scan_validate_tp_targets(requested, minimums):
+
+    targets = {}
+
+    for side, lev in (
+        ('LONG', minimums['long_leverage']),
+        ('SHORT', minimums['short_leverage'])
+    ):
+
+        targets[side] = {}
+
+        for stage in ('TP1', 'TP2', 'TP3'):
+
+            floor = scan_decimal(
+                requested.get(stage, requested['TP2'])
+            )
+
+            if floor < minimums['minimum_tp1']:
+                raise ValueError(
+                    stage + '_BELOW_EXECUTABLE_MINIMUM'
+                )
+
+            price = independent_tp_price(
+                minimums['price'],
+                lev,
+                side,
+                minimums['price_step'],
+                floor,
+                minimums['fee']
+            )
+
+            if not (
+                price > minimums['price']
+                if side == 'LONG'
+                else 0 < price < minimums['price']
+            ):
+                raise ValueError(
+                    stage + '_INVALID_TARGET_PRICE'
+                )
+
+            targets[side][stage] = str(price)
+
+    return targets
+
+
+# ============================================================
+# INDEPENDENT PERSISTENT NET ROI TRAILING
+# ============================================================
+
+def independent_tp_trail(
+    symbol, side, cycle, stage,
+    entry, mark, lev, fee, floor, distance
+):
+
+    D = unit_13_v4_D
+
+    entry, mark, lev, fee, floor, distance = map(
+        D, (entry, mark, lev, fee, floor, distance)
+    )
+
+    sign = D(1) if side == 'LONG' else D(-1)
+
+    roi = (
+        sign * (mark - entry) / entry * lev * 100
+        - 2 * fee * lev
+    )
+
+    key = (
+        'INDEPENDENT_NET_ROI_'
+        + symbol + '_' + side + '_' + stage
+    )
+
+    basis = [
+        str(x.normalize())
+        for x in (entry, lev, fee, floor)
+    ]
+
+    old = unit_14_profit_state_get(
+        cycle, key, {}, action='TP3-C'
+    )
+
+    state = dict(old) if old.get('basis') == basis else {}
+
+    if distance <= 0:
+        raise ValueError('DYNAMIC_ATR_NOT_AVAILABLE')
+
+    armed = bool(state.get('armed')) or roi >= floor
+    triggered = bool(state.get('triggered'))
+
+    state.update(
+        basis=basis,
+        armed=armed,
+        triggered=triggered,
+        activation_floor=str(floor),
+        current_net_roi=str(roi),
+        trail_distance_roi=str(distance),
+        atr_source='DYNAMIC_ATR'
+    )
+
+    if armed:
+
+        best = max(
+            D(state.get('best_roi', roi)),
+            roi
+        )
+
+        stop = max(
+            floor,
+            best - distance,
+            D(state.get('stop_roi', floor))
+        )
+
+        state.update(
+            best_roi=str(best),
+            stop_roi=str(stop)
+        )
+
+        if not triggered and roi < stop and roi < best:
+
+            state.update(
+                triggered=True,
+                trigger_roi=str(roi)
+            )
+
+    unit_14_profit_state_set(
+        cycle, key, state, action='TP3-C'
+    )
+
+    print(
+        'UNIT', 13 if stage == 'TP2' else 14,
+        symbol, side, cycle,
+        stage, 'NET ROI TRAILING =',
+        state,
+        flush=True
+    )
+
+    return state
+
+
+# ============================================================
+# UNIT 13 - TP2 INDEPENDENT OF TP1
+# ============================================================
+
+def unit_13_execute_stage(details, stage, mark, reconciliation):
+
+    D = unit_13_v4_D
+
+    d = details
+
+    symbol = d['symbol']
+    side = d['side']
+    cycle = d['cycle_id']
+
+    unit_14_set_context(unit_13_config())
+
+    for action in ('BE-C', 'TP3-C'):
+
+        pending14 = unit_14_stage_reconcile_order(
+            cycle, action
+        )
+
+        if (
+            pending14.get('pending')
+            or unit_14_profit_activated(cycle, action)
+        ):
+
+            return dict(
+                stage=stage,
+                status='PROFIT_CLOSE_IN_PROGRESS',
+                attempted=False,
+                exchange_write=False,
+                execution=None
+            )
+
+    # Preserve existing TP1 trailing mechanism.
+
+    if stage != 'TP2':
+
+        return _tp_old_stage(
+            details, stage, mark, reconciliation
+        )
+
+    planned = D(d['q2'])
+
+    confirmed = D(
+        reconciliation['filled'][stage]
+    )
+
+    pending = D(
+        reconciliation['unresolved_quantity'][stage]
+    )
+
+    outcome = dict(
+        stage=stage,
+        symbol=symbol,
+        position_side=side,
+        cycle_id=cycle,
+        planned_quantity=str(planned),
+        confirmed_quantity=str(confirmed),
+        unresolved_quantity=str(pending),
+        attempted=False,
+        exchange_write=False,
+        execution=None,
+        completed=confirmed >= planned,
+        status='MONITORING'
+    )
+
+    if planned <= 0 or confirmed >= planned:
+
+        outcome['status'] = (
+            'STAGE_COMPLETED'
+            if planned > 0
+            else 'STAGE_NOT_ALLOCATED'
+        )
+
+        return outcome
+
+    atr = D(unit_14_current_atr())
+
+    distance = (
+        atr / D(d['entry'])
+        * D(d['leverage']) * 100
+    )
+
+    trail = independent_tp_trail(
+        symbol,
+        side,
+        cycle,
+        stage,
+        d['entry'],
+        mark,
+        d['leverage'],
+        d['fee'],
+        d['tp2_floor'],
+        distance
+    )
+
+    outcome['net_roi_trailing'] = trail
+
+    if not (
+        trail['triggered']
+        or confirmed > 0
+        or pending > 0
+    ):
+        return outcome
+
+    activated = unit_13_activate_stage(
+        symbol, side, cycle, stage, True
+    )
+
+    shared = d.get('scan_capacity')
+
+    capacity = (
+        shared['remaining']
+        if shared is not None
+        else unit_13_active_size(side, cycle)
+    )
+
+    lot_capacity = d.get(
+        'lot_capacity', capacity
+    )
+
+    qty = unit_13_stage_executable_quantity(
+        planned,
+        confirmed,
+        pending,
+        min(capacity, lot_capacity),
+        d['step']
+    )
+
+    outcome.update(
+        execution_activated=activated,
+        executable_quantity=str(qty)
+    )
+
+    if (
+        qty <= 0
+        or qty < d['minimum']
+        or reconciliation.get('history_error')
+    ):
+        return outcome
+
+    execution = unit_13_execute_tp(
+        symbol, side, cycle, stage, qty
+    )
+
+    filled = D(execution['filled_quantity'])
+
+    used = (
+        filled
+        if unit_13_terminal_status(execution['status'])
+        else max(filled, qty)
+    )
+
+    if shared is not None:
+
+        shared['remaining'] = max(
+            D(0), shared['remaining'] - used
+        )
+
+    d['lot_capacity'] = max(
+        D(0), lot_capacity - used
+    )
+
+    execution.update(net_roi_trailing=trail)
+
+    outcome.update(
+        confirmed_quantity=str(confirmed + filled),
+        completed=confirmed + filled >= planned,
+        attempted=True,
+        exchange_write=execution['exchange_write'],
+        status=execution['status'],
+        execution=execution
+    )
+
+    return outcome
+
+
+# ============================================================
+# UNIT 14 - TP3 INDEPENDENT OF TP1 AND TP2
+# ============================================================
+
+def unit_14_post_tp_management(config, cycle_id, position, tp, mark):
+
+    D = unit_13_v4_D
+
+    symbol = position['symbol']
+    side = position['side']
+
+    strategy = config['strategy']
+
+    precision = unit_14_contract_details(config)
+
+    safe_tp = dict(tp, tp3_armed=False)
+
+    rec = unit_13_reconcile_cycle(
+        symbol, side, cycle_id, []
+    )
+
+    if (
+        any(rec['unresolved_quantity'].values())
+        or rec.get('history_error')
+    ):
+
+        return dict(
+            cycle_id=cycle_id,
+            status='TP_CLOSE_RECONCILING',
+            tp3_armed=False,
+            execution_events=[],
+            exchange_write=False
+        )
+
+    if not tp.get('close_addressable', True):
+
+        return dict(
+            cycle_id=cycle_id,
+            status='POSITION_CLOSE_UNAVAILABLE',
+            tp3_armed=False,
+            execution_events=[],
+            exchange_write=False
+        )
+
+    if unit_14_profit_activated(cycle_id, 'BE-C'):
+
+        return _tp_old_profit(
+            config, cycle_id, position, safe_tp, mark
+        )
+
+    planned = D(
+        tp.get('tp3_planned_quantity', 0)
+    )
+
+    prior = unit_14_stage_reconcile_order(
+        cycle_id, 'TP3-C'
+    )
+
+    if prior.get('pending'):
+
+        prior = unit_14_refresh_action(
+            cycle_id, 'TP3-C', symbol
+        )
+
+    filled = D(prior['confirmed_filled'])
+
+    remaining = min(
+        D(
+            position.get(
+                '_unit14_virtual_remaining',
+                position['size']
+            )
+        ),
+        max(D(0), planned - filled)
+    )
+
+    remaining = unit_14_v3_floor(
+        remaining, precision['step']
+    )
+
+    if remaining < precision['minimum'] or remaining <= 0:
+
+        if prior.get('pending'):
+
+            return dict(
+                cycle_id=cycle_id,
+                status='TP3_CLOSE_RECONCILING',
+                tp3_armed=False,
+                execution_events=[],
+                exchange_write=False
+            )
+
+        unit_14_profit_state_set(
+            cycle_id,
+            'CLOSE_ACTIVATED',
+            False,
+            action='TP3-C'
+        )
+
+        return _tp_old_profit(
+            config, cycle_id, position, safe_tp, mark
+        )
+
+    entry = D(
+        tp.get('position_entry_price')
+        or unit_13_position_entry(position)
+    )
+
+    lev = D(position['leverage'])
+
+    fee = D(
+        strategy.get(
+            'estimated_taker_fee_percent',
+            strategy.get(
+                'futures_taker_fee_percent', '0.08'
+            )
+        )
+    )
+
+    floor = D(
+        strategy.get(
+            'tp3_net_roi_floor_percent',
+            strategy.get(
+                'tp2_net_roi_floor_percent', 40
+            )
+        )
+    )
+
+    atr = D(unit_14_current_atr())
+
+    pct = min(
+        D(tp.get('tp3_trailing_max_percent', '0.40')),
+        max(
+            D(tp.get('tp3_trailing_min_percent', '0.10')),
+            D(tp.get('tp3_trailing_reference_percent', '0.20')),
+            atr / D(mark) * 100
+        )
+    )
+
+    trail = independent_tp_trail(
+        symbol,
+        side,
+        cycle_id,
+        'TP3',
+        entry,
+        mark,
+        lev,
+        fee,
+        floor,
+        pct * D(mark) / entry * lev
+    )
+
+    print(
+        'UNIT 14 TP3 INDEPENDENT QUANTITY =',
+        remaining,
+        flush=True
+    )
+
+    if (
+        trail['triggered']
+        or prior.get('pending')
+        or unit_14_profit_activated(cycle_id, 'TP3-C')
+    ):
+
+        if not prior.get('pending'):
+
+            unit_14_update_stage_target(
+                cycle_id,
+                'TP3-C',
+                filled + remaining
+            )
+
+        unit_14_profit_activate(
+            cycle_id, 'TP3-C'
+        )
+
+        capped = dict(
+            position,
+            _unit14_virtual_remaining=unit_14_amount(remaining)
+        )
+
+        result = _tp_old_profit(
+            config, cycle_id, capped, safe_tp, mark
+        )
+
+    else:
+
+        result = _tp_old_profit(
+            config, cycle_id, position, safe_tp, mark
+        )
+
+    result.update(
+        tp3_armed=trail['armed'],
+        tp3_net_roi_trailing=trail,
+        tp3_independent_quantity=unit_14_amount(remaining)
+    )
+
+    return result
+
+
+# ============================================================
+# END FULLY INDEPENDENT TP1, TP2 AND TP3 CORRECTION
+# ============================================================
 scan_forever()
 
 
